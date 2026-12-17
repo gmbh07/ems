@@ -1,0 +1,36 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: DRT428M-2 (Modbus)
+vendor: B+G E-Tech
+kind: meter
+verified: false
+source: "B+G E-Tech DRT428M Modbus-Registerliste"
+hint: "Hutschienenzähler; RS485 über Gateway."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u1: {addr: 14, type: f32}
+  u2: {addr: 16, type: f32}
+  u3: {addr: 18, type: f32}
+  f:  {addr: 20, type: f32}
+  i1: {addr: 22, type: f32}
+  i2: {addr: 24, type: f32}
+  i3: {addr: 26, type: f32}
+  p:  {addr: 28, type: f32, scale: 1000}
+  p1: {addr: 30, type: f32, scale: 1000}
+  p2: {addr: 32, type: f32, scale: 1000}
+  p3: {addr: 34, type: f32, scale: 1000}
+  e_imp: {addr: 264, type: f32, scale: 1000}
+  e_exp: {addr: 272, type: f32, scale: 1000}
+values:
+  power: p
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

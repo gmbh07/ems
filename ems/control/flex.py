@@ -26,8 +26,9 @@ from dataclasses import dataclass, field
 
 from ..device import Device
 
-FLEX_KINDS = ("wallbox", "heater", "switch")
-CONTROL_OF = {"wallbox": "charge", "heater": "power", "switch": "switch"}
+FLEX_KINDS = ("wallbox", "heater", "switch", "heatpump")
+CONTROL_OF = {"wallbox": "charge", "heater": "power", "switch": "switch", "heatpump": "sg_ready"}
+SG_NAMES = {1: "Sperre", 2: "Normalbetrieb", 3: "Einschaltempfehlung", 4: "Einschaltbefehl"}
 
 
 @dataclass
@@ -114,6 +115,7 @@ class FlexController:
         now = time.monotonic() if now is None else now
         res = FlexResult()
         res.battery_first = self._update_phase(site.get("battery_soc"), site_cfg)
+        self._site = site
         flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.can(CONTROL_OF[d.kind])]
         if not flex:
             res.limits = self._load_management([], devices, now)
@@ -140,6 +142,7 @@ class FlexController:
                 # Phase 2: Regel-Offset – diese Leistung soll weiter ins Netz gehen
                 surplus -= max(0.0, getattr(site_cfg, "surplus_offset_w", 0.0) or 0.0)
         res.surplus_w = surplus
+        self._surplus = surplus
 
         flex.sort(key=lambda d: -self._priority(d))
         # 1. Pflichtanteile (Sofort-Laden, Mindeststrom, "Ein")
@@ -151,6 +154,8 @@ class FlexController:
                 plan, used = self._wallbox(d, remaining, now)
             elif d.kind == "heater":
                 plan, used = self._heater(d, remaining, now)
+            elif d.kind == "heatpump":
+                plan, used = self._heatpump(d, remaining, soc, now)
             else:
                 plan, used = self._switch(d, remaining, now)
             if remaining is not None:
@@ -174,12 +179,13 @@ class FlexController:
     # ------------------------------------------------------------------ Hilfen
     @staticmethod
     def _mode(d: Device) -> str:
-        return {"wallbox": d.cfg.loadpoint.mode, "heater": d.cfg.heater.mode, "switch": d.cfg.switch.mode}[d.kind]
+        return {"wallbox": d.cfg.loadpoint.mode, "heater": d.cfg.heater.mode, "switch": d.cfg.switch.mode,
+                "heatpump": d.cfg.heatpump.mode}[d.kind]
 
     @staticmethod
     def _priority(d: Device) -> int:
         return {"wallbox": d.cfg.loadpoint.priority, "heater": d.cfg.heater.priority,
-                "switch": d.cfg.switch.priority}[d.kind]
+                "switch": d.cfg.switch.priority, "heatpump": d.cfg.heatpump.priority}[d.kind]
 
     def _phases(self, d: Device) -> int:
         lp = d.cfg.loadpoint
@@ -203,6 +209,8 @@ class FlexController:
             return d.cfg.heater.max_power_w if d.cfg.heater.mode == "on" else 0.0
         if d.kind == "switch":
             return d.cfg.switch.power_w if d.cfg.switch.mode == "on" else 0.0
+        if d.kind == "heatpump":
+            return d.cfg.heatpump.power_w if d.cfg.heatpump.mode == "on" else 0.0
         return 0.0
 
     @staticmethod
@@ -378,6 +386,8 @@ class FlexController:
             return out(False, "Aus", 0.0)
         if c.mode == "on":
             return out(True, "Ein", 0.0)
+        if c.mode == "threshold":
+            return self._threshold(c, s, is_on, now, out)
         if budget is None:
             return out(False, "Netzleistung unbekannt", 0.0)
         since = now - s.switch_changed
@@ -390,6 +400,61 @@ class FlexController:
         if low and since >= c.min_on_s:
             return out(False, "PV: zu wenig Überschuss", 0.0)
         return out(True, "PV: ein", c.power_w)
+
+    # ------------------------------------------------------------------ Wärmepumpe (SG-Ready)
+    def _heatpump(self, d: Device, budget: float | None, soc: float | None, now: float) -> tuple[Plan, float]:
+        c = d.cfg.heatpump
+        s = self.st(d.id)
+        cur = d.load_power
+        extra = c.power_w
+
+        def out(state, note, used=None):
+            if state != s.stage:
+                if s.stage and now - s.stage_timer < c.min_state_s and c.mode == "pv":
+                    state, note = s.stage, f"{SG_NAMES[s.stage]} (Mindestdauer)"
+                else:
+                    s.stage, s.stage_timer = state, now
+            # Verbrauch im Normalbetrieb ist nicht steuerbar: er "verbraucht" den gutgeschriebenen Überschuss
+            planned = max(cur, extra) if state >= 3 else cur
+            return (Plan(d, "sg_ready", {"state": state}, planned, cur, c.priority,
+                         f"SG-Ready {state}: {note}", 0.0, 0.0 if state >= 3 else extra),
+                    planned if used is None else used)
+
+        if c.mode == "lock":
+            return out(1, "gesperrt")
+        if c.mode == "normal":
+            return out(2, "Normalbetrieb")
+        if c.mode == "on":
+            return out(4, "Ein", 0.0)                 # Pflichtanteil ist schon abgezogen
+        if budget is None:
+            return out(2, "Netzleistung unbekannt")
+        # eigene Mehrleistung zählt schon im Überschuss mit (flex_now) -> natürliche Hysterese
+        if budget >= c.force_w and (soc is None or soc >= c.force_min_soc):
+            return out(4, "PV-Überschuss hoch")
+        if budget >= c.recommend_w:
+            return out(3, "PV-Überschuss")
+        return out(2, "Normalbetrieb")
+
+    TH_LABEL = {"battery_soc": ("Speicher-SOC", "%"), "surplus": ("Überschuss", "W"),
+                "grid_export": ("Einspeisung", "W"), "grid_import": ("Netzbezug", "W"), "pv_power": ("PV-Leistung", "W")}
+
+    def _threshold(self, c, s, is_on: bool, now: float, out):
+        """Schwellwertsteuerung: Schalter nach Speicher-SOC, Überschuss, Einspeisung, Bezug oder PV-Leistung."""
+        site = getattr(self, "_site", {}) or {}
+        grid = site.get("grid_power")
+        val = {"battery_soc": site.get("battery_soc"), "surplus": getattr(self, "_surplus", None),
+               "grid_export": -grid if grid is not None else None, "grid_import": grid,
+               "pv_power": site.get("pv_power")}[c.threshold_source]
+        name, unit = self.TH_LABEL[c.threshold_source]
+        if val is None:
+            return out(is_on, f"{name} unbekannt", c.power_w if is_on else 0.0)
+        since = now - s.switch_changed
+        txt = f"{name} {val:.0f} {unit}"
+        if not is_on and val >= c.on_above and since >= c.min_off_s:
+            return out(True, f"{txt} ≥ {c.on_above:.0f}", c.power_w)
+        if is_on and val < c.off_below and since >= c.min_on_s:
+            return out(False, f"{txt} < {c.off_below:.0f}", 0.0)
+        return out(is_on, txt, c.power_w if is_on else 0.0)
 
     # ------------------------------------------------------------------ Lastmanagement
     def _load_management(self, plans: list[Plan], devices: list[Device], now: float) -> dict:
@@ -489,6 +554,10 @@ class FlexController:
         elif p.control == "switch":
             if watts < p.planned_w:
                 p.params = {"on": False}
+                p.planned_w = 0.0
+        elif p.control == "sg_ready":
+            if watts < p.planned_w and (p.params or {}).get("state", 2) >= 3:
+                p.params = {"state": 2}         # Lastmanagement: zurück in den Normalbetrieb
                 p.planned_w = 0.0
 
     def _shed(self, plans: list[Plan], excess: float, meter_name: str, now: float) -> None:

@@ -1,0 +1,34 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: DTSU666 (dreiphasig, Modbus)
+vendor: CHINT
+kind: meter
+verified: false
+source: "CHINT DTSU666 Modbus-Registerliste"
+hint: "Häufig mit Huawei-, Growatt- oder GoodWe-Wechselrichtern geliefert. RS485 über Gateway; hängt der Zähler schon am Wechselrichter, kann er nicht zusätzlich abgefragt werden (nur ein Master)."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u1: {addr: 0x2006, type: f32, fc: input, scale: 0.1}
+  u2: {addr: 0x2008, type: f32, fc: input, scale: 0.1}
+  u3: {addr: 0x200A, type: f32, fc: input, scale: 0.1}
+  i1: {addr: 0x200C, type: f32, fc: input, scale: 0.001}
+  i2: {addr: 0x200E, type: f32, fc: input, scale: 0.001}
+  i3: {addr: 0x2010, type: f32, fc: input, scale: 0.001}
+  p:  {addr: 0x2012, type: f32, fc: input, scale: 0.1}
+  p1: {addr: 0x2014, type: f32, fc: input, scale: 0.1}
+  p2: {addr: 0x2016, type: f32, fc: input, scale: 0.1}
+  p3: {addr: 0x2018, type: f32, fc: input, scale: 0.1}
+  f:  {addr: 0x2044, type: f32, fc: input, scale: 0.01}
+  e_imp: {addr: 0x4000, type: f32, fc: input, scale: 1000}
+values:
+  power: p
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  frequency: f
+  energy_import_wh: e_imp

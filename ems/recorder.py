@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from zoneinfo import ZoneInfo
 
 from .db import Database
@@ -21,6 +21,8 @@ from .db import Database
 log = logging.getLogger(__name__)
 
 SLOT = 300                       # Verlaufsauflösung in s
+FINE_SLOT = 30                   # feine Auflösung im Arbeitsspeicher (für kurze Zeiträume)
+FINE_KEEP = 86400 // FINE_SLOT   # 24 h
 DEFAULT_METRICS = ("temperature", "battery_soc")
 MAX_GAP_S = 30.0                 # längere Lücken nicht integrieren (z. B. nach Neustart)
 
@@ -43,6 +45,9 @@ class Recorder:
         self._energy: dict[tuple[str, int], float] = defaultdict(float)
         self._acc: dict[str, list[float]] = {}     # key -> [summe, anzahl, min, max]
         self._slot: int | None = None
+        self._fine: dict[str, deque] = {}          # key -> (ts, avg, min, max) der letzten 24 h
+        self._fine_acc: dict[str, list[float]] = {}
+        self._fine_slot: int | None = None
         self._last_flush = time.monotonic()
         self._last_cleanup = 0.0
         # Fortlaufende Zählerstände (Wh) je Schlüssel, z. B. für Home Assistant (total_increasing)
@@ -133,6 +138,20 @@ class Recorder:
                     v = d.driver.last.get(m)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     vals[p + "m:" + m] = v
+        fslot = int(now // FINE_SLOT) * FINE_SLOT
+        if self._fine_slot is not None and fslot != self._fine_slot:
+            for k, a in self._fine_acc.items():
+                if a[1]:
+                    self._fine.setdefault(k, deque(maxlen=FINE_KEEP)).append(
+                        (self._fine_slot, a[0] / a[1], a[2], a[3]))
+            self._fine_acc = {}
+        self._fine_slot = fslot
+        for k, v in vals.items():
+            f = self._fine_acc.get(k)
+            if f is None:
+                self._fine_acc[k] = [float(v), 1, float(v), float(v)]
+            else:
+                f[0] += v; f[1] += 1; f[2] = min(f[2], v); f[3] = max(f[3], v)
         for k, v in vals.items():
             a = self._acc.get(k)
             v = float(v)
@@ -198,6 +217,21 @@ class Recorder:
 
 
 # ====================================================================== Auswertung
+
+    def fine(self, keys: list[str], start: float, end: float) -> dict | None:
+        """Verläufe in 30-s-Auflösung aus dem Arbeitsspeicher (nur letzte 24 h); None, wenn nicht abgedeckt."""
+        if self._fine_slot is None or start < time.time() - 86400:
+            return None
+        out = {}
+        for k in keys:
+            rows = [r for r in self._fine.get(k, ()) if start <= r[0] < end]
+            a = self._fine_acc.get(k)
+            if a and a[1] and start <= self._fine_slot < end:
+                rows.append((self._fine_slot, a[0] / a[1], a[2], a[3]))
+            out[k] = rows
+        return out
+
+
 def _local_bucket(ts: int, group: str, tz: ZoneInfo) -> str:
     from datetime import datetime
     dt = datetime.fromtimestamp(ts, tz)

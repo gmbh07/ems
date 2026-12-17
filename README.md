@@ -25,7 +25,11 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
   Speicher, Autarkie und Eigenverbrauchsquote, Werte je Gerät
 - **Archiv**: Ersetzt man ein Gerät, übernimmt das neue die Messreihe. Gelöschte Geräte bleiben mit ihren Daten
   in der Gesamtstatistik.
-- Verlauf beliebiger Messwerte, z. B. Wechselrichter-Temperatur, Ladezustand, Phasenströme
+- Verlauf beliebiger Messwerte, z. B. Wechselrichter-Temperatur, Ladezustand, Phasenströme; Zeitraum von
+  **1 h, 6 h, 12 h** (30-s-Auflösung, aktualisiert sich selbst) bis Tag, Woche, Monat und Jahr
+- **Netzdienliches Laden**: Speicher lädt vormittags erst ab einer Uhrzeit (Mittagsspitze statt Morgen)
+- **Dynamischer Stromtarif** (aWATTar AT/DE oder feste Niedertarifzeiten): Speicher in den günstigsten Stunden aus dem Netz laden
+- **Wärmepumpen über SG-Ready** (zwei Relais) und **Schwellwert-Schalter** (z. B. ab 90 % SOC einschalten)
 - Messwerte als Kacheln auf der Übersicht, **Grenzwert-Alarme** mit Hysterese und Verzögerung,
   Offline-Meldungen; Benachrichtigung per ntfy (Push), Telegram, E-Mail oder Webhook
 
@@ -53,9 +57,10 @@ Prometheus `/metrics`
 | Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, **Solinteg MHT/MHS/Integ ONE** (GEN3, auch M-TEC/Wattsonic), Victron GX, Deye/Sunsynk |
 | Weitere Wechselrichter und Speicher (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
 | Mikrowechselrichter | **OpenDTU** (Hoymiles/TSUN): Modbus TCP/SunSpec (Unit 125, Summe aller WR) oder Web-API |
-| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
-| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-1.6J-Wallbox** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
-| Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
+| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
+| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-1.6J-Wallbox** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
+| Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, **Askoma AHIR/ASHP**, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
+| Wärmepumpen | SG-Ready über zwei Modbus-Relais (Coils) oder Shelly (zwei Kanäle) |
 | Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
 
 Alle Herstellerprofile außer dem Simulator sind **noch nicht am echten Gerät bestätigt** (Hinweis in der Oberfläche).
@@ -227,6 +232,22 @@ und wird dafür nicht entladen.
 | PV | startet, wenn der Überschuss für den Mindeststrom reicht (nach Startverzögerung), regelt den Strom nach und stoppt nach der Stoppverzögerung |
 | Min+PV | lädt immer mit Mindeststrom, bei Überschuss mehr |
 | Sofort | lädt mit Maximalstrom |
+
+**Wärmepumpe (SG-Ready):** Zustand 1 Sperre, 2 Normal, 3 Einschaltempfehlung, 4 Anlaufbefehl. In der Betriebsart
+PV gibt das EMS ab „Einschaltempfehlung ab Überschuss“ Zustand 3 und ab „Anlaufbefehl ab Überschuss“ Zustand 4.
+Jeder Zustand gilt mindestens „Mindestdauer je Zustand“ (Standard 600 s), damit der Verdichter nicht taktet.
+
+**Schwellwert-Schalter:** Schaltet nach Speicher-SOC, PV-Überschuss, Einspeisung, Netzbezug oder PV-Leistung ein
+(„Einschalten ab“) und erst unter „Ausschalten unter“ wieder aus.
+
+**Netzdienliches Laden** (Regelung → Speicher-Regelung): Bis zur eingestellten Uhrzeit (z. B. 11:00) lädt der
+Speicher nur, was über der eingestellten Einspeisung liegt (z. B. 70-%-Grenze); der Rest geht ins Netz bzw. an die
+Verbraucher. Unter „nur verzögern ab SOC“ wird sofort geladen.
+
+**Dynamischer Tarif:** Mit aWATTar (Börsenpreis, ohne Aufschläge) lädt der Speicher in den N günstigsten Stunden
+der nächsten 24 h oder unter einer Preisgrenze mit der eingestellten Leistung aus dem Netz bis zum Ziel-SOC.
+Mit festen Niedertarifzeiten (z. B. `22:00-06:00`) wird in diesen Zeiten geladen. Der aktuelle Preis erscheint
+als Kachel auf der Übersicht. Die aWATTar-Abfrage ist ohne Live-Test umgesetzt (Format nach öffentlicher API-Doku).
 
 **Lastmanagement:** Am Zähler (Netzanschluss oder Unterverteilung) eine Grenze in W bzw. A je Phase eintragen und
 die Verbraucher über „Hängt hinter Zähler“ zuordnen. Bei Überlast werden Verbraucher mit der niedrigsten Priorität

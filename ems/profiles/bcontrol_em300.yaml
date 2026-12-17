@@ -1,0 +1,40 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: EM300 / TQ EM300-LR (Modbus TCP)
+vendor: B-control
+kind: meter
+verified: false
+source: "TQ/B-control EM300 Modbus-Registerliste"
+hint: "Modbus TCP in der Weboberfläche des Zählers aktivieren (Port 502). Leistung getrennt nach Bezug (+) und Lieferung (−)."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  p_pos:  {addr: 0,   type: u32, scale: 0.1}
+  p_neg:  {addr: 2,   type: u32, scale: 0.1}
+  f:      {addr: 26,  type: u32, scale: 0.001}
+  p1_pos: {addr: 40,  type: u32, scale: 0.1}
+  p1_neg: {addr: 42,  type: u32, scale: 0.1}
+  i1:     {addr: 60,  type: u32, scale: 0.001}
+  u1:     {addr: 62,  type: u32, scale: 0.001}
+  p2_pos: {addr: 80,  type: u32, scale: 0.1}
+  p2_neg: {addr: 82,  type: u32, scale: 0.1}
+  i2:     {addr: 100, type: u32, scale: 0.001}
+  u2:     {addr: 102, type: u32, scale: 0.001}
+  p3_pos: {addr: 120, type: u32, scale: 0.1}
+  p3_neg: {addr: 122, type: u32, scale: 0.1}
+  i3:     {addr: 140, type: u32, scale: 0.001}
+  u3:     {addr: 142, type: u32, scale: 0.001}
+  e_imp:  {addr: 512, type: u64, scale: 0.1}
+  e_exp:  {addr: 516, type: u64, scale: 0.1}
+values:
+  power: "p_pos - p_neg"
+  power_l1: "p1_pos - p1_neg"
+  power_l2: "p2_pos - p2_neg"
+  power_l3: "p3_pos - p3_neg"
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

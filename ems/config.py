@@ -65,8 +65,24 @@ class HeaterConfig(BaseModel):
     gain: float = 1.0                          # stufenlos: Anteil der Abweichung, der je Regelzyklus ausgeglichen wird
 
 
+class HeatPumpConfig(BaseModel):
+    """Wärmepumpe mit SG-Ready-Eingängen (zwei Relais)."""
+    mode: Literal["pv", "normal", "on", "lock"] = "pv"
+    _off = field_validator("mode", mode="before")(_yaml_off)
+    recommend_w: float = 1500.0                # Überschuss für Zustand 3 (Einschaltempfehlung)
+    force_w: float = 3000.0                    # Überschuss für Zustand 4 (Einschaltbefehl)
+    force_min_soc: float = 0.0                 # Zustand 4 erst ab diesem Speicher-SOC
+    power_w: float = 1500.0                    # erwartete Mehrleistung in Zustand 3/4 (ohne eigenen Zähler)
+    min_state_s: float = 600.0                 # Mindestdauer je Zustand (schont den Verdichter)
+    priority: int = 2
+
+
 class SwitchConfig(BaseModel):
-    mode: Literal["off", "on", "pv", "manual"] = "manual"
+    mode: Literal["off", "on", "pv", "manual", "threshold"] = "manual"
+    # Schwellwertsteuerung: ein ab on_above, aus unter off_below (Hysterese = Abstand der beiden Werte)
+    threshold_source: Literal["battery_soc", "surplus", "grid_export", "grid_import", "pv_power"] = "battery_soc"
+    on_above: float = 90.0
+    off_below: float = 80.0
     _off = field_validator("mode", mode="before")(_yaml_off)
     power_w: float = 1000.0                    # erwartete Leistung im eingeschalteten Zustand
     priority: int = 1
@@ -103,7 +119,7 @@ class DeviceConfig(BaseModel):
     enabled: bool = True
     timeout_s: float = 3.0
     request_delay_ms: float | None = None   # Pause zwischen Anfragen (z. B. Huawei)
-    kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch"] | None = None
+    kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch", "heatpump"] | None = None
     parent_meter: str | None = None         # Zähler, hinter dem dieses Gerät hängt (Bereich)
     grid_meter: bool = False       # Kurzform für meter.role = "grid" (Kompatibilität)
     invert_grid: bool = False      # Vorzeichen der Zählerleistung umdrehen
@@ -114,6 +130,7 @@ class DeviceConfig(BaseModel):
     meter: MeterConfig = Field(default_factory=MeterConfig)
     loadpoint: LoadpointConfig = Field(default_factory=LoadpointConfig)
     heater: HeaterConfig = Field(default_factory=HeaterConfig)
+    heatpump: HeatPumpConfig = Field(default_factory=HeatPumpConfig)
     switch: SwitchConfig = Field(default_factory=SwitchConfig)
     sensors: dict[str, SensorConfig] = Field(default_factory=dict)
     options: dict = Field(default_factory=dict)  # treiberspezifisch (Profil-Parameter)
@@ -162,6 +179,17 @@ class BatteryControlConfig(BaseModel):
     deadband_w: float = 50.0
     refresh_s: float = 30.0
     balance_soc: bool = True             # SOC-Ausgleich zwischen mehreren Speichern
+    # Netzdienliches Laden: morgens erst ab dieser Uhrzeit laden (Einspeisung zur Mittagsspitze in den Speicher)
+    charge_delay_until: str | None = None    # "HH:MM", leer = aus
+    charge_delay_min_soc: float = 20.0       # darunter normal laden
+    charge_delay_export_w: float | None = None  # Einspeisung über diesem Wert wird trotzdem geladen (z. B. 70 %-Regel)
+    # Dynamischer Tarif: Netzladen in den günstigsten Stunden
+    tariff: Literal["none", "awattar_at", "awattar_de", "manual"] = "none"
+    tariff_manual: str = "22:00-06:00"       # nur bei tariff = manual: Niedertarif-Zeiten
+    grid_charge_hours: float = 0.0           # Anzahl günstigster Stunden (0 = aus)
+    grid_charge_max_price_ct: float | None = None  # zusätzlich immer laden, wenn Preis darunter (ct/kWh)
+    grid_charge_target_soc: float = 50.0
+    grid_charge_power_w: float = 3000.0
 
 
 class ExternalConfig(BaseModel):

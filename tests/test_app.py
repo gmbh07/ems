@@ -293,3 +293,24 @@ async def test_renamed_driver_ids_are_migrated(tmp_path):
     app._migrate_driver_ids()
     drivers = {r["id"]: r["config"]["driver"] for r in app.db.list_devices()}
     assert drivers == {"d1": "solax", "d2": "solinteg_gen3@1", "d3": "unbekannt_xyz"}
+
+
+async def test_short_history_uses_fine_resolution(client, ems, monkeypatch):
+    """Zeiträume bis 12 h kommen in 30-s-Auflösung aus dem Speicher."""
+    from ems.recorder import Recorder
+    await login_admin(client)
+    rec = Recorder(ems.db)
+    monkeypatch.setattr(ems, "recorder", rec)       # ohne die parallel laufende Regelung
+
+    class Ctl:
+        devices = []
+    now = time.time()
+    t0 = int(now // 30) * 30 - 600
+    for i in range(0, 600, 10):                  # 10 Minuten, alle 10 s ein Wert
+        rec._sample(Ctl(), {"pv_power": 1000 + i}, t0 + i)
+    from datetime import datetime, timezone
+    iso = lambda x: datetime.fromtimestamp(x, timezone.utc).isoformat()
+    r = (await client.get("/api/history", params={"keys": "site:pv", "start": iso(t0 - 60), "end": iso(now + 60)})).json()
+    assert r["step"] == 30
+    t = r["series"]["site:pv"]["t"]
+    assert len(t) >= 19 and all(b - a == 30 for a, b in zip(t, t[1:]))

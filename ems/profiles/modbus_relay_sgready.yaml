@@ -1,0 +1,27 @@
+# Wärmepumpe mit SG-Ready über zwei Coils eines Modbus-TCP-Relaismoduls (Waveshare, WAGO, Moxa, KMtronic …)
+name: Wärmepumpe SG-Ready (2 Modbus-Relais)
+vendor: Generisch
+kind: heatpump
+verified: true
+source: "Modbus-Standard (Funktionscodes 1/5), SG-Ready-Standard (BWP)"
+hint: "Zwei Relaiskontakte an die SG-Ready-Eingänge der Wärmepumpe. Zustände: 1 Sperre (1/0), 2 Normal (0/0), 3 Einschaltempfehlung (0/1), 4 Einschaltbefehl (1/1). Coil-Adressen 0-basiert."
+defaults: {unit_id: 1, port: 502}
+params:
+  coil1: {label: "Coil SG-Ready-Kontakt 1", default: 0, type: int}
+  coil2: {label: "Coil SG-Ready-Kontakt 2", default: 1, type: int}
+points:
+  r1: {addr: "coil1", type: bool, fc: coil}
+  r2: {addr: "coil2", type: bool, fc: coil}
+values:
+  sg_state: "1 if r1 and not r2 else (3 if r2 and not r1 else (4 if r1 and r2 else 2))"
+  relay1: r1
+  relay2: r2
+controls:
+  sg_ready:
+    write:
+      - {addr: "coil1", value: "1 if state == 1 or state == 4 else 0", fc: coil}
+      - {addr: "coil2", value: "1 if state >= 3 else 0", fc: coil}
+    release:
+      - {addr: "coil1", value: 0, fc: coil}
+      - {addr: "coil2", value: 0, fc: coil}
+    refresh_s: 60

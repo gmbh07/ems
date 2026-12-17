@@ -94,3 +94,25 @@ async def test_external_setpoints_and_release():
     assert plant.inv.hr[plant.m123 + 7] == 0
     assert plant.hyb.hr[11] == 0
     phys.cancel(); srv.close(); await pool.close_all()
+
+
+async def test_charge_delay_keeps_export_until_time():
+    # Netzdienliches Laden: vor der Uhrzeit (hier immer) lädt der Speicher nur, was über 1000 W Einspeisung liegt
+    plant = Plant(soc=40, pv1_peak=3000, pv2_peak=2500, car=False)
+    cfg = make_cfg(site={"max_export_w": None}, pv_control={"mode": "off"},
+                   battery_control={"charge_delay_until": "24:00", "charge_delay_min_soc": 20,
+                                    "charge_delay_export_w": 1000})
+    ctrl, devices = await run_for(cfg, plant, 8)
+    assert -1600 < plant.grid < -500, f"Netz sollte ~-1000 W sein: {plant.grid:.0f} W"
+    assert ctrl.battery_note and "verzögert" in ctrl.battery_note
+
+
+async def test_grid_charge_in_low_tariff():
+    # Niedertarif rund um die Uhr, keine PV: Speicher lädt mit 2 kW aus dem Netz
+    plant = Plant(soc=30, pv1_peak=0, pv2_peak=0, car=False)
+    cfg = make_cfg(site={"max_export_w": None}, pv_control={"mode": "off"},
+                   battery_control={"tariff": "manual", "tariff_manual": "00:00-12:00, 12:00-00:00",
+                                    "grid_charge_target_soc": 50, "grid_charge_power_w": 2000})
+    ctrl, devices = await run_for(cfg, plant, 6)
+    assert plant.hyb_batt > 1500, f"Speicher sollte aus dem Netz laden: {plant.hyb_batt:.0f} W"
+    assert ctrl.status()["tariff"]["low_tariff"] is True

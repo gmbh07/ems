@@ -1,0 +1,24 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: Heizstab AHIR / AHDR (Modbus TCP)
+vendor: Askoma
+kind: heater
+verified: false
+source: "Askoma Modbus-Schnittstelle (Einspeisewert-Vorgabe)"
+hint: "Im Askoma-Webinterface die Modbus-TCP-Ansteuerung mit „Einspeisewert“ aktivieren. Das EMS schreibt den verfügbaren Überschuss als negativen Einspeisewert, der Heizstab regelt darauf stufenlos."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  flags: {addr: 109, type: u16, fc: input}
+  p:     {addr: 110, type: u16, fc: input}
+  temp:  {addr: 638, type: u16, fc: input}
+  t_set: {addr: 597, type: u16}
+values:
+  power: p
+  temperature: temp
+  status: flags
+controls:
+  power:
+    write:
+      - {addr: 202, type: i16, value: "-min(30000, max(0, watts))", fc: 6}
+    release:
+      - {addr: 202, type: i16, value: 0, fc: 6}
+    refresh_s: 10

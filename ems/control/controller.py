@@ -24,6 +24,7 @@ from ..config import Config
 from ..device import Device
 from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv
 from .flex import FlexController, FlexResult
+from ..tariff import Tariff
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +87,8 @@ class Controller:
         self._stop = asyncio.Event()
         self.lock = asyncio.Lock()        # Geräteliste nur zwischen zwei Zyklen ändern
         self.flex_ctl = FlexController()
+        self.tariff = Tariff()
+        self.battery_note: str | None = None
         self.flex = FlexResult()
         self.hooks: list = []             # Aufrufe nach jedem Zyklus: hook(ctrl, dt)
         self._last_cycle_ts: float | None = None
@@ -117,6 +120,9 @@ class Controller:
     async def cycle(self) -> None:
         await asyncio.gather(*(d.poll() for d in self.devices))
         self.site = self._site_values()
+        bc0 = self.cfg.battery_control
+        if bc0.tariff != "none":
+            self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
         self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed(),
                                           battery_headroom_w=self._batt_charge_reserve)
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
@@ -168,7 +174,7 @@ class Controller:
         configured_meters = [d for d in self.devices if d.cfg.grid_meter]
         grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
         gens = [d for d in online if d.kind in ("inverter", "hybrid")]
-        loads = {k: sum(d.load_power for d in online if d.kind == k) for k in ("wallbox", "heater", "switch")}
+        loads = {k: sum(d.load_power for d in online if d.kind == k) for k in ("wallbox", "heater", "switch", "heatpump")}
         pv = sum(d.v("pv_power") if d.v("pv_power") is not None
                  else (d.v("ac_power") or 0) if d.kind == "inverter" else 0 for d in gens)
         ac = sum(d.v("ac_power") or 0 for d in gens)
@@ -185,7 +191,8 @@ class Controller:
             "battery_soc": soc,
             "load_power": (grid + ac) if grid is not None else None,
             "ev_power": loads["wallbox"],
-            "heater_power": loads["heater"],
+            "heater_power": loads["heater"] + loads["heatpump"],    # Heizung gesamt (Heizstab + Wärmepumpe)
+            "heatpump_power": loads["heatpump"],
             "switch_power": loads["switch"],
             "devices_online": len(online),
             "devices_total": len(self.devices),
@@ -235,6 +242,46 @@ class Controller:
             out[d.id] = mode
         return out
 
+    def _charge_delayed(self, soc: float | None) -> bool:
+        """Netzdienliches Laden: vor der eingestellten Uhrzeit (morgens) nicht aus PV laden."""
+        bc = self.cfg.battery_control
+        if not bc.charge_delay_until or soc is None or soc < bc.charge_delay_min_soc:
+            return False
+        try:
+            hh, mm = (int(x) for x in bc.charge_delay_until.split(":")[:2])
+        except ValueError:
+            return False
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo(self.cfg.site.timezone))
+        return (now.hour, now.minute) < (hh, mm)
+
+    def _tariff_and_delay(self, total: float, grid: float, actual: float) -> float:
+        """Eigenverbrauch ergänzen: Netzladen in günstigen Stunden, verzögertes Laden am Morgen."""
+        bc = self.cfg.battery_control
+        soc = self.site.get("battery_soc")
+        self._delay_active = False
+        cheap = False
+        if bc.tariff == "manual":
+            cheap = self.tariff.price_now() == 0.0          # innerhalb der Niedertarifzeit
+        elif bc.tariff != "none" and (bc.grid_charge_hours > 0 or bc.grid_charge_max_price_ct is not None):
+            cheap = self.tariff.cheapest_now(bc.grid_charge_hours, max_price=bc.grid_charge_max_price_ct)
+        self.tariff.cheap = cheap
+        if cheap and soc is not None and soc < bc.grid_charge_target_soc and bc.grid_charge_power_w > 0:
+            price = self.tariff.price_now()
+            self.battery_note = (f"Netzladen bis {bc.grid_charge_target_soc:.0f} % (günstiger Tarif"
+                                 + (f", {price:.1f} ct/kWh)" if price is not None else ")"))
+            return max(total, bc.grid_charge_power_w)
+        if total > 0 and self._charge_delayed(soc):
+            self._delay_active = True
+            limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.cfg.site.max_export_w
+            export_without = -grid + actual          # Einspeisung, wenn der Speicher nicht lädt
+            allowed = max(0.0, export_without - limit) if limit is not None else 0.0
+            self.battery_note = f"Laden verzögert bis {bc.charge_delay_until}" + (
+                f" (lädt nur Einspeisung über {limit:.0f} W)" if limit is not None else "")
+            return min(total, allowed)
+        return total
+
     def _battery_targets(self, flex_delta: float = 0.0, block_discharge: bool = False
                          ) -> tuple[dict[str, float | None], float]:
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
@@ -242,6 +289,8 @@ class Controller:
         all_batt = [d for d in self.devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
         release = {d.id: None for d in all_batt}
         self._batt_charge_reserve = 0.0
+        self.battery_note = None
+        self._delay_active = False
         if bc.mode == "off" or not ctrl:
             self.targets["battery_total_w"] = None
             self._last_batt_total = None
@@ -279,6 +328,7 @@ class Controller:
                 offset = 0.0 if self.flex.battery_first else max(0.0, self.cfg.site.surplus_offset_w or 0.0)
                 if offset and total > 0:
                     total = min(total, max(0.0, base - bc.gain * (grid - (target - offset))))
+                total = self._tariff_and_delay(total, grid, actual)
 
         if total is None:
             self.targets["battery_total_w"] = None
@@ -308,7 +358,8 @@ class Controller:
         alloc_total = sum(alloc.values())
         if bc.mode == "self_consumption":
             chargeable = sum(u.max_charge for u in units if (u.soc if u.soc is not None else 50) < u.max_soc)
-            self._batt_charge_reserve = max(0.0, chargeable - alloc_total)
+            # verzögertes Laden: Spielraum nicht für Verbraucher sperren (Phase 1)
+            self._batt_charge_reserve = 0.0 if self._delay_active else max(0.0, chargeable - alloc_total)
         self.targets["battery_total_w"] = round(alloc_total, 1)
         self._last_batt_total = alloc_total
         targets: dict[str, float | None] = {**release, **alloc}
@@ -412,6 +463,8 @@ class Controller:
                 "max_import_w": self.cfg.site.max_import_w,
             },
             "external": self.external.to_dict(self.cfg.external.timeout_s),
+            "battery_note": self.battery_note,
+            "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,
             "flex": {"surplus_w": self.flex.surplus_w, "delta_w": round(self.flex.delta_w),
                      "battery_first": self.flex.battery_first,
                      "reserve_w": round(self.flex.reserve_w), "limits": self.flex.limits},

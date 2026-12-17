@@ -305,7 +305,7 @@ class EmsApp:
             raise KeyError(dev_id)
         cfg = row["config"]
         kind = cfg.get("kind") or (self._runtime(dev_id).kind if self._runtime(dev_id) else None)
-        section = {"wallbox": "loadpoint", "heater": "heater", "switch": "switch"}.get(kind)
+        section = {"wallbox": "loadpoint", "heater": "heater", "switch": "switch", "heatpump": "heatpump"}.get(kind)
         if not section:
             raise ValueError("Gerät hat keine Betriebsart")
         cfg[section] = {**(cfg.get(section) or {}), "mode": mode}

@@ -1,0 +1,36 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: EM300 / ET300 / EM340 / ET340 / EM24 (Modbus)
+vendor: Carlo Gavazzi
+kind: meter
+verified: false
+source: "Carlo Gavazzi EM300/ET300 Modbus-Protokoll"
+hint: "Modbus TCP direkt (EM24 Ethernet) oder RS485 über Gateway. Werte als Int32 mit niederwertigem Wort zuerst."
+defaults: {unit_id: 1, port: 502, word_order: little}
+points:
+  u1: {addr: 0, type: i32, fc: input, scale: 0.1}
+  u2: {addr: 2, type: i32, fc: input, scale: 0.1}
+  u3: {addr: 4, type: i32, fc: input, scale: 0.1}
+  i1: {addr: 12, type: i32, fc: input, scale: 0.001}
+  i2: {addr: 14, type: i32, fc: input, scale: 0.001}
+  i3: {addr: 16, type: i32, fc: input, scale: 0.001}
+  p1: {addr: 18, type: i32, fc: input, scale: 0.1}
+  p2: {addr: 20, type: i32, fc: input, scale: 0.1}
+  p3: {addr: 22, type: i32, fc: input, scale: 0.1}
+  p:  {addr: 40, type: i32, fc: input, scale: 0.1}
+  f:  {addr: 51, type: u16, fc: input, scale: 0.1}
+  e_imp: {addr: 52, type: i32, fc: input, scale: 100}
+  e_exp: {addr: 78, type: i32, fc: input, scale: 100}
+values:
+  power: p
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

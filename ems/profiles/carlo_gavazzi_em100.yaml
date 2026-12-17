@@ -1,0 +1,22 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: EM100 / ET100 / EM111 / EM112 (einphasig, Modbus)
+vendor: Carlo Gavazzi
+kind: meter
+verified: false
+source: "Carlo Gavazzi EM100/ET100 Modbus-Protokoll"
+hint: "Einphasiger Zähler, z. B. für Wärmepumpe oder einzelne Verbraucher. RS485 über Gateway."
+defaults: {unit_id: 1, port: 502, word_order: little}
+points:
+  u:  {addr: 0, type: i32, fc: input, scale: 0.1}
+  i:  {addr: 2, type: i32, fc: input, scale: 0.001}
+  p:  {addr: 4, type: i32, fc: input, scale: 0.1}
+  f:  {addr: 15, type: u16, fc: input, scale: 0.1}
+  e_imp: {addr: 16, type: i32, fc: input, scale: 100}
+  e_exp: {addr: 32, type: i32, fc: input, scale: 100}
+values:
+  power: p
+  current_l1: i
+  voltage_l1: u
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

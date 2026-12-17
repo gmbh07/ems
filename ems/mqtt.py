@@ -91,7 +91,8 @@ BATTERY_MODES = {"off": "Aus", "self_consumption": "Eigenverbrauch", "fixed": "F
 DEVICE_MODES = {
     "wallbox": {"off": "Aus", "pv": "PV", "minpv": "Min+PV", "now": "Sofort"},
     "heater": {"off": "Aus", "pv": "PV", "on": "Ein"},
-    "switch": {"off": "Aus", "on": "Ein", "pv": "PV", "manual": "Manuell"},
+    "heatpump": {"lock": "Sperre", "normal": "Normal", "pv": "PV", "on": "Anlauf"},
+    "switch": {"off": "Aus", "on": "Ein", "pv": "PV", "manual": "Manuell", "threshold": "Schwellwert"},
 }
 # Zahlenfelder: Schlüssel -> (Name, min, max, Schritt)
 MODE_NUMBERS = {
@@ -172,7 +173,8 @@ def device_state(app: EmsApp, d) -> dict:
 
 
 def _flex_cfg(d):
-    return {"wallbox": d.cfg.loadpoint, "heater": d.cfg.heater, "switch": d.cfg.switch}.get(d.kind)
+    return {"wallbox": d.cfg.loadpoint, "heater": d.cfg.heater, "heatpump": d.cfg.heatpump,
+            "switch": d.cfg.switch}.get(d.kind)
 
 
 # ---------------------------------------------------------------------- Discovery

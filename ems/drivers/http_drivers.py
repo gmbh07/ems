@@ -149,6 +149,49 @@ class ShellySwitch(ShellyBase):
             await self.get(f"/relay/{self.channel}", turn="on" if on else "off")
 
 
+class ShellySgReady(ShellyBase):
+    """Wärmepumpe mit SG-Ready über einen zweikanaligen Shelly (Kanal 0 = Relais 1, Kanal 1 = Relais 2).
+
+    SG-Ready: 1 Sperre (1/0), 2 Normal (0/0), 3 Einschaltempfehlung (0/1), 4 Einschaltbefehl (1/1).
+    """
+    kind = "heatpump"
+    RELAYS = {1: (True, False), 2: (False, False), 3: (False, True), 4: (True, True)}
+
+    def __init__(self, host, port=80, options=None):
+        super().__init__(host, port, options)
+        self.capabilities = {"sg_ready"}
+        self.ch1 = int(self.options.get("relay1_channel", 0))
+        self.ch2 = int(self.options.get("relay2_channel", 1))
+
+    async def _state(self, ch):
+        if self.gen and self.gen >= 2:
+            d = await self.get("/rpc/Switch.GetStatus", id=ch)
+            return bool(d.get("output")), d.get("apower")
+        d = await self.get(f"/relay/{ch}")
+        return bool(d.get("ison")), None
+
+    async def read(self):
+        (r1, p1), (r2, p2) = await self._state(self.ch1), await self._state(self.ch2)
+        state = next((k for k, v in self.RELAYS.items() if v == (r1, r2)), 2)
+        out = {"sg_state": state, "relay1": int(r1), "relay2": int(r2)}
+        self.last = dict(out)
+        return out
+
+    async def _set(self, ch, on):
+        if self.gen and self.gen >= 2:
+            await self.get("/rpc/Switch.Set", id=ch, on="true" if on else "false")
+        else:
+            await self.get(f"/relay/{ch}", turn="on" if on else "off")
+
+    async def control(self, name, params):
+        if name != "sg_ready":
+            raise NotImplementedError(name)
+        state = 2 if params is None else int(params.get("state", 2))
+        r1, r2 = self.RELAYS.get(state, (False, False))
+        await self._set(self.ch1, r1)
+        await self._set(self.ch2, r2)
+
+
 class ShellyEM(ShellyBase):
     """Shelly Pro 3EM / 3EM als Zähler (Gen2: EM.GetStatus, Gen1: /status emeters)."""
     kind = "meter"
@@ -282,6 +325,13 @@ HTTP_DRIVERS = {
                       "kind": "switch", "port": 80, "verified": False, "source": "Shelly API",
                       "params": {"channel": {"label": "Kanal", "default": 0, "type": "int"}},
                       "controls": ["switch"]},
+    "shelly_sgready": {"cls": ShellySgReady, "name": "Wärmepumpe SG-Ready über Shelly (2 Kanäle)", "vendor": "Shelly",
+                       "kind": "heatpump", "port": 80, "verified": False, "source": "Shelly API, SG-Ready-Standard (BWP)",
+                       "controls": ["sg_ready"],
+                       "params": {"relay1_channel": {"label": "Kanal für SG-Ready-Kontakt 1", "default": 0, "type": "int"},
+                                  "relay2_channel": {"label": "Kanal für SG-Ready-Kontakt 2", "default": 1, "type": "int"}},
+                       "hint": "Zweikanaliger Shelly (z. B. Plus 2PM, Pro 2) mit potenzialfreien Kontakten an den "
+                               "SG-Ready-Eingängen der Wärmepumpe. Zustände: 1 Sperre, 2 Normal, 3 Empfehlung, 4 Befehl."},
     "shelly_em": {"cls": ShellyEM, "name": "Shelly Pro 3EM / 3EM", "vendor": "Shelly", "kind": "meter",
                   "port": 80, "verified": False, "source": "Shelly API"},
     "fronius_ohmpilot_solarapi": {"cls": FroniusOhmpilot, "name": "Fronius Ohmpilot (nur Anzeige über Solar API des Wechselrichters)",

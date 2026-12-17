@@ -33,9 +33,9 @@ const DEVICE_GROUPS = [
   { key: "storage", name: "Speicher / Hybrid-Wechselrichter", kinds: ["hybrid"], power: ["pv_power"] },
   { key: "meter", name: "Zähler", kinds: ["meter"], power: null },
   { key: "wallbox", name: "Wallboxen", kinds: ["wallbox"], power: ["power"] },
-  { key: "consumer", name: "Verbraucher (Heizstäbe, Schalter)", kinds: ["heater", "switch"], power: ["power"] },
+  { key: "consumer", name: "Verbraucher (Heizstäbe, Wärmepumpen, Schalter)", kinds: ["heater", "heatpump", "switch"], power: ["power"] },
 ];
-const KIND = { inverter: "Wechselrichter", hybrid: "Hybrid-Wechselrichter", meter: "Zähler", wallbox: "Wallbox", heater: "Heizstab", switch: "Schalter / Relais" };
+const KIND = { inverter: "Wechselrichter", hybrid: "Hybrid-Wechselrichter", meter: "Zähler", wallbox: "Wallbox", heater: "Heizstab", heatpump: "Wärmepumpe (SG-Ready)", switch: "Schalter / Relais" };
 const ROLE = { grid: "Netzanschlusspunkt", sub: "Unterverteilung / Teilbereich", pv: "Erzeugungszähler", consumer: "Einzelverbraucher" };
 const METRIC = {
   pv_power: "PV-Leistung", ac_power: "AC-Leistung", grid_power: "Netzleistung", power: "Leistung", battery_power: "Speicherleistung",
@@ -64,7 +64,10 @@ const color = (k, i = 0) => cssVar(COLOR[k] || `--s${(i % 8) + 1}`);
 // ====================================================================== Zeitbereiche
 const pad = (n) => String(n).padStart(2, "0");
 const isoLocal = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+// Stunden-Zeiträume (nur Verlauf): rollierend, enden jetzt
+const HOURS = { h1: 1, h6: 6, h12: 12 };
 const startOf = (d, unit) => {
+  if (HOURS[unit]) { const x = new Date(d); x.setSeconds(0, 0); x.setMinutes(x.getMinutes() - (x.getMinutes() % 5) + 5); return new Date(+x - HOURS[unit] * 3600000); }
   const x = new Date(d);
   x.setHours(0, 0, 0, 0);
   if (unit === "week") x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
@@ -73,6 +76,7 @@ const startOf = (d, unit) => {
   return x;
 };
 const addUnit = (d, unit, n) => {
+  if (HOURS[unit]) return new Date(+d + n * HOURS[unit] * 3600000);
   const x = new Date(d);
   if (unit === "day") x.setDate(x.getDate() + n);
   if (unit === "week") x.setDate(x.getDate() + 7 * n);
@@ -81,24 +85,28 @@ const addUnit = (d, unit, n) => {
   return x;
 };
 const RANGE_LABEL = { day: "Tag", week: "Woche", month: "Monat", year: "Jahr" };
+const RANGE_LABEL_H = { h1: "1 h", h6: "6 h", h12: "12 h", ...RANGE_LABEL };
 const GROUP = { day: "hour", week: "day", month: "day", year: "month" };
 const rangeTitle = (unit, start) => {
+  if (HOURS[unit]) { const e = addUnit(start, unit, 1), t = (x) => x.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    return `${start.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${t(start)} – ${t(e)}`; }
   if (unit === "day") return start.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
   if (unit === "week") { const e = addUnit(start, "day", 6); return `${start.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} – ${e.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" })}`; }
   if (unit === "month") return start.toLocaleDateString("de-DE", { month: "long", year: "numeric" });
   return String(start.getFullYear());
 };
 
-function RangePicker({ unit, start, onChange }) {
+function RangePicker({ unit, start, onChange, hours = false }) {
   const today = startOf(new Date(), unit);
+  const labels = hours ? RANGE_LABEL_H : RANGE_LABEL;
   return html`<div class="row" style="margin-bottom:16px">
     <div class="seg" role="group" aria-label="Zeitraum">
-      ${Object.keys(RANGE_LABEL).map(u => html`<button class=${u === unit ? "on" : ""} onClick=${() => onChange(u, startOf(new Date(), u))}>${RANGE_LABEL[u]}</button>`)}
+      ${Object.keys(labels).map(u => html`<button class=${u === unit ? "on" : ""} onClick=${() => onChange(u, startOf(new Date(), u))}>${labels[u]}</button>`)}
     </div>
     <button class="ghost" aria-label="zurück" onClick=${() => onChange(unit, addUnit(start, unit, -1))}>‹</button>
     <strong style="min-width:180px;text-align:center">${rangeTitle(unit, start)}</strong>
-    <button class="ghost" aria-label="vor" disabled=${start >= today} onClick=${() => onChange(unit, addUnit(start, unit, 1))}>›</button>
-    ${start < today && html`<button class="ghost" onClick=${() => onChange(unit, today)}>Heute</button>`}
+    <button class="ghost" aria-label="vor" disabled=${HOURS[unit] ? +start >= +today - 60000 : start >= today} onClick=${() => onChange(unit, HOURS[unit] && +addUnit(start, unit, 1) > +today ? today : addUnit(start, unit, 1))}>›</button>
+    ${(HOURS[unit] ? +start < +today - 600000 : start < today) && html`<button class="ghost" onClick=${() => onChange(unit, today)}>${HOURS[unit] ? "Jetzt" : "Heute"}</button>`}
     <input type="date" style="width:auto" aria-label="Datum wählen" value=${`${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`}
       onChange=${e => e.target.value && onChange(unit, startOf(new Date(e.target.value + "T00:00"), unit))} />
   </div>`;
@@ -291,6 +299,15 @@ const SETTINGS = {
     ["balance_soc", "Ladezustände mehrerer Speicher angleichen", "bool"],
     ["deadband_w", "Totband", "num", { unit: "W" }],
     ["refresh_s", "Vorgabe auffrischen alle", "num", { unit: "s" }],
+    ["charge_delay_until", "Netzdienliches Laden: nicht laden vor", "text", { nullable: true, placeholder: "z. B. 11:00", help: "Vormittags geht der PV-Strom ins Netz bzw. an Verbraucher, der Speicher lädt erst danach (schont die Netzspitze zu Mittag, Speicher ist trotzdem abends voll). Leer = aus", show: d => d.mode === "self_consumption" }],
+    ["charge_delay_min_soc", "… nur verzögern ab SOC", "num", { unit: "%", help: "darunter wird sofort geladen", show: d => d.mode === "self_consumption" && d.charge_delay_until }],
+    ["charge_delay_export_w", "… während der Verzögerung Einspeisung über", "num", { unit: "W", placeholder: "Einspeisegrenze", help: "nur was darüber liegt, geht in den Speicher (z. B. 70-%-Grenze). Leer = Einspeisegrenze am Standort bzw. gar nicht laden", show: d => d.mode === "self_consumption" && d.charge_delay_until }],
+    ["tariff", "Dynamischer Stromtarif", "sel", { options: [["none", "Keiner"], ["awattar_at", "aWATTar Österreich (Börsenpreis)"], ["awattar_de", "aWATTar Deutschland (Börsenpreis)"], ["manual", "Feste Niedertarifzeiten"]], show: d => d.mode === "self_consumption" }],
+    ["tariff_manual", "Niedertarifzeiten", "text", { placeholder: "22:00-06:00", help: "mehrere mit Komma trennen, z. B. 22:00-06:00, 13:00-15:00", show: d => d.mode === "self_consumption" && d.tariff === "manual" }],
+    ["grid_charge_hours", "Aus dem Netz laden in den günstigsten", "num", { unit: "h", help: "Anzahl der billigsten Stunden in den nächsten 24 h; 0 = nur Preisgrenze", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
+    ["grid_charge_max_price_ct", "… oder wenn Preis höchstens", "num", { unit: "ct/kWh", show: d => d.mode === "self_consumption" && d.tariff?.startsWith("awattar") }],
+    ["grid_charge_target_soc", "Netzladen bis SOC", "num", { unit: "%", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
+    ["grid_charge_power_w", "Ladeleistung aus dem Netz", "num", { unit: "W", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
   ] },
   external: { title: "Externe Vorgaben", fields: [
     ["timeout_s", "Vorgabe gilt für", "num", { unit: "s", help: "danach greift das Rückfallverhalten" }],
@@ -367,7 +384,7 @@ function Overview({ user }) {
   if (!st) return html`<p class="muted">Lade …</p>`;
   const s = st.site, admin = user.role === "admin";
   const devs = st.devices;
-  const loads = devs.filter(d => ["wallbox", "heater", "switch"].includes(d.kind));
+  const loads = devs.filter(d => ["wallbox", "heater", "heatpump", "switch"].includes(d.kind));
   const limits = Object.entries(st.flex?.limits || {});
   const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
   const series = hist ? Object.entries(hist.series).map(([k, v]) => ({ key: k.slice(5), label: METRIC[k.slice(5)], t: v.t, v: v.avg })) : [];
@@ -380,9 +397,11 @@ function Overview({ user }) {
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("grid")}`}></i>${s.grid_power != null && s.grid_power < 0 ? "Einspeisung" : "Netzbezug"}</div>
         <div class="value">${W(s.grid_power == null ? null : Math.abs(s.grid_power))}</div><div class="sub">${st.modes.max_export_w != null ? `Einspeisegrenze ${W(st.modes.max_export_w)}` : ""}</div></div>
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("battery")}`}></i>Speicher</div><div class="value">${pct(s.battery_soc)}</div>
-        <div class="sub">${s.battery_power == null ? "kein Speicher" : s.battery_power > 20 ? `lädt ${W(s.battery_power)}` : s.battery_power < -20 ? `entlädt ${W(-s.battery_power)}` : "Ruhe"}</div></div>
+        <div class="sub">${s.battery_power == null ? "kein Speicher" : s.battery_power > 20 ? `lädt ${W(s.battery_power)}` : s.battery_power < -20 ? `entlädt ${W(-s.battery_power)}` : "Ruhe"}${st.battery_note ? html`<br/>${st.battery_note}` : ""}</div></div>
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</div><div class="value">${W(s.load_power)}</div>
         <div class="sub">davon Wallbox ${W(s.ev_power)}, Heizstab ${W(s.heater_power)}</div></div>
+      ${st.tariff?.price_ct != null && html`<div class="tile"><div class="label">Strompreis jetzt</div><div class="value">${nf1.format(st.tariff.price_ct)} ct</div>
+        <div class="sub">${st.tariff.cheap_now ? "günstige Stunde – Netzladen erlaubt" : st.tariff.min_ct != null ? `heute ab ${nf1.format(st.tariff.min_ct)} ct/kWh` : ""}</div></div>`}
       ${today && html`<div class="tile"><div class="label">Autarkie heute</div><div class="value">${pct(today.kpi.self_sufficiency)}</div>
         <div class="sub">PV ${kWh(today.site.pv)} · Bezug ${kWh(today.site.grid_import)}</div></div>`}
     </div>
@@ -406,8 +425,10 @@ function Overview({ user }) {
 const MODES = {
   wallbox: [["off", "Aus"], ["pv", "PV"], ["minpv", "Min+PV"], ["now", "Sofort"]],
   heater: [["off", "Aus"], ["pv", "PV"], ["on", "Ein"]],
+  heatpump: [["lock", "Sperre"], ["normal", "Normal"], ["pv", "PV"], ["on", "Anlauf"]],
   switch: [["off", "Aus"], ["pv", "PV"], ["on", "Ein"], ["manual", "Manuell"]],
 };
+const SG_NAMES = { 1: "Sperre", 2: "Normalbetrieb", 3: "Einschaltempfehlung", 4: "Anlaufbefehl" };
 const WB_STATUS = ["kein Fahrzeug", "verbunden", "lädt", "Fehler"];
 
 function LoadCard({ d, admin }) {
@@ -421,6 +442,7 @@ function LoadCard({ d, admin }) {
     <div class="muted small" style="min-height:2.6em">
       ${d.kind === "wallbox" && html`${WB_STATUS[v.status] ?? "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}${v.max_current ? ` · ${nf1.format(v.max_current)} A` : ""}<br/>`}
       ${d.kind === "heater" && v.temperature != null && html`Temperatur ${nf1.format(v.temperature)} °C<br/>`}
+      ${d.kind === "heatpump" && v.sg_state != null && html`SG-Ready Zustand ${v.sg_state} – ${SG_NAMES[v.sg_state] || "?"}<br/>`}
       ${d.flex?.note || ""}</div>
     ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${MODES[d.kind].map(([m, l]) => html`<button class=${m === mode ? "on" : ""} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}
   </div>`;
@@ -485,7 +507,12 @@ function History() {
   const [data, setData] = useState(null);
   useEffect(() => {
     if (!keys.length) { setData(null); return; }
-    api(`/api/history?keys=${encodeURIComponent(keys.join(","))}&start=${isoLocal(start)}&end=${isoLocal(addUnit(start, unit, 1))}`).then(setData).catch(e => toast(e.message, true));
+    const load = () => api(`/api/history?keys=${encodeURIComponent(keys.join(","))}&start=${isoLocal(start)}&end=${isoLocal(addUnit(start, unit, 1))}`).then(setData).catch(e => toast(e.message, true));
+    load();
+    // laufender Zeitraum: regelmäßig nachladen (Stunden-Ansicht rückt mit)
+    if (+addUnit(start, unit, 1) < Date.now() - 60000 && !(HOURS[unit] && +start >= +startOf(new Date(), unit) - 600000)) return;
+    const t = setInterval(() => { if (HOURS[unit] && +start >= +startOf(new Date(), unit) - 600000) setStart(startOf(new Date(), unit)); else load(); }, 30000);
+    return () => clearInterval(t);
   }, [keys, unit, start]);
   const info = Object.fromEntries((avail || []).map(a => [a.key, a]));
   const lbl = (k) => { const a = info[k]; if (!a) return k; const m = METRIC[a.metric] || a.metric; return a.device === "Anlage" ? m : `${a.device}: ${m}`; };
@@ -495,7 +522,7 @@ function History() {
   const byDev = {};
   (avail || []).forEach(a => (byDev[a.device + (a.deleted ? " (archiviert)" : "")] ||= []).push(a));
   return html`<h1>Verlauf</h1>
-    <${RangePicker} unit=${unit} start=${start} onChange=${(u, d) => { setUnit(u); setStart(d); }} />
+    <${RangePicker} hours unit=${unit} start=${start} onChange=${(u, d) => { setUnit(u); setStart(d); }} />
     <div class="grid" style="grid-template-columns:minmax(220px,280px) 1fr;align-items:start">
       <div class="card"><h2>Messwerte</h2><p class="muted small">Bis zu 8 Werte gleichzeitig. Je Einheit ein eigenes Diagramm.</p>
         ${Object.entries(byDev).map(([dev, items]) => html`<h3>${dev}</h3>${items.map(a => html`<label class="check small"><input type="checkbox" checked=${keys.includes(a.key)}
@@ -566,7 +593,7 @@ const variants = (entry, catalog) => entry ? [entry, ...(entry.alternatives || [
 
 // Ja/Nein-Optionen mit Standard „ein“ vorbelegen, damit die Anzeige dem Verhalten entspricht
 const paramDefaults = (e) => Object.fromEntries(Object.entries(e?.params || {}).filter(([, p]) => p.type === "bool" && p.default === true).map(([k]) => [k, true]));
-const kindDefaults = (kind) => ({ wallbox: { loadpoint: { mode: "pv" } }, heater: { heater: { mode: "pv" } }, switch: { switch: { mode: "manual" } }, meter: { meter: { role: "sub" } } }[kind] || {});
+const kindDefaults = (kind) => ({ wallbox: { loadpoint: { mode: "pv" } }, heater: { heater: { mode: "pv" } }, heatpump: { heatpump: { mode: "pv" } }, switch: { switch: { mode: "manual" } }, meter: { meter: { role: "sub" } } }[kind] || {});
 
 function deviceFields(kind, entry, devices, selfId) {
   const meters = devices.filter(d => d.kind === "meter" && d.id !== selfId).map(d => [d.id, d.name]);
@@ -613,7 +640,17 @@ function deviceFields(kind, entry, devices, selfId) {
       ["heater.step_w", "Regelschritt", "num", { unit: "W", placeholder: "1", help: "stufenlos: Vorgabe auf diese Schrittweite runden (z. B. 10 W)", show: d => !(d.heater?.stages_w || []).length }],
       ["heater.gain", "Regelgeschwindigkeit", "num", { placeholder: "1.0", help: "Anteil der Abweichung je Regelzyklus (0,05–1). Kleiner = ruhiger, weniger Überschwingen", show: d => !(d.heater?.stages_w || []).length }],
       ["heater.max_temp_c", "Abschalten ab Temperatur", "num", { unit: "°C" }], ["heater.priority", "Priorität (höher = zuerst)", "num"], parent],
-    switch: [["switch.mode", "Betriebsart", "sel", { options: [["manual", "Manuell – EMS schaltet nur bei Lastabschaltung"], ["pv", "PV – einschalten bei Überschuss"], ["on", "Immer ein"], ["off", "Aus"]] }],
+    heatpump: [["heatpump.mode", "Betriebsart", "sel", { options: [["pv", "PV – bei Überschuss Einschaltempfehlung / Anlaufbefehl"], ["normal", "Normalbetrieb (Zustand 2)"], ["on", "Immer Anlaufbefehl (Zustand 4)"], ["lock", "Sperre (Zustand 1, EVU-Sperre)"]] }],
+      ["heatpump.recommend_w", "Einschaltempfehlung ab Überschuss", "num", { unit: "W", help: "Zustand 3: die Wärmepumpe darf die Solltemperatur anheben", show: d => (d.heatpump?.mode || "pv") === "pv" }],
+      ["heatpump.force_w", "Anlaufbefehl ab Überschuss", "num", { unit: "W", help: "Zustand 4: die Wärmepumpe startet sofort", show: d => (d.heatpump?.mode || "pv") === "pv" }],
+      ["heatpump.force_min_soc", "Anlaufbefehl erst ab Speicher-SOC", "num", { unit: "%", show: d => (d.heatpump?.mode || "pv") === "pv" }],
+      ["heatpump.power_w", "Typische Leistungsaufnahme", "num", { unit: "W", help: "wird für die Überschussverteilung angenommen, solange die Wärmepumpe keine Leistung meldet" }],
+      ["heatpump.min_state_s", "Mindestdauer je Zustand", "num", { unit: "s", help: "schützt den Verdichter vor häufigem Takten" }],
+      ["heatpump.priority", "Priorität (höher = zuerst)", "num"], parent],
+    switch: [["switch.mode", "Betriebsart", "sel", { options: [["manual", "Manuell – EMS schaltet nur bei Lastabschaltung"], ["pv", "PV – einschalten bei Überschuss"], ["threshold", "Schwellwert – nach Messwert schalten"], ["on", "Immer ein"], ["off", "Aus"]] }],
+      ["switch.threshold_source", "Messwert", "sel", { options: [["battery_soc", "Speicher-SOC (%)"], ["surplus", "PV-Überschuss (W)"], ["grid_export", "Einspeisung (W)"], ["grid_import", "Netzbezug (W)"], ["pv_power", "PV-Leistung (W)"]], show: d => d.switch?.mode === "threshold" }],
+      ["switch.on_above", "Einschalten ab", "num", { show: d => d.switch?.mode === "threshold" }],
+      ["switch.off_below", "Ausschalten unter", "num", { help: "kleiner als „Einschalten ab“ wählen (Hysterese)", show: d => d.switch?.mode === "threshold" }],
       ["switch.power_w", "Leistung im eingeschalteten Zustand", "num", { unit: "W" }], ["switch.sheddable", "Darf bei Überlast abgeschaltet werden", "bool"],
       ["switch.min_on_s", "Mindest-Einschaltzeit", "num", { unit: "s" }], ["switch.min_off_s", "Mindest-Ausschaltzeit", "num", { unit: "s" }],
       ["switch.priority", "Priorität (höher = zuerst)", "num"], parent],

@@ -1,0 +1,36 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: ECR380D (Modbus)
+vendor: Hager
+kind: meter
+verified: false
+source: "Hager ECR380D Modbus-Registerliste"
+hint: "Dreiphasiger Hutschienenzähler; RS485 über Gateway."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u1: {addr: 0xB000, type: u16, scale: 0.01}
+  u2: {addr: 0xB001, type: u16, scale: 0.01}
+  u3: {addr: 0xB002, type: u16, scale: 0.01}
+  f:  {addr: 0xB006, type: u16, scale: 0.01}
+  i1: {addr: 0xB009, type: u32, scale: 0.001}
+  i2: {addr: 0xB00B, type: u32, scale: 0.001}
+  i3: {addr: 0xB00D, type: u32, scale: 0.001}
+  p:  {addr: 0xB011, type: i32, scale: 10}
+  p1: {addr: 0xB019, type: i32, scale: 10}
+  p2: {addr: 0xB01B, type: i32, scale: 10}
+  p3: {addr: 0xB01D, type: i32, scale: 10}
+  e_imp: {addr: 0xB060, type: u32, scale: 1000}
+  e_exp: {addr: 0xB064, type: u32, scale: 1000}
+values:
+  power: p
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

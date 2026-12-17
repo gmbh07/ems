@@ -1,0 +1,36 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: EEM-MA370 / EEM-MA371 Energiemessgerät (Modbus)
+vendor: Phoenix Contact
+kind: meter
+verified: false
+source: "Phoenix Contact EEM-MA Modbus-Registerliste"
+hint: "Modbus TCP (EEM-MA371-ETH) oder RS485 über Gateway. Float32 mit niederwertigem Wort zuerst."
+defaults: {unit_id: 1, port: 502, word_order: little}
+points:
+  u1: {addr: 0x8006, type: f32}
+  u2: {addr: 0x8008, type: f32}
+  u3: {addr: 0x800A, type: f32}
+  f:  {addr: 0x800C, type: f32}
+  i1: {addr: 0x800E, type: f32}
+  i2: {addr: 0x8010, type: f32}
+  i3: {addr: 0x8012, type: f32}
+  p:  {addr: 0x8016, type: f32}
+  p1: {addr: 0x801E, type: f32}
+  p2: {addr: 0x8020, type: f32}
+  p3: {addr: 0x8022, type: f32}
+  e_exp: {addr: 0x8100, type: f32}
+  e_imp: {addr: 0x8106, type: f32}
+values:
+  power: p
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

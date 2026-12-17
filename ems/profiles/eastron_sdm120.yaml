@@ -1,0 +1,22 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: SDM120 / SDM72 einphasig (Modbus)
+vendor: Eastron
+kind: meter
+verified: false
+source: "Eastron SDM120 Modbus-Protokoll"
+hint: "Einphasiger Zähler; RS485 über Gateway."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u:  {addr: 0,  type: f32, fc: input}
+  i:  {addr: 6,  type: f32, fc: input}
+  p:  {addr: 12, type: f32, fc: input}
+  f:  {addr: 70, type: f32, fc: input}
+  e_imp: {addr: 72, type: f32, fc: input, scale: 1000}
+  e_exp: {addr: 74, type: f32, fc: input, scale: 1000}
+values:
+  power: p
+  current_l1: i
+  voltage_l1: u
+  frequency: f
+  energy_import_wh: e_imp
+  energy_export_wh: e_exp

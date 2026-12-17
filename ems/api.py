@@ -414,6 +414,17 @@ def create_app(ems: EmsApp) -> FastAPI:
         s, e = _range(start, end)
         klist = [k for k in keys.split(",") if k][:20]
         res = await db.run(history, db, klist, s, e)
+        fine = ems.recorder.fine(klist, s, e) if e - s <= 12 * 3600 else None
+        if fine is not None:
+            # kurze Zeiträume: 30-s-Werte aus dem Speicher, davor (z. B. nach Neustart) 5-Minuten-Werte
+            for k, rows in fine.items():
+                ser = res["series"][k]
+                first = rows[0][0] if rows else e
+                keep = [i for i, t in enumerate(ser["t"]) if t + 300 <= first]
+                for name, idx in (("t", 0), ("avg", 1), ("min", 2), ("max", 3)):
+                    ser[name] = [ser[name][i] for i in keep] + [r[idx] for r in rows]
+            res["step"] = 30
+            return res
         if res["step"] == 300:     # laufendes 5-Minuten-Intervall ergänzen
             for k, (ts, avg, mn, mx) in ems.recorder.current(klist).items():
                 ser = res["series"][k]

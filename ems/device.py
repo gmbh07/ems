@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 # Hauptwert je Steuerbefehl für den Totband-Vergleich
 _MAIN = {"pv_limit": "watts", "battery_power": "watts", "power": "watts", "charge": "amps", "switch": "on",
-         "battery_mode": "mode"}
+         "battery_mode": "mode", "sg_ready": "state"}
 
 
 def _min_nonzero(*vals: float) -> float:
@@ -132,6 +132,8 @@ class Device:
         p = self.v("power")
         if p is None and self.kind == "switch":
             p = self.cfg.switch.power_w if self.v("enabled") else 0.0
+        if p is None and self.kind == "heatpump":
+            p = self.cfg.heatpump.power_w if (self.v("sg_state") or 2) >= 3 else 0.0
         return max(0.0, float(p or 0))
 
     # ---------- Lesen ----------

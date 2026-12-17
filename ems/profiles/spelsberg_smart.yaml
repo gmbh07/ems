@@ -1,0 +1,33 @@
+# Registerkarte nach öffentlich dokumentierten Herstellerangaben (Abgleich mit FENECON OpenEMS), am Gerät prüfen.
+name: Wallbox Smart / Smart Pro (Modbus TCP)
+vendor: Spelsberg
+kind: wallbox
+verified: false
+source: "Spelsberg Wallbox Smart Modbus-Registerliste"
+hint: "Modbus TCP in der Wallbox aktivieren. Lebenszeichen über Register 6000 wird vom EMS geschrieben."
+defaults: {unit_id: 255, port: 502, word_order: big}
+points:
+  cp_state: {addr: 1000, type: u16}
+  cable:    {addr: 1004, type: u16}
+  i1:       {addr: 1008, type: u16, scale: 0.001}
+  i2:       {addr: 1010, type: u16, scale: 0.001}
+  i3:       {addr: 1012, type: u16, scale: 0.001}
+  p:        {addr: 1020, type: u32}
+  e:        {addr: 1036, type: u32}
+  e_ses:    {addr: 1502, type: u16}
+values:
+  status: "2 if cp_state == 3 else (3 if cp_state == 7 else (1 if cp_state == 1 or cp_state == 4 else 0))"
+  power: p
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  energy_total_wh: e
+  session_energy_wh: e_ses
+controls:
+  charge:
+    write:
+      - {addr: 6000, type: u16, value: 1, fc: 6}
+      - {addr: 5004, type: u16, value: "amps if enabled else 0", fc: 6}
+    release:
+      - {addr: 6000, type: u16, value: 1, fc: 6}
+    refresh_s: 10

@@ -17,7 +17,8 @@ class FakeDriver(Driver):
 
 
 def dev(id_, kind, values, **cfg):
-    caps = {"wallbox": ["charge"], "heater": ["power"], "switch": ["switch"], "meter": []}[kind]
+    caps = {"wallbox": ["charge"], "heater": ["power"], "switch": ["switch"], "meter": [],
+            "heatpump": ["sg_ready"]}[kind]
     d = Device(DeviceConfig(id=id_, driver="x", host="h", kind=kind, **cfg),
                FakeDriver(kind, caps, phase_switch=cfg.get("loadpoint", {}).get("phase_switching", False)))
     d.state.online = True
@@ -175,3 +176,37 @@ def test_battery_first_then_offset_and_consumers():
     # Hysterese: bei 79 % bleibt Phase 2, unter 78 % zurück in Phase 1
     assert not fc.compute([wb, heat], {**site2, "battery_soc": 79}, cfg, now=3).battery_first
     assert fc.compute([wb, heat], {**site2, "battery_soc": 77.5}, cfg, now=4).battery_first
+
+
+def test_heatpump_sg_ready_states_and_dwell_time():
+    hp = dev("hp", "heatpump", {"power": 0, "sg_state": 2},
+             heatpump={"mode": "pv", "recommend_w": 1500, "force_w": 3000, "power_w": 2000, "min_state_s": 600})
+    fc = FlexController()
+    site = {"grid_power": -500, "battery_power": 0, "battery_soc": 90}
+    assert plan_of(fc.compute([hp], site, SITE, now=0), "hp").params["state"] == 2
+    # 3,5 kW Überschuss -> Anlaufbefehl erst nach der Mindestdauer im Normalbetrieb
+    site = {"grid_power": -3500, "battery_power": 0, "battery_soc": 90}
+    assert plan_of(fc.compute([hp], site, SITE, now=100), "hp").params["state"] == 2
+    p = plan_of(fc.compute([hp], site, SITE, now=601), "hp")
+    assert p.params["state"] == 4 and p.planned_w >= 2000
+    # Überschuss bricht ein: Zustand bleibt bis zur Mindestdauer, dann zurück
+    hp.state.values = {"power": 2000, "sg_state": 4}
+    site = {"grid_power": 1500, "battery_power": 0, "battery_soc": 90}
+    assert plan_of(fc.compute([hp], site, SITE, now=700), "hp").params["state"] == 4
+    assert plan_of(fc.compute([hp], site, SITE, now=1300), "hp").params["state"] == 2
+    # Sperre
+    hp.cfg.heatpump.mode = "lock"
+    assert plan_of(fc.compute([hp], site, SITE, now=2000), "hp").params["state"] == 1
+
+
+def test_switch_threshold_on_battery_soc():
+    sw = dev("sw", "switch", {"on": False, "power": 0},
+             switch={"mode": "threshold", "threshold_source": "battery_soc", "on_above": 90, "off_below": 80,
+                     "power_w": 500, "min_on_s": 0, "min_off_s": 0})
+    fc = FlexController()
+    site = {"grid_power": 0, "battery_power": 0, "battery_soc": 85}
+    assert plan_of(fc.compute([sw], site, SITE, now=0), "sw").params["on"] is False
+    assert plan_of(fc.compute([sw], {**site, "battery_soc": 92}, SITE, now=10), "sw").params["on"] is True
+    sw.state.values = {"on": True, "power": 500}
+    assert plan_of(fc.compute([sw], {**site, "battery_soc": 85}, SITE, now=20), "sw").params["on"] is True
+    assert plan_of(fc.compute([sw], {**site, "battery_soc": 79}, SITE, now=30), "sw").params["on"] is False
