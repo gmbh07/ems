@@ -102,7 +102,7 @@ class Device:
 
     @property
     def battery_mode_only(self) -> bool:
-        """Speicher, der nur Betriebsarten kennt (evcc-Vorlagen) statt Leistungsvorgaben in Watt."""
+        """Speicher, der nur Betriebsarten kennt statt Leistungsvorgaben in Watt."""
         return self.can("battery_mode") and not self.can("battery_power")
 
     @property

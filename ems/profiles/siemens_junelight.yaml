@@ -1,0 +1,18 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Junelight Smart Battery
+vendor: Siemens
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Die Batterie muss mit dem Installer Zugang auf Loxone gestellt werden. Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h14_i32: {addr: 14, type: i32, nan_check: false}
+  h16_i32: {addr: 16, type: i32, nan_check: false}
+  h6_i32: {addr: 6, type: i32, nan_check: false}
+  h8_i32: {addr: 8, type: i32, nan_check: false}
+values:
+  grid_power: h14_i32
+  pv_power: h16_i32
+  battery_power: (h6_i32) * -1
+  battery_soc: h8_i32

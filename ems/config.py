@@ -34,7 +34,7 @@ class DeviceControl(BaseModel):
 
 
 class LoadpointConfig(BaseModel):
-    """Wallbox-Regelung, angelehnt an die Lademodi von evcc."""
+    """Wallbox-Regelung mit den Lademodi Aus, PV, Min+PV und Sofort."""
     mode: Literal["off", "now", "minpv", "pv"] = "pv"
     _off = field_validator("mode", mode="before")(_yaml_off)
     min_current: float = 6.0

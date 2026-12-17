@@ -1,0 +1,14 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: WebBox
+vendor: SMA
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 2, Port 502 (Standard).
+defaults: {unit_id: 2, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h30775_i32n: {addr: 30775, type: i32, nan_check: true}
+  h30513_u64n: {addr: 30513, type: u64, nan_check: true}
+values:
+  pv_power: h30775_i32n
+  energy_total_wh: ((h30513_u64n) * 0.001) * 1000

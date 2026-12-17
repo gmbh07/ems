@@ -1,0 +1,17 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: H1 Series Hybrid Inverter
+vendor: FoxESS
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 247, Port 502 (Standard).
+defaults: {unit_id: 247, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h31002_i16: {addr: 31002, type: i16, nan_check: false}
+  h31005_i16: {addr: 31005, type: i16, nan_check: false}
+  h31022_i16: {addr: 31022, type: i16, nan_check: false}
+  h31024_i16: {addr: 31024, type: i16, nan_check: false}
+values:
+  pv_power: (h31002_i16 + h31005_i16)
+  battery_power: (h31022_i16) * -1
+  battery_soc: h31024_i16

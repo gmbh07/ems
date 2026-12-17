@@ -4,7 +4,7 @@ name: Siemens SENTRON PAC2200
 vendor: Siemens
 kind: meter
 verified: false
-source: "Registerkarte aus mbmd/evcc (pac2200), Siemens PAC2200 Handbuch"
+source: "Siemens SENTRON PAC2200 Handbuch"
 hint: "Als Netzanschluss- oder Unterzähler. Modbus TCP am Gerät aktivieren."
 defaults: {unit_id: 1, port: 502, word_order: big}
 points:

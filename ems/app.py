@@ -125,6 +125,7 @@ class EmsApp:
     async def start(self) -> None:
         if self.db.get_meta("initialized") is None:
             self._first_start_import()
+        self._migrate_driver_ids()
         for row in self.db.list_devices():
             self._spawn(row)
         if self.cfg.system.demo:
@@ -138,6 +139,21 @@ class EmsApp:
                 log.warning("Gerät %s nutzt Profil '%s', das noch nicht an einem echten Gerät verifiziert ist.",
                             d.id, d.cfg.driver)
         self.alerts.event("info", "EMS gestartet", f"{len(self.devices)} Geräte", notify=False)
+
+    def _migrate_driver_ids(self) -> None:
+        """Umbenannte Registerkarten: frühere Treiber-ID mit Präfix (z. B. "<präfix>_solax") auf die neue ID
+        ohne Präfix umstellen, wenn es die alte Karte nicht mehr gibt."""
+        from .drivers import catalog
+        known = {e["id"] for e in catalog(self.profile_dirs)}
+        for row in self.db.list_devices(include_deleted=True):
+            drv = str(row["config"].get("driver") or "")
+            base, _, alias = drv.partition("@")
+            if drv in known or base in known or "_" not in base:
+                continue
+            new = base.split("_", 1)[1] + (f"@{alias}" if alias else "")
+            if new.split("@")[0] in known:
+                self.db.update_device(row["id"], {**row["config"], "driver": new})
+                log.info("Gerät %s: Treiber %s → %s umgestellt", row["id"], drv, new)
 
     async def stop(self) -> None:
         await self.ctrl.stop()

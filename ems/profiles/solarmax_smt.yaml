@@ -1,0 +1,12 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: SolarMax SMT
+vendor: SolarMax
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h4151_u32: {addr: 4151, type: u32, nan_check: false}
+values:
+  pv_power: (h4151_u32) * 0.1

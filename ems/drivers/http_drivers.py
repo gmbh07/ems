@@ -200,7 +200,7 @@ class FroniusOhmpilot(HttpDriver):
 
 HTTP_DRIVERS = {
     "goe_http": {"cls": GoeCharger, "name": "go-e Charger (HTTP-API v2)", "vendor": "go-e", "kind": "wallbox",
-                 "port": 80, "verified": False, "source": "go-e API v2 Dokumentation / evcc",
+                 "port": 80, "verified": False, "source": "go-e API v2 Dokumentation",
                  "phase_switch": True, "controls": ["charge"]},
     "shelly_switch": {"cls": ShellySwitch, "name": "Shelly Relais (Plus/Pro/Gen1)", "vendor": "Shelly",
                       "kind": "switch", "port": 80, "verified": False, "source": "Shelly API",

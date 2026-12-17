@@ -54,7 +54,7 @@ class Driver(ABC):
         self.capabilities: set[str] = set()
         self.last: dict = {}    # letzte gelesene Werte (kanonisch + Rohpunkte)
         self.supports_phase_switch = False
-        self.battery_modes: tuple[int, ...] = ()  # für battery_mode: unterstützte evcc-Betriebsarten
+        self.battery_modes: tuple[int, ...] = ()  # für battery_mode: unterstützte Betriebsarten
 
     async def setup(self) -> None:
         """Einmalige Initialisierung (z. B. SunSpec-Modellerkennung)."""

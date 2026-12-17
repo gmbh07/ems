@@ -1,0 +1,70 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Storion SMILE
+vendor: Alpha ESS
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Die aktive Speichersteuerung nutzt die Dispatch-Register (0x0880–0x088A). Diese werden nicht im Flash gespeichert. In der App muss nichts konfiguriert werden; Netzlade-Zeitfenster, Entladereserve
+  und Ladeschluss-SoC bleiben unverändert. Jeder Dispatch-Befehl läuft nach 120 s ab, falls das EMS ihn nicht erneuert. Danach kehrt der Wechselrichter in den Normalbetrieb zurück. Unit-ID 85, Port 502 (Standard).
+  Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) – keine Vorgabe in Watt.
+defaults: {unit_id: 85, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h33_i32: {addr: 33, type: i32, nan_check: false}
+  h18_u32: {addr: 18, type: u32, nan_check: false}
+  h16_u32: {addr: 16, type: u32, nan_check: false}
+  h23_i16: {addr: 23, type: i16, nan_check: false}
+  h24_i16: {addr: 24, type: i16, nan_check: false}
+  h25_i16: {addr: 25, type: i16, nan_check: false}
+  h161_i32: {addr: 161, type: i32, nan_check: false}
+  h1055_u32: {addr: 1055, type: u32, nan_check: false}
+  h1059_u32: {addr: 1059, type: u32, nan_check: false}
+  h1063_u32: {addr: 1063, type: u32, nan_check: false}
+  h1067_u32: {addr: 1067, type: u32, nan_check: false}
+  h1071_u32: {addr: 1071, type: u32, nan_check: false}
+  h1075_u32: {addr: 1075, type: u32, nan_check: false}
+  h1086_u32: {addr: 1086, type: u32, nan_check: false}
+  h294_i16: {addr: 294, type: i16, nan_check: false}
+  h258_u16: {addr: 258, type: u16, nan_check: false}
+  h290_u32: {addr: 290, type: u32, nan_check: false}
+  h288_u32: {addr: 288, type: u32, nan_check: false}
+values:
+  grid_power: h33_i32
+  energy_import_wh: ((h18_u32) * 0.01) * 1000
+  energy_export_wh: ((h16_u32) * 0.01) * 1000
+  current_l1: (h23_i16) * 0.1
+  current_l2: (h24_i16) * 0.1
+  current_l3: (h25_i16) * 0.1
+  pv_power: (h161_i32 + h1055_u32 + h1059_u32 + h1063_u32 + h1067_u32 + h1071_u32 + h1075_u32)
+  energy_total_wh: ((h1086_u32) * 0.1) * 1000
+  rated_power: '0'
+  battery_power: (h294_i16) * -1
+  battery_soc: (h258_u16) * 0.1
+  max_charge_w: '5000'
+  battery_discharge_wh: ((h290_u32) * 0.1) * 1000
+  battery_charge_wh: ((h288_u32) * 0.1) * 1000
+controls:
+  battery_mode:
+    write:
+    - {addr: 2176, type: u16, value: '0', fc: 16, when: (mode == 1)}
+    - {addr: 2176, type: u16, value: '1', fc: 16, when: (mode == 2)}
+    - {addr: 2177, type: i32, value: '27000', fc: 16, when: (mode == 2)}
+    - {addr: 2179, type: i32, value: '32000', fc: 16, when: (mode == 2)}
+    - {addr: 2181, type: u16, value: '1', fc: 16, when: (mode == 2)}
+    - {addr: 2182, type: u16, value: '0', fc: 16, when: (mode == 2)}
+    - {addr: 2183, type: u32, value: '120', fc: 16, when: (mode == 2)}
+    - {addr: 2185, type: u16, value: '255', fc: 16, when: (mode == 2)}
+    - {addr: 2186, type: u16, value: '0', fc: 16, when: (mode == 2)}
+    - {addr: 2176, type: u16, value: '1', fc: 16, when: (mode == 2)}
+    - {addr: 2176, type: u16, value: '1', fc: 16, when: (mode == 3)}
+    - {addr: 2177, type: i32, value: '27000', fc: 16, when: (mode == 3)}
+    - {addr: 2179, type: i32, value: '32000', fc: 16, when: (mode == 3)}
+    - {addr: 2181, type: u16, value: '2', fc: 16, when: (mode == 3)}
+    - {addr: 2182, type: u16, value: '250', fc: 16, when: (mode == 3)}
+    - {addr: 2183, type: u32, value: '120', fc: 16, when: (mode == 3)}
+    - {addr: 2185, type: u16, value: '255', fc: 16, when: (mode == 3)}
+    - {addr: 2186, type: u16, value: '0', fc: 16, when: (mode == 3)}
+    - {addr: 2176, type: u16, value: '1', fc: 16, when: (mode == 3)}
+    release:
+    - {addr: 2176, type: u16, value: '0', fc: 16}
+    modes: [1, 2, 3]
+    refresh_s: 30.0

@@ -1,0 +1,25 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: ECH10K-TH-EU Hybrid Inverter
+vendor: CHINT
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Getestet mit CHINT ECH10K-TH-EU und CPS ECD500 Batteriesystem über die EMS-RS485-Schnittstelle. Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i1792_i32: {addr: 1792, type: i32, fc: input, nan_check: false}
+  i2095_i16: {addr: 2095, type: i16, fc: input, nan_check: false}
+  i2096_i16: {addr: 2096, type: i16, fc: input, nan_check: false}
+  i2097_i16: {addr: 2097, type: i16, fc: input, nan_check: false}
+  i1801_u16: {addr: 1801, type: u16, fc: input, nan_check: false}
+  i1536_u16: {addr: 1536, type: u16, fc: input, nan_check: false}
+  i1537_i16: {addr: 1537, type: i16, fc: input, nan_check: false}
+  i1539_u16: {addr: 1539, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: i1792_i32
+  current_l1: (i2095_i16) * 0.01
+  current_l2: (i2096_i16) * 0.01
+  current_l3: (i2097_i16) * 0.01
+  pv_power: i1801_u16
+  battery_power: (((i1536_u16) * 0.1 * (i1537_i16) * 0.1)) * -1
+  battery_soc: i1539_u16

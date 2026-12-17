@@ -6,7 +6,7 @@ name: MHT/MHS/Integ ONE (Hybrid, GEN3)
 vendor: Solinteg
 kind: hybrid
 verified: false
-source: "Solinteg Modbus-Protokoll V00.02 (MHT 25–50K) und evcc solinteg-gen3"
+source: "Solinteg Modbus-Protokoll V00.02 (MHT 25–50K)"
 hint: "LAN: Unit-ID 255. RS485: Modbus-TCP-Gateway (9600 8N1) und die Adresse vom Display. Nennleistung ggf. im Assistenten eintragen."
 defaults:
   unit_id: 255

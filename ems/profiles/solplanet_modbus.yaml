@@ -1,0 +1,50 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Hybrid inverter (Modbus TCP)
+vendor: Solplanet
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: 'Nur für Wechselrichter mit eigenem Modbus-TCP-Ethernet-Port (z.B. ASW-TH Serie, Port eth 5&6), Protokoll AISWEI "MB001_ASW GEN-Modbus" V2.1.7.
+
+  Ältere Geräte ohne diesen Port benötigen stattdessen das `solplanet-ai-dongle` Template.
+
+  Die Import-/Export-Zählerstände des Netzzählers (46443/46445) werden von dieser Firmware nicht über Modbus TCP bereitgestellt.
+
+  Bei zwei Batteriepaketen (BMS1 + BMS2) je einen Batteriezähler mit Batteriespeichernummer 1 und 2 anlegen. Unit-ID 1, Port 502 (Standard). Leistungsbegrenzung wirkt auf die Einspeisung
+  (in % der Nennleistung). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) – keine Vorgabe in Watt.'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h6433_i32: {addr: 6433, type: i32, nan_check: false}
+  i1600_u32: {addr: 1600, type: u32, fc: input, nan_check: false}
+  i1604_u32: {addr: 1604, type: u32, fc: input, nan_check: false}
+  i1618_i32: {addr: 1618, type: i32, fc: input, nan_check: false}
+  i1621_u16: {addr: 1621, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: h6433_i32
+  pv_power: i1600_u32
+  energy_total_wh: ((i1604_u32) * 0.1) * 1000
+  battery_power: (i1618_i32) * -1
+  battery_soc: i1621_u16
+  max_charge_w: max_charge_power_w
+params:
+  max_charge_power_w: {label: maxchargepower, type: int, help: Pflichtangabe.}
+controls:
+  pv_limit:
+    write:
+    - {addr: 5402, type: u16, value: (pct) * 100, fc: 6}
+    - {addr: 4000, type: u16, value: '0', fc: 6, when: (pct == 100)}
+    - {addr: 4000, type: u16, value: '1', fc: 6, when: (pct != 100)}
+    release:
+    - {addr: 5402, type: u16, value: (100) * 100, fc: 6}
+    - {addr: 4000, type: u16, value: '0', fc: 6, when: (100 == 100)}
+    - {addr: 4000, type: u16, value: '1', fc: 6, when: (100 != 100)}
+  battery_mode:
+    write:
+    - {addr: 1103, type: u16, value: '2', fc: 6, when: (mode == 1)}
+    - {addr: 1103, type: u16, value: '4', fc: 6, when: (mode == 2)}
+    - {addr: 1152, type: i16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 1103, type: u16, value: '4', fc: 6, when: (mode == 3)}
+    - {addr: 1152, type: i16, value: (-max_charge_power_w), fc: 6, when: (mode == 3)}
+    release:
+    - {addr: 1103, type: u16, value: '2', fc: 6}
+    modes: [1, 2, 3]

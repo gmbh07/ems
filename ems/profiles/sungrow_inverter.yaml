@@ -1,0 +1,28 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: SG Series Inverter
+vendor: Sungrow
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard). Leistungsbegrenzung wirkt auf die Einspeisung (in % der Nennleistung).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i5082_i32s: {addr: 5082, type: i32, fc: input, word_order: little, nan_check: false}
+  i5098_u32s: {addr: 5098, type: u32, fc: input, word_order: little, nan_check: false}
+  i5030_u32s: {addr: 5030, type: u32, fc: input, word_order: little, nan_check: false}
+  i5143_u32s: {addr: 5143, type: u32, fc: input, word_order: little, nan_check: false}
+values:
+  grid_power: i5082_i32s
+  energy_import_wh: ((i5098_u32s) * 0.1) * 1000
+  pv_power: i5030_u32s
+  energy_total_wh: ((i5143_u32s) * 0.1) * 1000
+controls:
+  pv_limit:
+    write:
+    - {addr: 5006, type: u16, value: '85', fc: 6, when: (pct == 100)}
+    - {addr: 5006, type: u16, value: '170', fc: 6, when: (pct != 100)}
+    - {addr: 5007, type: u16, value: (pct) * 10, fc: 6}
+    release:
+    - {addr: 5006, type: u16, value: '85', fc: 6, when: (100 == 100)}
+    - {addr: 5006, type: u16, value: '170', fc: 6, when: (100 != 100)}
+    - {addr: 5007, type: u16, value: (100) * 10, fc: 6}

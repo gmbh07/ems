@@ -1,0 +1,24 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: SMT-5K-TL-LV Hybrid Inverter
+vendor: Sermatec
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h16407_i16: {addr: 16407, type: i16, nan_check: false}
+  h16386_i16: {addr: 16386, type: i16, nan_check: false}
+  h16389_i16: {addr: 16389, type: i16, nan_check: false}
+  h12288_u16: {addr: 12288, type: u16, nan_check: false}
+  h12289_i16: {addr: 12289, type: i16, nan_check: false}
+  h12291_u16: {addr: 12291, type: u16, nan_check: false}
+values:
+  grid_power: (h16407_i16) * -1
+  pv_power: (h16386_i16 + h16389_i16)
+  rated_power: '0'
+  battery_power: (((h12288_u16) * 0.1 * (h12289_i16) * 0.1)) * -1
+  battery_soc: h12291_u16
+also:
+- vendor: Sermatec
+  name: SMT-10K-TL-LV Hybrid Inverter

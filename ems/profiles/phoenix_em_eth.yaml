@@ -3,7 +3,7 @@ name: Phoenix Contact EM-CP-PP-ETH (Wallbe u. a.)
 vendor: Phoenix Contact
 kind: wallbox
 verified: false
-source: "evcc charger/phoenix-em-eth.go"
+source: "Phoenix Contact EM-CP-PP-ETH Registerliste"
 hint: "Modbus TCP, Unit 180."
 defaults: {unit_id: 180, port: 502, word_order: little}
 points:

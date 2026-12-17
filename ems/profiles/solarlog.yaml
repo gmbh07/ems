@@ -1,0 +1,18 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Solarlog
+vendor: Solarlog
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: 'Wir empfehlen dieses Gerät für den Netzbezug/Einspeisewerte nur zu verwenden, wenn kein anderes Gerät diese Daten liefert.
+
+  Falls eine Hausbatterie angeschlossen ist sollte dieses Gerät auf keinen Fall für die erwähnten Werte verwendet werden! Unit-ID 1, Port 502 (Standard).'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i3502_u32s: {addr: 3502, type: u32, fc: input, word_order: little, nan_check: false}
+  i3518_u32s: {addr: 3518, type: u32, fc: input, word_order: little, nan_check: false}
+  i3516_u32s: {addr: 3516, type: u32, fc: input, word_order: little, nan_check: false}
+values:
+  grid_power: ((i3502_u32s) * -1 + i3518_u32s)
+  pv_power: i3502_u32s
+  energy_total_wh: ((i3516_u32s) * 0.001) * 1000

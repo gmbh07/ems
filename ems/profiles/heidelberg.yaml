@@ -3,7 +3,7 @@ name: Heidelberg Energy Control (über RTU-TCP-Gateway)
 vendor: Heidelberg
 kind: wallbox
 verified: false
-source: "evcc charger/heidelberg-ec.go"
+source: "Heidelberg Energy Control Modbus-Registerliste"
 hint: "RS485 über ein Modbus-TCP-Gateway anbinden; Bus-ID = Unit-ID."
 defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 50}
 points:

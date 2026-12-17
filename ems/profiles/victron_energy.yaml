@@ -1,0 +1,27 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Energy
+vendor: Victron
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Für Grid-Nutzung ist eine VRM-Instanz notwendig wenn Lastmanagement genutzt werden soll. Unit-ID 100, Port 502 (Standard).
+defaults: {unit_id: 100, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i820_i16: {addr: 820, type: i16, fc: input, nan_check: false}
+  i821_i16: {addr: 821, type: i16, fc: input, nan_check: false}
+  i822_i16: {addr: 822, type: i16, fc: input, nan_check: false}
+  i808_u16: {addr: 808, type: u16, fc: input, nan_check: false}
+  i809_u16: {addr: 809, type: u16, fc: input, nan_check: false}
+  i810_u16: {addr: 810, type: u16, fc: input, nan_check: false}
+  i811_u16: {addr: 811, type: u16, fc: input, nan_check: false}
+  i812_u16: {addr: 812, type: u16, fc: input, nan_check: false}
+  i813_u16: {addr: 813, type: u16, fc: input, nan_check: false}
+  i850_u16: {addr: 850, type: u16, fc: input, nan_check: false}
+  i842_i16: {addr: 842, type: i16, fc: input, nan_check: false}
+  i843_u16: {addr: 843, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: (i820_i16 + i821_i16 + i822_i16)
+  pv_power: (i808_u16 + i809_u16 + i810_u16 + i811_u16 + i812_u16 + i813_u16 + i850_u16)
+  rated_power: '0'
+  battery_power: ((i842_i16) * -1) * -1
+  battery_soc: i843_u16

@@ -1,6 +1,6 @@
 """Steuerbare Verbraucher: Wallboxen, Heizstäbe, Schalter – plus Lastmanagement je Zähler.
 
-Überschuss-Berechnung (angelehnt an evcc):
+Überschuss-Berechnung:
   S = -Netz + aktuelle Leistung aller steuerbaren Verbraucher
       + Ladeleistung des Hausspeichers, falls SOC >= priority_soc (Speicher gibt Überschuss ab)
       + Entladeleistung (negativ), falls SOC < buffer_soc (Speicher soll Verbraucher nicht stützen)

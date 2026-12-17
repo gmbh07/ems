@@ -6,7 +6,7 @@ Profilformat (siehe ems/profiles/*.yaml):
   vendor: Hersteller
   kind: inverter | hybrid | meter | wallbox | heater | switch
   verified: true|false
-  source: Herkunft der Registerkarte (Dokumentation, evcc, ...)
+  source: Herkunft der Registerkarte (Herstellerdokumentation, ...)
   defaults: {unit_id: 1, port: 502, word_order: big|little, request_delay_ms: 0, write_fc: 16}
   params:                       # vom Benutzer einstellbare Werte (erscheinen im UI)
     coil: {label: "Relais-Coil", default: 0, type: int}
@@ -26,7 +26,7 @@ Profilformat (siehe ems/profiles/*.yaml):
 In Adressen und Ausdrücken stehen params als Variablen zur Verfügung.
 Variablen in Steuerbefehlen: pv_limit: watts, pct, rated | battery_power: watts |
 charge: enabled, amps, phases | power: watts | switch: on |
-battery_mode: mode (wie evcc: 1 Normal, 2 Entladen sperren, 3 Laden aus dem Netz, 5 Entladen) –
+battery_mode: mode (1 Normal, 2 Entladen sperren, 3 Laden aus dem Netz, 5 Entladen) –
 plus alle gelesenen Werte. Punkte und Schreibschritte können mit "unit" eine abweichende Unit-ID nutzen.
 """
 from __future__ import annotations

@@ -1,0 +1,16 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Solis Inverter
+vendor: Ginlong
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i3262_i32: {addr: 3262, type: i32, fc: input, nan_check: false}
+  i3282_u32: {addr: 3282, type: u32, fc: input, nan_check: false}
+  i3004_u32: {addr: 3004, type: u32, fc: input, nan_check: false}
+values:
+  grid_power: (i3262_i32) * -1
+  energy_import_wh: ((i3282_u32) * 0.01) * 1000
+  pv_power: i3004_u32

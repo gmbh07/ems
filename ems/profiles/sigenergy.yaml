@@ -1,0 +1,50 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Sigen Hybrid
+vendor: Sigenergy
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Modbus TCP muss in der Konfigurations-App mit Installateursrechten aktiviert werden. Diese Option ist in der mySigen App für Kunden nicht verfügbar. Unit-ID 247, Port 502 (Standard).
+defaults: {unit_id: 247, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h30005_i32: {addr: 30005, type: i32, nan_check: false}
+  h30216_u64: {addr: 30216, type: u64, nan_check: false}
+  h30220_u64: {addr: 30220, type: u64, nan_check: false}
+  h30292_i32: {addr: 30292, type: i32, nan_check: false}
+  h30294_i32: {addr: 30294, type: i32, nan_check: false}
+  h30296_i32: {addr: 30296, type: i32, nan_check: false}
+  h30298_u32: {addr: 30298, type: u32, nan_check: false}
+  h30300_u32: {addr: 30300, type: u32, nan_check: false}
+  h30302_u32: {addr: 30302, type: u32, nan_check: false}
+  h30052_i32: {addr: 30052, type: i32, nan_check: false}
+  h30054_i32: {addr: 30054, type: i32, nan_check: false}
+  h30056_i32: {addr: 30056, type: i32, nan_check: false}
+  h31035_i32_u1: {addr: 31035, type: i32, nan_check: false, unit: 1}
+  h30599_i32_u1: {addr: 30599, type: i32, nan_check: false, unit: 1}
+  h30601_u16_u1: {addr: 30601, type: u16, nan_check: false, unit: 1}
+  h30574_u64_u1: {addr: 30574, type: u64, nan_check: false, unit: 1}
+  h30568_u64_u1: {addr: 30568, type: u64, nan_check: false, unit: 1}
+values:
+  grid_power: h30005_i32
+  energy_import_wh: ((h30216_u64) * 0.01) * 1000
+  energy_export_wh: ((h30220_u64) * 0.01) * 1000
+  current_l1: (h30292_i32) * 0.01
+  current_l2: (h30294_i32) * 0.01
+  current_l3: (h30296_i32) * 0.01
+  voltage_l1: (h30298_u32) * 0.01
+  voltage_l2: (h30300_u32) * 0.01
+  voltage_l3: (h30302_u32) * 0.01
+  power_l1: h30052_i32
+  power_l2: h30054_i32
+  power_l3: h30056_i32
+  pv_power: h31035_i32_u1
+  rated_power: '0'
+  battery_power: ((h30599_i32_u1) * -1) * -1
+  battery_soc: (h30601_u16_u1) * 0.1
+  battery_discharge_wh: ((h30574_u64_u1) * 0.01) * 1000
+  battery_charge_wh: ((h30568_u64_u1) * 0.01) * 1000
+also:
+- vendor: Sigenergy
+  name: Sigen PV Max
+- vendor: Sigenergy
+  name: SigenStor EC

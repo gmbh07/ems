@@ -1,0 +1,24 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Hybrid Inverter
+vendor: SolarEdge
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: 'Nur ein System kann und darf zeitgleich eine Modbus TCP-Verbindung zum Wechselrichter haben!
+
+  Für die optionale Batteriesteuerung muss StorageConf_CtrlMode (0xE004) auf 4 "Remote" stehen.
+
+  Curtailment begrenzt die Einspeiseleistung auf den gewünschten Prozentsatz der maximalen AC-Leistung. Der Wechselrichter begrenzt automatisch die PV-Leistung, um dies zu erreichen. Unit-ID 1, Port 502
+  (Standard).'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h57716_f32sn: {addr: 57716, type: f32, word_order: little, nan_check: true}
+  h57732_f32sn: {addr: 57732, type: f32, word_order: little, nan_check: true}
+  h57718_u64sn: {addr: 57718, type: u64, word_order: little, nan_check: true}
+  h57722_u64sn: {addr: 57722, type: u64, word_order: little, nan_check: true}
+values:
+  battery_power: ((h57716_f32sn) * -1) * -1
+  battery_soc: h57732_f32sn
+  max_discharge_w: '5000'
+  battery_discharge_wh: ((h57718_u64sn) * 0.001) * 1000
+  battery_charge_wh: ((h57722_u64sn) * 0.001) * 1000

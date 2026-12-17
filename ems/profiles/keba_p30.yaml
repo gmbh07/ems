@@ -3,7 +3,7 @@ name: KEBA KeContact P30/P40 (Modbus TCP)
 vendor: KEBA
 kind: wallbox
 verified: false
-source: "evcc charger/keba-modbus.go"
+source: "KEBA KeContact P30 Modbus TCP Programmierhandbuch"
 hint: "Modbus TCP in der Wallbox aktivieren (DIP-Schalter bzw. Web-Oberfläche). P40: Energie-Faktor prüfen."
 defaults: {unit_id: 255, port: 502, word_order: big}
 params:

@@ -1,0 +1,35 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Inverter
+vendor: SofarSolar
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h530_i32: {addr: 530, type: i32, nan_check: false}
+  h544_u32: {addr: 544, type: u32, nan_check: false}
+  h519_i16: {addr: 519, type: i16, nan_check: false}
+  h521_i16: {addr: 521, type: i16, nan_check: false}
+  h523_i16: {addr: 523, type: i16, nan_check: false}
+  h533_u16: {addr: 533, type: u16, nan_check: false}
+  h540_u32: {addr: 540, type: u32, nan_check: false}
+  h525_i16: {addr: 525, type: i16, nan_check: false}
+  h528_u16: {addr: 528, type: u16, nan_check: false}
+values:
+  grid_power: (h530_i32) * -0.01
+  energy_import_wh: (h544_u32) * 1000
+  current_l1: (h519_i16) * 0.01
+  current_l2: (h521_i16) * 0.01
+  current_l3: (h523_i16) * 0.01
+  pv_power: (h533_u16) * 0.01
+  energy_total_wh: (h540_u32) * 1000
+  battery_power: ((h525_i16) * -10) * -1
+  battery_soc: h528_u16
+also:
+- vendor: SofarSolar
+  name: Hybrid Inverter
+- vendor: ZCS Azzurro
+  name: Inverter
+- vendor: ZCS Azzurro
+  name: Hybrid Inverter

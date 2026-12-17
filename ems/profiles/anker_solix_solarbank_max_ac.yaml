@@ -1,0 +1,49 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: SOLIX Solarbank Max AC
+vendor: Anker
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: 'Die Modbus-TCP-Schnittstelle muss in der Anker-App freigeschaltet werden.
+
+  Das EMS steuert den Backup-SoC: beim Halten auf den aktuellen SoC, im Normalbetrieb auf `minsoc` und beim Laden auf `maxsoc`. Ein in der Anker-App eingestellter Backup-SoC wird dabei überschrieben. Unit-ID
+  1, Port 502 (Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) – keine Vorgabe in Watt.'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i10012_i32: {addr: 10012, type: i32, fc: input, nan_check: false}
+  i10002_i32: {addr: 10002, type: i32, fc: input, nan_check: false}
+  i10004_i32: {addr: 10004, type: i32, fc: input, nan_check: false}
+  i10018_u32: {addr: 10018, type: u32, fc: input, nan_check: false}
+  i10008_i32: {addr: 10008, type: i32, fc: input, nan_check: false}
+  i10014_u16: {addr: 10014, type: u16, fc: input, nan_check: false}
+  i10264_u32: {addr: 10264, type: u32, fc: input, nan_check: false}
+  i10262_u32: {addr: 10262, type: u32, fc: input, nan_check: false}
+values:
+  grid_power: i10012_i32
+  pv_power: (i10002_i32 + i10004_i32)
+  energy_total_wh: ((i10018_u32) * 0.1) * 1000
+  battery_power: (i10008_i32) * -1
+  battery_soc: i10014_u16
+  max_charge_w: '2500'
+  max_discharge_w: '800'
+  battery_discharge_wh: ((i10264_u32) * 0.1) * 1000
+  battery_charge_wh: ((i10262_u32) * 0.1) * 1000
+controls:
+  battery_mode:
+    write:
+    - {addr: 10071, type: i32, value: '0', fc: 16, when: (mode == 1)}
+    - {addr: 10064, type: u16, value: '0', fc: 6, when: (mode == 1)}
+    - {addr: 60003, type: u16, value: '1', fc: 6, when: (mode == 1)}
+    - {addr: 10064, type: u16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 60003, type: u16, value: '1', fc: 6, when: (mode == 2)}
+    - {addr: 10064, type: u16, value: '3', fc: 6, when: (mode == 3)}
+    - {addr: 10071, type: i32, value: (2500) * -1, fc: 16, when: (mode == 3)}
+    - {addr: 10064, type: u16, value: '3', fc: 6, when: (mode == 5)}
+    - {addr: 60002, type: u16, value: '0', fc: 6, when: (mode == 5)}
+    - {addr: 10071, type: i32, value: '800', fc: 16, when: (mode == 5)}
+    release:
+    - {addr: 10071, type: i32, value: '0', fc: 16}
+    - {addr: 10064, type: u16, value: '0', fc: 6}
+    - {addr: 60003, type: u16, value: '1', fc: 6}
+    modes: [1, 2, 3, 5]
+    refresh_s: 30.0

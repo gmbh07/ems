@@ -190,7 +190,7 @@ class Controller:
 
     # ------------------------------------------------------------------ Batterie
     def _battery_mode_targets(self, block_discharge: bool = False) -> dict[str, int | None]:
-        """Betriebsart für Speicher, die nur Modi kennen (wie evcc: 1 Normal, 2 Entladen sperren,
+        """Betriebsart für Speicher, die nur Modi kennen (1 Normal, 2 Entladen sperren,
         3 Laden aus dem Netz, 5 Entladen). None = Freigabe (Normalbetrieb des Geräts).
 
         Eigenverbrauch regelt das Gerät selbst; das EMS sperrt nur das Entladen, wenn ein Elektroauto

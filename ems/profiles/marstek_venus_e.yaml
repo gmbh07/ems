@@ -1,0 +1,61 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Venus E
+vendor: Marstek
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) – keine Vorgabe in Watt.
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h32202_i32: {addr: 32202, type: i32, nan_check: false}
+  h32104_u16: {addr: 32104, type: u16, nan_check: false}
+  h33002_u32: {addr: 33002, type: u32, nan_check: false}
+  h33000_u32: {addr: 33000, type: u32, nan_check: false}
+values:
+  battery_power: (h32202_i32) * -1
+  battery_soc: h32104_u16
+  max_charge_w: '2500'
+  max_discharge_w: '800'
+  battery_discharge_wh: ((h33002_u32) * 0.01) * 1000
+  battery_charge_wh: ((h33000_u32) * 0.01) * 1000
+  battery_capacity_kwh: '5.12'
+also:
+- vendor: Marstek
+  name: Venus E Gen 2.0
+- vendor: Marstek
+  name: Venus E Gen 3.0
+- vendor: Marstek
+  name: Venus C
+controls:
+  battery_mode:
+    write:
+    - {addr: 44002, type: u16, value: '2500', fc: 6, when: (mode == 1)}
+    - {addr: 44003, type: u16, value: '800', fc: 6, when: (mode == 1)}
+    - {addr: 42000, type: u16, value: '21930', fc: 6, when: (mode == 1)}
+    - {addr: 43000, type: u16, value: '1', fc: 6, when: (mode == 1)}
+    - {addr: 42000, type: u16, value: '21947', fc: 6, when: (mode == 1)}
+    - {addr: 44002, type: u16, value: '2500', fc: 6, when: (mode == 2)}
+    - {addr: 44003, type: u16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 42000, type: u16, value: '21930', fc: 6, when: (mode == 2)}
+    - {addr: 43000, type: u16, value: '1', fc: 6, when: (mode == 2)}
+    - {addr: 42000, type: u16, value: '21947', fc: 6, when: (mode == 2)}
+    - {addr: 44002, type: u16, value: '2500', fc: 6, when: (mode == 3)}
+    - {addr: 42000, type: u16, value: '21930', fc: 6, when: (mode == 3)}
+    - {addr: 42010, type: u16, value: '1', fc: 6, when: (mode == 3)}
+    - {addr: 42020, type: u16, value: '2500', fc: 6, when: (mode == 3)}
+    - {addr: 44002, type: u16, value: '0', fc: 6, when: (mode == 4)}
+    - {addr: 44003, type: u16, value: '800', fc: 6, when: (mode == 4)}
+    - {addr: 42000, type: u16, value: '21930', fc: 6, when: (mode == 4)}
+    - {addr: 43000, type: u16, value: '1', fc: 6, when: (mode == 4)}
+    - {addr: 42000, type: u16, value: '21947', fc: 6, when: (mode == 4)}
+    - {addr: 44003, type: u16, value: '800', fc: 6, when: (mode == 5)}
+    - {addr: 42000, type: u16, value: '21930', fc: 6, when: (mode == 5)}
+    - {addr: 42010, type: u16, value: '2', fc: 6, when: (mode == 5)}
+    - {addr: 42021, type: u16, value: '800', fc: 6, when: (mode == 5)}
+    release:
+    - {addr: 44002, type: u16, value: '2500', fc: 6}
+    - {addr: 44003, type: u16, value: '800', fc: 6}
+    - {addr: 42000, type: u16, value: '21930', fc: 6}
+    - {addr: 43000, type: u16, value: '1', fc: 6}
+    - {addr: 42000, type: u16, value: '21947', fc: 6}
+    modes: [1, 2, 3, 4, 5]

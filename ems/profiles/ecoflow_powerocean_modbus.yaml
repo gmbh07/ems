@@ -1,0 +1,24 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: PowerOcean Modbus
+vendor: EcoFlow
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Für die lokale Modbus TCP Verbindung muss Modbus am EcoFlow PowerOcean durch den Installateur aktiviert sein. Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h40521_f32s: {addr: 40521, type: f32, word_order: little, nan_check: false}
+  h42161_f32s: {addr: 42161, type: f32, word_order: little, nan_check: false}
+  h40523_f32s: {addr: 40523, type: f32, word_order: little, nan_check: false}
+  h42257_f32s: {addr: 42257, type: f32, word_order: little, nan_check: false}
+  h40525_f32s: {addr: 40525, type: f32, word_order: little, nan_check: false}
+  h40527_u16: {addr: 40527, type: u16, nan_check: false}
+  h42241_f32s: {addr: 42241, type: f32, word_order: little, nan_check: false}
+values:
+  grid_power: h40521_f32s
+  energy_import_wh: (h42161_f32s) * 1000
+  pv_power: h40523_f32s
+  energy_total_wh: (h42257_f32s) * 1000
+  battery_power: ((h40525_f32s) * -1) * -1
+  battery_soc: h40527_u16
+  battery_discharge_wh: (h42241_f32s) * 1000

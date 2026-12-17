@@ -1,0 +1,35 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: iHomeManager (iHM)
+vendor: Sungrow
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 247, Port 502 (Standard).
+defaults: {unit_id: 247, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i8156_i32s: {addr: 8156, type: i32, fc: input, word_order: little, nan_check: false}
+  i8175_u32s: {addr: 8175, type: u32, fc: input, word_order: little, nan_check: false}
+  i8177_u32s: {addr: 8177, type: u32, fc: input, word_order: little, nan_check: false}
+  i4357_u16: {addr: 4357, type: u16, fc: input, nan_check: false}
+  i4359_u16: {addr: 4359, type: u16, fc: input, nan_check: false}
+  i4361_u16: {addr: 4361, type: u16, fc: input, nan_check: false}
+  i8558_i32s: {addr: 8558, type: i32, fc: input, word_order: little, nan_check: false}
+  i8560_i32s: {addr: 8560, type: i32, fc: input, word_order: little, nan_check: false}
+  i8562_i32s: {addr: 8562, type: i32, fc: input, word_order: little, nan_check: false}
+  i8154_i32s: {addr: 8154, type: i32, fc: input, word_order: little, nan_check: false}
+  i8160_i32s: {addr: 8160, type: i32, fc: input, word_order: little, nan_check: false}
+  i8162_u16: {addr: 8162, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: (i8156_i32s) * 10
+  energy_import_wh: ((i8175_u32s) * 0.1) * 1000
+  energy_export_wh: ((i8177_u32s) * 0.1) * 1000
+  voltage_l1: (i4357_u16) * 0.1
+  voltage_l2: (i4359_u16) * 0.1
+  voltage_l3: (i4361_u16) * 0.1
+  power_l1: i8558_i32s
+  power_l2: i8560_i32s
+  power_l3: i8562_i32s
+  pv_power: (i8154_i32s) * 10
+  rated_power: '0'
+  battery_power: ((i8160_i32s) * 10) * -1
+  battery_soc: (i8162_u16) * 0.1

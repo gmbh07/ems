@@ -3,7 +3,7 @@ name: Mennekes AMTRON Professional (HCC3)
 vendor: Mennekes
 kind: wallbox
 verified: false
-source: "evcc charger/mennekes-hcc3.go"
+source: "Mennekes AMTRON Modbus-Registerliste"
 hint: "Modbus TCP Server in der Wallbox aktivieren."
 defaults: {unit_id: 255, port: 502, word_order: little}
 points:

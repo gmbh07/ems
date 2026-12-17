@@ -1,0 +1,67 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: H3-Pro/Smart Series Hybrid Inverter
+vendor: FoxESS
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 247, Port 502 (Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) – keine Vorgabe in Watt.
+defaults: {unit_id: 247, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h38816_i32: {addr: 38816, type: i32, nan_check: false}
+  h38818_i32: {addr: 38818, type: i32, nan_check: false}
+  h38820_i32: {addr: 38820, type: i32, nan_check: false}
+  h39617_u32: {addr: 39617, type: u32, nan_check: false}
+  h39279_i32: {addr: 39279, type: i32, nan_check: false}
+  h39281_i32: {addr: 39281, type: i32, nan_check: false}
+  h39283_i32: {addr: 39283, type: i32, nan_check: false}
+  h39285_i32: {addr: 39285, type: i32, nan_check: false}
+  h39287_i32: {addr: 39287, type: i32, nan_check: false}
+  h39289_i32: {addr: 39289, type: i32, nan_check: false}
+  h39237_i32: {addr: 39237, type: i32, nan_check: false}
+  h37612_i16: {addr: 37612, type: i16, nan_check: false}
+values:
+  grid_power: ((h38816_i32) * -0.1 + (h38818_i32) * -0.1 + (h38820_i32) * -0.1)
+  energy_import_wh: ((h39617_u32) * 0.01) * 1000
+  pv_power: (h39279_i32 + h39281_i32 + h39283_i32 + h39285_i32 + h39287_i32 + h39289_i32)
+  rated_power: '0'
+  battery_power: (h39237_i32) * -1
+  battery_soc: h37612_i16
+  max_charge_w: max_charge_power_w
+params:
+  max_charge_power_w: {label: maxchargepower, type: int, help: Pflichtangabe.}
+  maxdischargecurrent: {label: Max Entladestrom, type: int, help: 'Maximaler Batterieentladestrom in A, wird beim Verlassen des Haltemodus zurückgeschrieben. Werkseinstellung 50 A bei H3-Pro/Smart (26 A
+      bei H3). Pflichtangabe.'}
+also:
+- vendor: A-Tronix
+  name: AX Plus Hybrid Inverter
+controls:
+  battery_mode:
+    write:
+    - {addr: 46001, type: u16, value: '0', fc: 6, when: (mode == 1)}
+    - {addr: 49203, type: u16, value: '1', fc: 6, when: (mode == 1)}
+    - {addr: 46611, type: u16, value: '10', fc: 6, when: (mode == 1)}
+    - {addr: 46610, type: u16, value: '100', fc: 6, when: (mode == 1)}
+    - {addr: 46608, type: u16, value: (maxdischargecurrent * 10), fc: 6, when: (mode == 1)}
+    - {addr: 46607, type: u16, value: '500', fc: 6, when: (mode == 1)}
+    - {addr: 46001, type: u16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 49203, type: u16, value: '1', fc: 6, when: (mode == 2)}
+    - {addr: 46608, type: u16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 46607, type: u16, value: '500', fc: 6, when: (mode == 2)}
+    - {addr: 49203, type: u16, value: '3', fc: 6, when: (mode == 3)}
+    - {addr: 46002, type: u16, value: '60', fc: 6, when: (mode == 3)}
+    - {addr: 46607, type: u16, value: '500', fc: 6, when: (mode == 3)}
+    - {addr: 46001, type: u16, value: '1', fc: 6, when: (mode == 3)}
+    - {addr: 46003, type: i32, value: (-max_charge_power_w), fc: 16, when: (mode == 3)}
+    - {addr: 46001, type: u16, value: '0', fc: 6, when: (mode == 4)}
+    - {addr: 49203, type: u16, value: '1', fc: 6, when: (mode == 4)}
+    - {addr: 46607, type: u16, value: '0', fc: 6, when: (mode == 4)}
+    - {addr: 46608, type: u16, value: (maxdischargecurrent * 10), fc: 6, when: (mode == 4)}
+    release:
+    - {addr: 46001, type: u16, value: '0', fc: 6}
+    - {addr: 49203, type: u16, value: '1', fc: 6}
+    - {addr: 46611, type: u16, value: '10', fc: 6}
+    - {addr: 46610, type: u16, value: '100', fc: 6}
+    - {addr: 46608, type: u16, value: (maxdischargecurrent * 10), fc: 6}
+    - {addr: 46607, type: u16, value: '500', fc: 6}
+    modes: [1, 2, 3, 4]
+    refresh_s: 15.0

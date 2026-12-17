@@ -711,7 +711,7 @@ function CatalogStep({ catalog, kind, setKind, onPick }) {
   const vendors = [...new Set(catalog.filter(c => !kind || c.kind === kind).map(c => c.vendor))].sort();
   return html`<p class="muted">Gerätetyp wählen:</p>
     <div class="pick" style="margin-bottom:14px">${Object.entries(KIND).map(([k, n]) => html`<button class=${k === kind ? "on" : ""} onClick=${() => { setKind(k); setVendor(""); }}><strong>${n}</strong><span class="muted small">${catalog.filter(c => c.kind === k).length} Modelle</span></button>`)}</div>
-    <div class="row" style="margin-bottom:10px"><select style="max-width:220px" value=${vendor} onChange=${e => setVendor(e.target.value)} aria-label="Hersteller"><option value="">Alle Hersteller</option>${vendors.map(v => html`<option>${v}</option>`)}</select>
+    <div class="row" style="margin-bottom:10px"><select style="max-width:220px" value=${vendor} onChange=${e => setVendor(e.target.value)} aria-label="Hersteller"><option value="">Alle Hersteller</option>${vendors.map(v => html`<option value=${v}>${v}</option>`)}</select>
       <input style="max-width:260px" placeholder="Suchen …" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Suchen" /></div>
     <table><tbody>${list.map(c => html`<tr><td><strong>${c.vendor} – ${c.name}</strong>${!c.verified && html` <span class="badge"><i class="dot warn"></i>unbestätigt</span>`}<div class="muted small">${c.hint}</div></td>
       <td class="muted small">${c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`}</td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;

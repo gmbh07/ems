@@ -1,0 +1,18 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: SUN2000 PV-Wechselrichter (ohne Batteriespeicher)
+vendor: Huawei
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: 'Bei angeschlossenem Batteriespeicher bitte unbedingt "Huawei SUN2000 Hybrid-Wechselrichter" nutzen.
+
+
+  Modbus TCP erfordert die Freischaltung in den Kommunikationseinstellungen des Wechselrichters via "Installateur Zugang", siehe [Modbus TCP Aktivierungs-Anleitung](https://forum.huawei.com/enterprise/en/modbus-tcp-guide/thread/667250677153415168-667213868771979264).
+  Unit-ID 1, Port 502 (Standard).'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h32080_i32n: {addr: 32080, type: i32, nan_check: true}
+  h32106_u32n: {addr: 32106, type: u32, nan_check: true}
+values:
+  pv_power: h32080_i32n
+  energy_total_wh: ((h32106_u32n) * 0.01) * 1000

@@ -3,7 +3,7 @@ name: Alfen Eve (Modbus TCP)
 vendor: Alfen
 kind: wallbox
 verified: false
-source: "evcc charger/alfen.go"
+source: "Alfen NG9xx Modbus Slave Protocol"
 hint: "In ACE Service Installer: Active Load Balancing = Energy Management System, Modbus TCP/IP aktivieren. Socket 1 = Unit 1."
 phase_switch: true
 defaults: {unit_id: 1, port: 502, word_order: big}

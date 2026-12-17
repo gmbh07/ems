@@ -1,0 +1,27 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Hager XEM mit EMC flow R2
+vendor: Hager XEM mit EMC flow R2
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: '"Modbus TCP server" muss aktiviert sein
+
+
+  (Hager Flow UI > Konfiguration > Übersicht/EMC) Unit-ID 1, Port 502 (Standard).'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h4102_i32: {addr: 4102, type: i32, nan_check: false}
+  h4099_u16: {addr: 4099, type: u16, nan_check: false}
+  h4100_u16: {addr: 4100, type: u16, nan_check: false}
+  h4101_u16: {addr: 4101, type: u16, nan_check: false}
+  h4126_u32: {addr: 4126, type: u32, nan_check: false}
+  h4138_i32: {addr: 4138, type: i32, nan_check: false}
+  h4146_u16: {addr: 4146, type: u16, nan_check: false}
+values:
+  grid_power: h4102_i32
+  current_l1: h4099_u16
+  current_l2: h4100_u16
+  current_l3: h4101_u16
+  pv_power: (h4126_u32)
+  battery_power: ((h4138_i32) * -1) * -1
+  battery_soc: h4146_u16

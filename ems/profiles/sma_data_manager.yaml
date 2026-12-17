@@ -1,0 +1,29 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Data Manager
+vendor: SMA
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: In der Weboberfläche des SMA Data Manager muss im Bereich "Externe Kommunikation" der Schalter "Modbus Server aktivieren" eingeschaltet sein. Unit-ID 2, Port 502 (Standard).
+defaults: {unit_id: 2, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h31249_i32n: {addr: 31249, type: i32, nan_check: true}
+  h31535_i32n: {addr: 31535, type: i32, nan_check: true}
+  h31537_i32n: {addr: 31537, type: i32, nan_check: true}
+  h31539_i32n: {addr: 31539, type: i32, nan_check: true}
+  h30775_i32n: {addr: 30775, type: i32, nan_check: true}
+  h30513_u64n: {addr: 30513, type: u64, nan_check: true}
+  h31393_u32n: {addr: 31393, type: u32, nan_check: true}
+  h31395_u32n: {addr: 31395, type: u32, nan_check: true}
+  h30845_u32n: {addr: 30845, type: u32, nan_check: true}
+  h31401_u64n: {addr: 31401, type: u64, nan_check: true}
+values:
+  grid_power: (h31249_i32n) * -1
+  current_l1: (h31535_i32n) * -0.001
+  current_l2: (h31537_i32n) * -0.001
+  current_l3: (h31539_i32n) * -0.001
+  pv_power: h30775_i32n
+  energy_total_wh: ((h30513_u64n) * 0.001) * 1000
+  battery_power: (((h31393_u32n) * -1 + h31395_u32n)) * -1
+  battery_soc: h30845_u32n
+  battery_discharge_wh: ((h31401_u64n) * 0.001) * 1000

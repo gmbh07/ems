@@ -1,0 +1,17 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: String inverter
+vendor: Deye
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h86_u32s: {addr: 86, type: u32, word_order: little, nan_check: false}
+  h63_u32s: {addr: 63, type: u32, word_order: little, nan_check: false}
+values:
+  pv_power: (h86_u32s) * 0.1
+  energy_total_wh: ((h63_u32s) * 0.1) * 1000
+also:
+- vendor: Sunsynk
+  name: String inverter

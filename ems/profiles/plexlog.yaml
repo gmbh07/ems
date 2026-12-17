@@ -1,0 +1,18 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Plexlog
+vendor: Plexlog
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Die Werte werden ca. alle 15 Sekunden aktualisiert, deshalb das Regelintervall nicht kleiner als 30 Sekunden wählen. Unit-ID 1, Port 503 (Standard).
+defaults: {unit_id: 1, port: 503, word_order: big, request_delay_ms: 20}
+points:
+  i0_i32: {addr: 0, type: i32, fc: input, nan_check: false}
+  i2_i32: {addr: 2, type: i32, fc: input, nan_check: false}
+  i37_i32: {addr: 37, type: i32, fc: input, nan_check: false}
+  i36_u16: {addr: 36, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: ((i0_i32) * -1 + i2_i32 + (i37_i32) * -1)
+  pv_power: i0_i32
+  battery_power: (i37_i32) * -1
+  battery_soc: i36_u16

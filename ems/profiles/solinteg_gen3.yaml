@@ -1,0 +1,55 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: Integ ONE GEN3
+vendor: Solinteg
+kind: hybrid
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 255, Port 502 (Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) – keine Vorgabe in Watt.
+defaults: {unit_id: 255, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h11000_i32: {addr: 11000, type: i32, nan_check: false}
+  h31104_u32: {addr: 31104, type: u32, nan_check: false}
+  h31102_u32: {addr: 31102, type: u32, nan_check: false}
+  h10994_i32: {addr: 10994, type: i32, nan_check: false}
+  h10996_i32: {addr: 10996, type: i32, nan_check: false}
+  h10998_i32: {addr: 10998, type: i32, nan_check: false}
+  h11028_u32: {addr: 11028, type: u32, nan_check: false}
+  h31112_u32: {addr: 31112, type: u32, nan_check: false}
+  h30258_i32: {addr: 30258, type: i32, nan_check: false}
+  h33000_u16: {addr: 33000, type: u16, nan_check: false}
+  h31110_u32: {addr: 31110, type: u32, nan_check: false}
+  h31108_u32: {addr: 31108, type: u32, nan_check: false}
+values:
+  grid_power: (h11000_i32) * -1
+  energy_import_wh: ((h31104_u32) * 0.1) * 1000
+  energy_export_wh: ((h31102_u32) * 0.1) * 1000
+  power_l1: (h10994_i32) * -1
+  power_l2: (h10996_i32) * -1
+  power_l3: (h10998_i32) * -1
+  pv_power: h11028_u32
+  energy_total_wh: ((h31112_u32) * 0.1) * 1000
+  rated_power: '0'
+  battery_power: (h30258_i32) * -1
+  battery_soc: (h33000_u16) * 0.01
+  battery_discharge_wh: ((h31110_u32) * 0.1) * 1000
+  battery_charge_wh: ((h31108_u32) * 0.1) * 1000
+also:
+- vendor: M-TEC
+  name: Energy Butler GEN3
+- vendor: Wattsonic
+  name: 3p AIO Series GEN3
+- vendor: Sunways
+  name: STH Series GEN3
+- vendor: A-Tronix
+  name: Hybridpower AX2 GEN3
+- vendor: SunEnergyBox
+  name: SEB Series GEN3
+controls:
+  battery_mode:
+    write:
+    - {addr: 50000, type: u16, value: '257', fc: 6, when: (mode == 1)}
+    - {addr: 50000, type: u16, value: '258', fc: 6, when: (mode == 2)}
+    - {addr: 50000, type: u16, value: '259', fc: 6, when: (mode == 3)}
+    release:
+    - {addr: 50000, type: u16, value: '257', fc: 6}
+    modes: [1, 2, 3]

@@ -1,0 +1,26 @@
+# Registerkarte aus Community-Vorlagen (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md).
+name: X3-MIC G2
+vendor: Solax
+kind: inverter
+verified: false
+source: Community-Registerkarte (MIT-Lizenz, siehe THIRD_PARTY_NOTICES.md)
+hint: Unit-ID 1, Port 502 (Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i1083_i32s: {addr: 1083, type: i32, fc: input, word_order: little, nan_check: false}
+  i1087_u32s: {addr: 1087, type: u32, fc: input, word_order: little, nan_check: false}
+  i1038_u16: {addr: 1038, type: u16, fc: input, nan_check: false}
+  i1059_u32s: {addr: 1059, type: u32, fc: input, word_order: little, nan_check: false}
+values:
+  grid_power: (i1083_i32s) * -1
+  energy_import_wh: ((i1087_u32s) * 0.01) * 1000
+  pv_power: i1038_u16
+  energy_total_wh: ((i1059_u32s) * 0.1) * 1000
+  rated_power: '0'
+also:
+- vendor: Solax
+  name: X3-PRO G2
+- vendor: Qcells
+  name: Q.VOLT P5T-X
+- vendor: Qcells
+  name: Q.VOLT P17T-X

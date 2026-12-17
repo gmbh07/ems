@@ -282,3 +282,14 @@ async def test_discovery_networks_saved_and_used(client, ems, monkeypatch):
     await client.put("/api/discovery/networks", headers=H, json={"networks": [{"net": "192.0.2.0/24", "enabled": False}]})
     r = await client.post("/api/discovery", json={}, headers=H)
     assert r.status_code == 400 and "Kein Netz" in r.json()["detail"]
+
+
+async def test_renamed_driver_ids_are_migrated(tmp_path):
+    raw = {"database": str(tmp_path / "m.db"), "site": {"control_interval_s": 0.3}}
+    app = EmsApp(Config.model_validate(raw), raw)
+    app.db.add_device({"id": "d1", "driver": "altprefix_solax", "host": "127.0.0.1", "kind": "hybrid"}, "d1")
+    app.db.add_device({"id": "d2", "driver": "altprefix_solinteg_gen3@1", "host": "127.0.0.1", "kind": "hybrid"}, "d2")
+    app.db.add_device({"id": "d3", "driver": "unbekannt_xyz", "host": "127.0.0.1", "kind": "hybrid"}, "d3")
+    app._migrate_driver_ids()
+    drivers = {r["id"]: r["config"]["driver"] for r in app.db.list_devices()}
+    assert drivers == {"d1": "solax", "d2": "solinteg_gen3@1", "d3": "unbekannt_xyz"}

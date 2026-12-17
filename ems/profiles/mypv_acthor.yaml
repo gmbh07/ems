@@ -3,7 +3,7 @@ name: my-PV AC•THOR / AC ELWA
 vendor: my-PV
 kind: heater
 verified: false
-source: "evcc charger/mypv.go, my-PV Modbus-Dokumentation"
+source: "my-PV Modbus-Dokumentation"
 hint: "Im Gerät Ansteuerung 'Modbus TCP' wählen. Ohne neue Vorgabe schaltet das Gerät nach Timeout ab."
 defaults: {unit_id: 1, port: 502, word_order: big}
 params:

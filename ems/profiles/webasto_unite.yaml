@@ -3,7 +3,7 @@ name: Webasto Unite / Vestel EVC04
 vendor: Vestel
 kind: wallbox
 verified: false
-source: "evcc charger/vestel.go"
+source: "Webasto/Vestel Modbus-Registerliste"
 hint: "Lastmanagement im Gerät auf 'Modbus TCP' stellen. Die Box benötigt ein regelmäßiges Lebenszeichen."
 phase_switch: true
 defaults: {unit_id: 255, port: 502, word_order: big}

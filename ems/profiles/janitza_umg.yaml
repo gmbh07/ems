@@ -4,7 +4,7 @@ name: Janitza UMG / B-Serie
 vendor: Janitza
 kind: meter
 verified: false
-source: "Registerkarte aus mbmd/evcc (janitza), Janitza Modbus-Adressliste 19000ff"
+source: "Janitza Modbus-Adressliste 19000ff"
 hint: "Als Netzanschluss- oder Unterzähler."
 defaults: {unit_id: 1, port: 502, word_order: big}
 points:
