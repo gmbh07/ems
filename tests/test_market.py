@@ -61,19 +61,22 @@ async def test_market_fetch_60_percent_and_manual_correction(db):
     price = lambda k, t: 30.0
     now = ts("2026-12-17", 13)
     r = calculate(db, cfg, price, TZ, now)
-    q = {x["quarter"]: x for x in r["quarters"]}
-    assert q["2026-Q3"]["market_ct"] == 10.0 and q["2026-Q3"]["share_ct"] == 6.0 and q["2026-Q3"]["used_ct"] == 6.0
-    assert q["2025-Q4"]["market_ct"] is None and q["2025-Q4"]["used_ct"] == 0  # vor dem ersten Marktpreis
+    m = {x["month"]: x for x in r["export_months"]}
+    assert list(m)[0] == "2026-12" and m["2026-12"]["current"] and len(m) == 13
+    assert all(m[k]["market_ct"] == 10.0 and m[k]["share_ct"] == 6.0 and m[k]["used_ct"] == 6.0
+               for k in ("2026-07", "2026-08", "2026-09"))
+    assert m["2026-07"]["quarter"] == "2026-Q3" and m["2026-07"]["quarter_first"] and not m["2026-08"]["quarter_first"]
+    assert m["2025-12"]["market_ct"] is None and m["2025-12"]["used_ct"] == 0  # vor dem ersten Marktpreis
     assert r["tariffs"]["export_now"] == pytest.approx(7.2)        # 60 % von 12 ct
     base = r["measured_benefit"]
-    # Abrechnung kommt: Q3 wurden tatsächlich 9 ct ausbezahlt -> rückwirkend neu gerechnet
+    # Abrechnung kommt: im August wurden tatsächlich 9 ct ausbezahlt -> nur dieser Monat, rückwirkend neu gerechnet
     cfg2 = EconomyConfig.model_validate({**cfg.model_dump(), "export_actual": [{"date": "2026-08-15", "ct": 9.0}]})
-    assert cfg2.export_actual[0].date == "2026-07-01"              # auf Quartalsbeginn gesetzt
+    assert cfg2.export_actual[0].date == "2026-08-01"              # auf Monatsbeginn gesetzt
     r2 = calculate(db, cfg2, price, TZ, now)
-    q2 = {x["quarter"]: x for x in r2["quarters"]}
-    assert q2["2026-Q3"]["actual_ct"] == 9.0 and q2["2026-Q3"]["used_ct"] == 9.0
-    days_q3 = 92
-    assert r2["measured_benefit"] - base == pytest.approx(days_q3 * 10 * (0.09 - 0.06), rel=0.01)
+    m2 = {x["month"]: x for x in r2["export_months"]}
+    assert m2["2026-08"]["actual_ct"] == 9.0 and m2["2026-08"]["used_ct"] == 9.0
+    assert m2["2026-07"]["used_ct"] == 6.0 and m2["2026-09"]["used_ct"] == 6.0  # restliche Monate des Quartals: 60 %
+    assert r2["measured_benefit"] - base == pytest.approx(31 * 10 * (0.09 - 0.06), rel=0.01)
     # anderer Anteil
     r3 = calculate(db, cfg.model_copy(update={"market_share_pct": 100}), price, TZ, now)
     assert r3["tariffs"]["export_now"] == pytest.approx(12.0)

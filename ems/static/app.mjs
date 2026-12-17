@@ -914,9 +914,10 @@ function TariffEditor({ title, help, list, onChange, fallback }) {
     <div class="row" style="margin:8px 0"><button onClick=${add}>${list.length ? "+ Preisänderung" : fallback ? "Eigenen Tarif eintragen" : "+ Tarif eintragen"}</button></div>`;
 }
 
-// Einspeisung nach Marktpreis: Quartalswerte automatisch, gerechnet mit Anteil (60-%-Regel), je Quartal überschreibbar
+// Einspeisung nach Marktpreis: Quartalswerte automatisch, gerechnet mit Anteil (60-%-Regel), je Monat überschreibbar
 function MarketEditor({ d, setD, e, reload }) {
   const [busy, setBusy] = useState(false);
+  const [all, setAll] = useState(false);
   const st = e?.market || {};
   const act = Object.fromEntries((d.export_actual || []).map(x => [x.date, x.ct]));
   const setAct = (start, v) => {
@@ -932,14 +933,17 @@ function MarketEditor({ d, setD, e, reload }) {
       ["market_check_hours", "Abrufen alle", "num", { unit: "h", nullable: false }]]} data=${d} onChange=${(pp, v) => setD(set(d, pp, v))} />
     <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Marktpreis jetzt abrufen"}</button>
       <span class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : st.checked ? `zuletzt geprüft ${fmtTs(st.checked)}${st.latest ? ` · neuestes Quartal ${st.latest.quarter}: ${nf2.format(st.latest.ct)} ct/kWh` : ""}` : "noch nicht abgerufen"}</span></div>
-    ${!e?.quarters?.length ? html`<p class="muted small">Quartale erscheinen nach dem Speichern bzw. dem ersten Abruf.</p>` : html`<div class="scroll"><table><thead><tr><th>Quartal</th><th class="r">Marktpreis</th><th class="r">davon ${nf0.format(e.share_pct ?? share)} %</th><th class="r">tatsächlich ausbezahlt</th><th class="r">gerechnet</th></tr></thead><tbody>
-      ${[...e.quarters].reverse().map(q => html`<tr><td>${q.quarter}${q.current ? html` <span class="badge">aktuell</span>` : ""}</td>
-        <td class="r">${q.market_ct != null ? nf2.format(q.market_ct) : "–"}</td>
-        <td class="r">${q.share_ct != null ? html`${nf2.format(q.share_ct)}${q.estimated ? html`<span class="muted" title="noch kein Marktpreis veröffentlicht – letzter bekannter Wert"> *</span>` : ""}` : "–"}</td>
-        <td class="r"><input type="number" step="any" style="width:7em" aria-label=${`tatsächlich ausbezahlt ${q.quarter}`} placeholder="ct/kWh" value=${act[q.start] ?? ""} onInput=${ev => setAct(q.start, ev.target.value)} /></td>
-        <td class="r"><strong>${act[q.start] != null ? nf2.format(act[q.start]) : q.share_ct != null ? nf2.format(q.share_ct) : "0,00"}</strong></td></tr>`)}
+    ${!e?.export_months?.length ? html`<p class="muted small">Die Monate erscheinen nach dem Speichern bzw. dem ersten Abruf.</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th>Quartal</th><th class="r">Marktpreis</th><th class="r">davon ${nf0.format(e.share_pct ?? share)} %</th><th class="r">tatsächlich ausbezahlt</th><th class="r">gerechnet</th></tr></thead><tbody>
+      ${e.export_months.slice(0, all ? undefined : 12).map(m => html`<tr style=${m.quarter_first ? "border-bottom:2px solid var(--axis)" : ""}>
+        <td>${new Date(m.start + "T00:00").toLocaleDateString("de-DE", { month: "long", year: "numeric" })}${m.current ? html` <span class="badge">aktuell</span>` : ""}</td>
+        <td class="muted small">${m.quarter}</td>
+        <td class="r">${m.market_ct != null ? nf2.format(m.market_ct) : "–"}</td>
+        <td class="r">${m.share_ct != null ? html`${nf2.format(m.share_ct)}${m.estimated ? html`<span class="muted" title="noch kein Marktpreis veröffentlicht – letzter bekannter Wert"> *</span>` : ""}` : "–"}</td>
+        <td class="r"><input type="number" step="any" style="width:7em" aria-label=${`tatsächlich ausbezahlt ${m.month}`} placeholder="ct/kWh" value=${act[m.start] ?? ""} onInput=${ev => setAct(m.start, ev.target.value)} /></td>
+        <td class="r"><strong>${act[m.start] != null ? nf2.format(act[m.start]) : m.share_ct != null ? nf2.format(m.share_ct) : "0,00"}</strong></td></tr>`)}
       </tbody></table></div>
-      <p class="muted small">Alle Werte in ct/kWh. Gerechnet wird mit ${nf0.format(share)} % des Marktpreises, außer ein tatsächlich ausbezahlter Wert ist eingetragen (z. B. einmal im Jahr laut Abrechnung). Nach dem Speichern wird die gesamte Rechnung rückwirkend neu berechnet. * noch kein Marktpreis veröffentlicht, letzter bekannter Wert.</p>`}`;
+      ${e.export_months.length > 12 && html`<button class="ghost small" onClick=${() => setAll(!all)}>${all ? "Nur die letzten 12 Monate" : `Alle ${e.export_months.length} Monate anzeigen`}</button>`}
+      <p class="muted small">Alle Werte in ct/kWh. Der Marktpreis gilt für das ganze Quartal; gerechnet wird mit ${nf0.format(share)} % davon, außer für einen Monat ist der tatsächlich ausbezahlte Wert eingetragen (z. B. einmal im Jahr laut Abrechnung) – jeder Monat einzeln. Nach dem Speichern wird die gesamte Rechnung rückwirkend neu berechnet. * noch kein Marktpreis veröffentlicht, letzter bekannter Wert.</p>`}`;
 }
 
 function Economy({ user }) {

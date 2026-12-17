@@ -315,7 +315,7 @@ class EconomyConfig(BaseModel):
     # Einspeisetarif: eigene Angabe, wird bewusst NICHT aus „Strompreise“ übernommen
     #   manual: Tarifperioden export_prices
     #   market: Marktpreis je Quartal (E-Control, Ökostrom-Marktpreis) × market_share_pct, je Quartal per Hand
-    #           überschreibbar mit dem tatsächlich ausbezahlten Wert (export_actual, Datum = Quartalsbeginn)
+    #           je Monat überschreibbar mit dem tatsächlich ausbezahlten Wert (export_actual, Datum = Monatsbeginn)
     export_source: Literal["manual", "market"] = "manual"
     export_prices: list[TariffPeriod] = Field(default_factory=list)
     market_url: str = "https://www.e-control.at/de/marktteilnehmer/oeko-energie/marktpreis"
@@ -332,12 +332,12 @@ class EconomyConfig(BaseModel):
 
     @field_validator("export_actual")
     @classmethod
-    def _quarter(cls, v: list[TariffPeriod]) -> list[TariffPeriod]:
+    def _month(cls, v: list[TariffPeriod]) -> list[TariffPeriod]:
         from datetime import date
         out = {}
-        for p in v:                                         # auf Quartalsbeginn setzen, je Quartal ein Wert
+        for p in v:                                         # auf Monatsbeginn setzen, je Monat ein Wert
             d = date.fromisoformat(p.date)
-            q = date(d.year, (d.month - 1) // 3 * 3 + 1, 1).isoformat()
+            q = date(d.year, d.month, 1).isoformat()
             out[q] = TariffPeriod(date=q, ct=p.ct)
         return [out[k] for k in sorted(out)]
     annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr

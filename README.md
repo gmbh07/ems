@@ -308,9 +308,9 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Alternativ **„Marktpreis je Quartal (E-Control)“**: Das EMS liest den Ökostrom-Marktpreis (§ 41 ÖSG) von der
   E-Control-Seite – aktueller und voriger Wert aus dem Text, alle früheren Quartale aus den eingebundenen
   Diagrammdaten – und prüft den Link zyklisch (Standard alle 24 h). Gerechnet wird mit einem Anteil vom Marktpreis
-  (Standard 60 %, Mindestvergütung). In der Quartalstabelle lässt sich je Quartal der **tatsächlich ausbezahlte**
-  Wert eintragen, z. B. einmal im Jahr laut Abrechnung; er ersetzt die 60 % für dieses Quartal, und die gesamte
-  Rechnung wird rückwirkend neu berechnet. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte
+  (Standard 60 %, Mindestvergütung). Der Marktpreis gilt für das ganze Quartal, die Tabelle hat aber eine Zeile je
+  **Monat**: dort lässt sich der **tatsächlich ausbezahlte** Wert je Monat eintragen, z. B. einmal im Jahr laut
+  Abrechnung; er ersetzt die 60 % nur für diesen Monat, und die gesamte Rechnung wird rückwirkend neu berechnet. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte
   bekannte.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
