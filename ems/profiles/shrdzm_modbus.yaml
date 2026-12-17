@@ -6,7 +6,7 @@ vendor: SHRDZM
 kind: meter
 verified: false
 source: "SHRDZM Modbus-Registertabelle (Holding-Register 0x0000–0x001A)"
-hint: "Modbus TCP im Webinterface des SHRDZM-Moduls aktivieren, Port 502. Rolle „Netzanschlusspunkt“ wählen. Spannungen und Ströme liefert nur ein Teil der Smart Meter. Solange das Modul keine gültigen Daten hat (Register 0 = 0), bleiben alle Werte leer."
+hint: "Modbus TCP im Webinterface des SHRDZM-Moduls aktivieren, Port 502. Rolle „Netzanschlusspunkt“ wählen. Spannungen und Ströme liefert nur ein Teil der Smart Meter (viele Netzbetreiber geben an der Kundenschnittstelle nur Leistung und Zählerstände frei) – dann bleiben diese Felder leer. Solange das Modul keine gültigen Daten hat (Register 0 = 0), bleiben alle Werte leer."
 defaults: {unit_id: 1, port: 502, word_order: little}
 points:
   valid:     {addr: 0x0000, type: u16}
@@ -31,7 +31,7 @@ values:
   voltage_l1: "u1 if valid == 1 and u1 > 0 else None"
   voltage_l2: "u2 if valid == 1 and u2 > 0 else None"
   voltage_l3: "u3 if valid == 1 and u3 > 0 else None"
-  current_l1: "i1 if valid == 1 else None"
-  current_l2: "i2 if valid == 1 else None"
-  current_l3: "i3 if valid == 1 else None"
+  current_l1: "i1 if valid == 1 and (u1 > 0 or i1 != 0) else None"
+  current_l2: "i2 if valid == 1 and (u2 > 0 or i2 != 0) else None"
+  current_l3: "i3 if valid == 1 and (u3 > 0 or i3 != 0) else None"
   reactive_power: "q_import - q_export if valid == 1 else None"

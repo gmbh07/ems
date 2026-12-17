@@ -316,3 +316,17 @@ async def test_shrdzm_modbus_profile():
     assert v["grid_power"] is None and v["voltage_l1"] is None
     c = {e["id"]: e for e in catalog()}
     assert "shrdzm_http" in c["shrdzm_modbus"]["alternatives"]
+
+
+async def test_shrdzm_discovery_probe_and_hidden_currents():
+    from ems.discovery import Discovery
+    h = {0: 1}
+    for addr, val, t in ((1, 0, "u32"), (3, 72, "u32"), (5, -72, "i32"), (7, 4247000, "u32"), (9, 42072000, "u32")):
+        for i, r in enumerate(encode(val, t, "little")):
+            h[addr + i] = r
+    assert await Discovery._shrdzm_probe(FakeConn(h))
+    assert not await Discovery._shrdzm_probe(FakeConn({**h, 5: 999}))      # Summe passt nicht
+    assert not await Discovery._shrdzm_probe(FakeConn({}))                 # leeres Gerät
+    drv = ProfileDriver(FakeConn(h), 1, {}, load_profile(find_profile("shrdzm_modbus")))
+    v = await drv.read()                      # Zähler liefert weder Spannung noch Strom
+    assert v["grid_power"] == pytest.approx(-72) and v["current_l1"] is None and v["voltage_l1"] is None

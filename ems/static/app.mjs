@@ -54,7 +54,7 @@ const METRIC = {
 // Speicherdetails der Hybrid-Wechselrichter: eigener aufklappbarer Bereich in der Geräteansicht
 const BATT_DETAIL = ["battery_voltage", "battery_current", "battery_temperature", "battery_soh", "battery_capacity_wh",
   "battery_charge_wh", "battery_discharge_wh", "battery_cell_v_min", "battery_cell_v_max"];
-const UNIT = { max_charge_w: "W", max_discharge_w: "W", temperature: "°C", battery_temperature: "°C", battery_soh: "%", battery_voltage: "V", battery_current: "A", battery_cell_v_min: "V", battery_cell_v_max: "V", sg_state: "", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", phases: "", status: "", enabled: "" };
+const UNIT = { max_charge_w: "W", max_discharge_w: "W", temperature: "°C", battery_temperature: "°C", battery_soh: "%", battery_voltage: "V", battery_current: "A", battery_cell_v_min: "V", battery_cell_v_max: "V", sg_state: "", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", reactive_power: "var", power_factor: "", phases: "", status: "", enabled: "" };
 const fmtMetric = (k, v, unit, kind) => {
   if (v == null) return "–";
   if (typeof v !== "number") return String(v);
@@ -849,6 +849,9 @@ function CatalogStep({ catalog, kind, setKind, onPick }) {
   const [q, setQ] = useState("");
   const [vendor, setVendor] = useState("");
   const [proto, setProto] = useState("");
+  const search = useRef();
+  // Beim Öffnen oben beginnen (der Suchschritt davor war meist nach unten gescrollt) und die Suche fokussieren
+  useEffect(() => { const el = search.current; el?.closest(".dlg-b")?.scrollTo(0, 0); el?.focus({ preventScroll: true }); }, []);
   const list = catalog.filter(c => (!kind || c.kind === kind) && (!vendor || c.vendor === vendor) && (!proto || c.protocol === proto) && (!q || `${c.vendor} ${c.name} ${c.hint} ${c.protocol_label || ""}`.toLowerCase().includes(q.toLowerCase())));
   const protos = [...new Map(catalog.filter(c => (!kind || c.kind === kind) && (!vendor || c.vendor === vendor)).map(c => [c.protocol, c.protocol_label || c.protocol])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const label = (id) => catalog.find(c => c.id === id)?.protocol_label;
@@ -857,7 +860,7 @@ function CatalogStep({ catalog, kind, setKind, onPick }) {
     <div class="pick" style="margin-bottom:14px">${Object.entries(KIND).map(([k, n]) => html`<button class=${k === kind ? "on" : ""} onClick=${() => { setKind(k); setVendor(""); setProto(""); }}><strong>${n}</strong><span class="muted small">${catalog.filter(c => c.kind === k).length} Modelle</span></button>`)}</div>
     <div class="row" style="margin-bottom:10px"><select style="max-width:220px" value=${vendor} onChange=${e => setVendor(e.target.value)} aria-label="Hersteller"><option value="">Alle Hersteller</option>${vendors.map(v => html`<option value=${v}>${v}</option>`)}</select>
       <select style="max-width:220px" value=${proto} onChange=${e => setProto(e.target.value)} aria-label="Verbindung"><option value="">Alle Verbindungen</option>${protos.map(([p, l]) => html`<option value=${p}>${l}</option>`)}</select>
-      <input style="max-width:260px" placeholder="Suchen …" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Suchen" /></div>
+      <input ref=${search} style="max-width:260px" placeholder="Suchen …" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Suchen" /></div>
     <table><tbody>${list.map(c => html`<tr><td><strong>${c.vendor} – ${c.name}</strong>${!c.verified && html` <span class="badge"><i class="dot warn"></i>unbestätigt</span>`}<div class="muted small">${c.hint}</div>
       ${c.alternatives?.length > 0 && html`<div class="small" style="margin-top:2px">Auch möglich über: ${[...new Set(c.alternatives.map(label).filter(l => l && l !== c.protocol_label))].join(", ") || "weitere Varianten"}</div>`}</td>
       <td><span class="badge">${protoText(c)}</span></td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;

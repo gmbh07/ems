@@ -308,6 +308,9 @@ class Discovery:
                     self._add(host, port, unit, hit.get("driver", "sunspec"), hit["name"], hit["kind"],
                               hit["detail"])
             if port == 502:
+                if await self._shrdzm_probe(conn):
+                    self._add(host, port, 1, "shrdzm_modbus", "SHRDZM Smartmeter-Modul (Modbus TCP)", "meter",
+                              "SHRDZM")
                 for pid, prof in list_profiles(self.profile_dirs).items():
                     for probe in prof.get("discovery") or []:
                         if int(probe.get("port", 502)) != port:
@@ -367,6 +370,25 @@ class Discovery:
         return None
 
     @staticmethod
+    async def _shrdzm_probe(conn: ModbusConnection) -> bool:
+        """SHRDZM-Modul: Register 0 = 1 (gültig), Summe (5) = Bezug (1) − Einspeisung (3), Zählerstand > 0.
+
+        Die Register haben keine Kennung; die Rechenbeziehung macht Zufallstreffer unwahrscheinlich.
+        """
+        try:
+            regs = await conn.read(0, 11, 1)
+        except Exception:
+            return False
+        if len(regs) < 11 or regs[0] != 1:
+            return False
+        p_imp, p_exp = decode(regs[1:3], "u32", "little"), decode(regs[3:5], "u32", "little")
+        p_sum, e_imp = decode(regs[5:7], "i32", "little"), decode(regs[7:9], "u32", "little")
+        if None in (p_imp, p_exp, p_sum, e_imp):
+            return False
+        return (abs(p_sum - (p_imp - p_exp)) <= 1 and min(p_imp, p_exp) == 0 and max(p_imp, p_exp) < 200_000
+                and 0 < e_imp < 2_000_000_000)
+
+    @staticmethod
     async def _profile_probe(conn: ModbusConnection, unit: int, probe: dict) -> bool:
         rd = probe["read"]
         dtype = rd.get("type", "u16")
@@ -396,6 +418,14 @@ class Discovery:
                     drv = "shelly_em" if is_em else "shelly_switch"
                     self._add(host, 80, None, drv, f"Shelly {j.get('app') or model}", "meter" if is_em else "switch",
                               f"Gen {gen}, {j.get('name') or j.get('id') or ''}")
+                    return
+            except Exception:
+                pass
+            try:
+                r = await http.get(f"http://{host}/")
+                if r.status_code in (200, 401) and "shrdzm" in r.text[:20000].lower():
+                    self._add(host, 80, None, "shrdzm_http", "SHRDZM Smartmeter-Modul (REST)", "meter",
+                              "Benutzer und Passwort des Moduls eintragen")
                     return
             except Exception:
                 pass
