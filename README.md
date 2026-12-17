@@ -364,6 +364,12 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Token, Mitgliedsnummer und Zählpunkte bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt.
   Die Schnittstelle ist nicht offiziell dokumentiert (Beschreibung aus dem MIT-Projekt ha-eg-austria, kein Code
   übernommen, siehe THIRD_PARTY_NOTICES.md) und kann sich ändern.
+- **Verschenkte Energie (Zero) weiterverrechnen:** Die Karte „Verschenkte Energie (Zero) – Weiterverrechnung“ auf der
+  Wirtschaftlichkeitsseite zeigt je Gemeinschaft und Monat die Zero-kWh, ihren Anteil an der Einspeisung, die
+  entgangene Vergütung und den Betrag für den Empfänger. Die Menge kommt aus der Abrechnung (PDF-Zeile „Zero“,
+  markiert „lt. Beleg“ mit Belegnummer); fehlt die Abrechnung noch, ist sie aus der Gutschrift geschätzt. Je
+  Gemeinschaft lassen sich Empfänger, Preis je kWh (leer = entgangene Vergütung: Preis − Servicegebühr) und USt.
+  eintragen. Export als CSV für Excel und als druckbare Aufstellung für den Empfänger.
 - **eg.info (energiegemeinschaft.info, automatisch):** Für Gemeinschaften, die über die Plattform eg.info abrechnen,
   in der Karte „eg.info“ E-Mail und Passwort eintragen. Das EMS meldet sich regelmäßig an (Standard alle 24 h),
   holt die Tageswerte je Zählpunkt (an die Gemeinschaft geliefert, aus ihr bezogen) und summiert sie je Monat. Neue

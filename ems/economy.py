@@ -217,6 +217,72 @@ def community_amounts(c, m) -> tuple[float, float]:
     return received, paid
 
 
+def lost_credit_ct(c) -> float:
+    """Gutschrift je kWh, die für verschenkte Energie entgeht: Preis inkl. USt. − Servicegebühr inkl. USt."""
+    return max(0.0, c.export_ct * (1 + c.export_vat_pct / 100) - c.export_fee_ct * (1 + c.vat_pct / 100))
+
+
+def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
+    """Verschenkte Energie (Zero) je Gemeinschaft und Monat – Grundlage für die Weiterverrechnung an den Empfänger.
+
+    Die Menge stammt aus dem Beleg (PDF-Zeile „Zero“), sonst aus der Gutschrift zurückgerechnet („geschätzt“).
+    Betrag = kWh × Preis (zero_ct, sonst entgangene Gutschrift je kWh), zuzüglich USt. der Weiterverrechnung."""
+    rows, years = [], set()
+    groups: dict[str, dict] = {}
+    for c in cfg.communities:
+        ct = c.zero_ct if c.zero_ct is not None else lost_credit_ct(c)
+        g = groups.setdefault(c.name, {"community": c.name, "recipient": c.zero_recipient, "ct": round(ct, 4),
+                                       "price_source": "eingetragen" if c.zero_ct is not None else "entgangene Gutschrift",
+                                       "vat_pct": c.zero_vat_pct, "kwh": 0.0, "export_kwh": 0.0, "net": 0.0,
+                                       "gross": 0.0, "lost": 0.0, "months": 0, "estimated": 0})
+        for m in c.months:
+            if m.export_free_kwh <= 0:
+                continue
+            y = int(m.month[:4])
+            years.add(y)
+            if year is not None and y != year:
+                continue
+            from_doc = m.source == "pdf" or bool(m.refs)
+            net = m.export_free_kwh * ct / 100
+            gross = net * (1 + c.zero_vat_pct / 100)
+            lost = m.export_free_kwh * lost_credit_ct(c) / 100
+            rows.append({"community": c.name, "month": m.month, "kwh": round(m.export_free_kwh, 3),
+                         "export_kwh": round(m.export_kwh, 3),
+                         "share_pct": round(100 * m.export_free_kwh / m.export_kwh, 1) if m.export_kwh else None,
+                         "ct": round(ct, 4), "net": round(net, 2), "vat": round(gross - net, 2), "gross": round(gross, 2),
+                         "lost": round(lost, 2), "basis": "Beleg" if from_doc else "geschätzt",
+                         "refs": list(m.refs), "source": m.source})
+            g["kwh"] += m.export_free_kwh
+            g["export_kwh"] += m.export_kwh
+            g["net"] += net
+            g["gross"] += gross
+            g["lost"] += lost
+            g["months"] += 1
+            g["estimated"] += 0 if from_doc else 1
+    totals = [{**g, **{k: round(g[k], 3 if k.endswith("kwh") else 2) for k in ("kwh", "export_kwh", "net", "gross", "lost")},
+               "share_pct": round(100 * g["kwh"] / g["export_kwh"], 1) if g["export_kwh"] else None}
+              for g in groups.values() if g["months"]]
+    rows.sort(key=lambda r: (r["month"], r["community"]))
+    return {"year": year, "years": sorted(years, reverse=True), "rows": rows, "totals": totals}
+
+
+def zero_csv(rep: dict) -> str:
+    """Aufstellung als CSV für Excel (Trennzeichen „;“, Dezimalkomma)."""
+    def n(v, d=2):
+        return "" if v is None else f"{v:.{d}f}".replace(".", ",")
+    lines = [("Gemeinschaft;Monat;Zero kWh;Einspeisung kWh;Anteil %;Preis ct/kWh;Netto €;USt. €;Brutto €;"
+              "Grundlage;Belegnummern")]
+    for r in rep["rows"]:
+        lines.append(";".join([r["community"].replace(";", ","), r["month"], n(r["kwh"], 3), n(r["export_kwh"], 3),
+                               n(r["share_pct"], 1), n(r["ct"], 4), n(r["net"]), n(r["vat"]), n(r["gross"]),
+                               "lt. Beleg" if r["basis"] == "Beleg" else "geschätzt", " ".join(r["refs"])]))
+    for t in rep["totals"]:
+        lines.append(";".join([f"Summe {t['community']}".replace(";", ","), "", n(t["kwh"], 3), n(t["export_kwh"], 3),
+                               n(t["share_pct"], 1), n(t["ct"], 4), n(t["net"]), n(t["gross"] - t["net"]),
+                               n(t["gross"]), "", ""]))
+    return "\ufeff" + "\r\n".join(lines) + "\r\n"
+
+
 def community_fee(cfg: EconomyConfig, ms: date, me: date) -> float:
     """Mitgliedsbeiträge der Gemeinschaften für den Monat [ms, me)."""
     fee = 0.0

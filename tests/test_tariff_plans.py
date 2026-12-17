@@ -227,3 +227,31 @@ def test_export_vat_on_feed_in():
     c = EnergyCommunity(name="E", from_date="2026-01-01", export_ct=9.25, export_vat_pct=13)
     m = EnergyCommunity.model_validate({**c.model_dump(), "months": [{"month": "2026-01", "export_kwh": 400}]}).months[0]
     assert community_amounts(c, m)[0] == pytest.approx(400 * 0.0925 * 1.13)
+
+
+def test_zero_report_for_rebilling():
+    from ems.economy import zero_csv, zero_report
+    cfg = EconomyConfig(communities=[
+        {"name": "BEG A", "from_date": "2026-07-01", "export_ct": 8.95, "export_fee_ct": 1, "vat_pct": 20,
+         "zero_recipient": "Empfänger X", "months": [
+             {"month": "2026-08", "export_kwh": 177.101, "export_free_kwh": 54.045, "export_eur": 9.53,
+              "refs": ["C0001-7"], "source": "portal"},
+             {"month": "2026-09", "export_kwh": 100, "export_free_kwh": 30, "source": "portal"},
+             {"month": "2025-12", "export_kwh": 50, "export_free_kwh": 10, "source": "pdf"}]},
+        {"name": "EEG B", "from_date": "2026-01-01", "export_ct": 10, "zero_ct": 5, "zero_vat_pct": 20,
+         "months": [{"month": "2026-08", "export_kwh": 20, "source": "portal"}]}])
+    rep = zero_report(cfg, 2026)
+    assert rep["years"] == [2026, 2025]
+    assert [(r["month"], r["basis"]) for r in rep["rows"]] == [("2026-08", "Beleg"), ("2026-09", "geschätzt")]
+    r = rep["rows"][0]
+    # entgangene Gutschrift je kWh: 8,95 − 1,00 × 1,2 = 7,75 ct
+    assert r["ct"] == pytest.approx(7.75) and r["net"] == pytest.approx(54.045 * 0.0775, abs=0.01)
+    assert r["share_pct"] == pytest.approx(30.5, abs=0.1) and r["gross"] == r["net"]
+    t = rep["totals"][0]
+    assert t["recipient"] == "Empfänger X" and t["kwh"] == pytest.approx(84.045) and t["estimated"] == 1
+    assert len(rep["totals"]) == 1                                   # EEG B ohne Zero
+    cfg.communities[1].months[0].export_free_kwh = 4
+    t2 = zero_report(cfg, 2026)["totals"][1]
+    assert (t2["net"], t2["gross"], t2["price_source"]) == (0.2, 0.24, "eingetragen")
+    csv = zero_csv(rep)
+    assert csv.startswith("\ufeffGemeinschaft;Monat") and "54,045" in csv and "lt. Beleg;C0001-7" in csv

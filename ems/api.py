@@ -422,6 +422,17 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["currency"] = ems.cfg.prices.currency
         return res
 
+    @app.get("/api/economy/zero", dependencies=[Depends(viewer)])
+    async def economy_zero(year: int | None = None, format: str = "json"):
+        """Verschenkte Energie (Zero) je Gemeinschaft und Monat, für die Weiterverrechnung an den Empfänger."""
+        from .economy import zero_csv, zero_report
+        rep = zero_report(ems.cfg.economy, year)
+        if format == "csv":
+            name = f"zero-{year or 'alle'}.csv"
+            return Response(zero_csv(rep), media_type="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+        return rep
+
     @app.get("/api/economy", dependencies=[Depends(viewer)])
     async def economy():
         """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite."""

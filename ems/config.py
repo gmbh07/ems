@@ -396,6 +396,10 @@ class EnergyCommunity(BaseModel):
     annual_fee: float = Field(0.0, ge=0)                    # Mitgliedsbeitrag je Jahr
     portal_id: int | None = None                            # Gemeinschaft im EG-Austria-Portal
     eginfo_id: int | None = None                            # Gemeinschaft auf eg.info (energiegemeinschaft.info)
+    # Weiterverrechnung der verschenkten Energie (Zero) an den Empfänger
+    zero_recipient: str = Field("", max_length=200)          # Name/Anschrift des Empfängers (für die Aufstellung)
+    zero_ct: float | None = Field(None, ge=0, le=300)        # Preis je kWh netto; leer = entgangene Gutschrift je kWh
+    zero_vat_pct: float = Field(0.0, ge=0, le=30)           # USt. auf die Weiterverrechnung (Kleinunternehmer: 0)
     months: list[CommunityMonth] = Field(default_factory=list)
 
     _from = field_validator("from_date")(TariffPlan._from.__func__)
