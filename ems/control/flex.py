@@ -69,6 +69,7 @@ class FlexResult:
     reserve_w: float = 0.0         # zusätzlicher Bedarf, den Verbraucher bei mehr PV aufnehmen könnten
     block_battery_discharge: bool = False
     surplus_w: float | None = None
+    battery_first: bool = False    # Phase 1: Speicher lädt bis priority_soc allen Überschuss
     limits: dict = field(default_factory=dict)   # Lastmanagement-Status je Zähler
 
 
@@ -76,6 +77,18 @@ class FlexController:
     def __init__(self):
         self.state: dict[str, _LpState] = {}
         self.meters: dict[str, _MeterState] = {}
+        self.battery_first: bool | None = None     # None = noch nicht entschieden (Start)
+
+    def _update_phase(self, soc: float | None, site_cfg) -> bool:
+        """Phase 1 (Speicher zuerst) bis priority_soc, mit Hysterese beim Zurückfallen."""
+        prio = site_cfg.priority_soc or 0.0
+        if soc is None or prio <= 0:
+            self.battery_first = False
+        elif self.battery_first or self.battery_first is None:
+            self.battery_first = soc < prio
+        else:
+            self.battery_first = soc < prio - max(0.0, getattr(site_cfg, "priority_soc_hysteresis", 2.0))
+        return self.battery_first
 
     def st(self, dev_id: str, default_phases: int = 3) -> _LpState:
         if dev_id not in self.state:
@@ -96,9 +109,11 @@ class FlexController:
 
     # ------------------------------------------------------------------ Hauptfunktion
     def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
-                now: float | None = None) -> FlexResult:
+                now: float | None = None, battery_headroom_w: float = 0.0) -> FlexResult:
+        """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus)."""
         now = time.monotonic() if now is None else now
         res = FlexResult()
+        res.battery_first = self._update_phase(site.get("battery_soc"), site_cfg)
         flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.can(CONTROL_OF[d.kind])]
         if not flex:
             res.limits = self._load_management([], devices, now)
@@ -111,13 +126,19 @@ class FlexController:
         surplus = None
         if grid is not None:
             surplus = -grid + flex_now
-            if batt > 0 and (soc is None or soc >= site_cfg.priority_soc):
+            if batt > 0 and not res.battery_first:
                 surplus += batt
             if batt < 0 and (soc is None or soc < site_cfg.buffer_soc):
                 surplus += batt
             surplus += max(0.0, curtailed_w)
-            # Regel-Offset: diese Leistung soll weiter ins Netz gehen
-            surplus -= max(0.0, getattr(site_cfg, "surplus_offset_w", 0.0) or 0.0)
+            # Regelpunkt: kleine Einspeisung halten, damit kein Bezug entsteht
+            surplus -= max(0.0, getattr(site_cfg, "control_point_w", 0.0) or 0.0)
+            if res.battery_first:
+                # Phase 1: erst was der Speicher nicht mehr aufnehmen kann, geht an die Verbraucher
+                surplus -= max(0.0, battery_headroom_w)
+            else:
+                # Phase 2: Regel-Offset – diese Leistung soll weiter ins Netz gehen
+                surplus -= max(0.0, getattr(site_cfg, "surplus_offset_w", 0.0) or 0.0)
         res.surplus_w = surplus
 
         flex.sort(key=lambda d: -self._priority(d))
@@ -309,7 +330,7 @@ class FlexController:
             return out(h.max_power_w, "Ein", 0.0)
         if budget is None:
             return out(0, "Netzleistung unbekannt", 0.0)
-        offset = max(0.0, h.export_offset_w or 0.0)
+        offset = 0.0 if self.battery_first else max(0.0, h.export_offset_w or 0.0)
         budget -= offset
         target = max(0.0, min(h.max_power_w, budget))
         if not h.stages_w:

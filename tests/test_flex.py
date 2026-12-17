@@ -25,7 +25,7 @@ def dev(id_, kind, values, **cfg):
     return d
 
 
-SITE = SiteConfig()
+SITE = SiteConfig(control_point_w=0)   # Regelpunkt in Einzeltests separat
 
 
 def plan_of(res, dev_id):
@@ -79,11 +79,11 @@ def test_priority_and_battery_priority_soc():
     fc = FlexController()
     # 2 kW Einspeisung + Speicher lädt 3 kW: ab priority_soc darf die Ladeleistung umgeleitet werden
     site = {"grid_power": -2000, "battery_power": 3000, "battery_soc": 60}
-    res = fc.compute([wb, heat], site, SiteConfig(priority_soc=50), now=0)
+    res = fc.compute([wb, heat], site, SiteConfig(priority_soc=50, control_point_w=0), now=0)
     assert res.surplus_w == 5000
     assert plan_of(res, "wb").params["enabled"]
     # unter priority_soc bekommt der Speicher Vorrang: nur die Einspeisung ist Überschuss
-    res = FlexController().compute([wb, heat], {**site, "battery_soc": 40}, SiteConfig(priority_soc=50), now=0)
+    res = FlexController().compute([wb, heat], {**site, "battery_soc": 40}, SiteConfig(priority_soc=50, control_point_w=0), now=0)
     assert res.surplus_w == 2000
     assert plan_of(res, "h").params["watts"] == 2000
 
@@ -152,3 +152,26 @@ def test_heater_export_offset_and_fine_regulation():
     fine = dev("f", "heater", {"power": 1000}, heater={"mode": "pv", "max_power_w": 3000, "step_w": 10, "gain": 0.5})
     # Überschuss = 1000 + 1234 = 2234 W -> halber Weg: 1617 W -> auf 10 W gerundet 1620 W
     assert plan_of(FlexController().compute([fine], {"grid_power": -1234}, SITE, now=0), "f").params["watts"] == 1620
+
+
+def test_battery_first_then_offset_and_consumers():
+    cfg = SiteConfig(priority_soc=80, surplus_offset_w=1000, control_point_w=20)
+    wb = dev("wb", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "pv", "priority": 5, "enable_delay_s": 0})
+    heat = dev("h", "heater", {"power": 0}, heater={"mode": "pv", "max_power_w": 3000, "priority": 3})
+    fc = FlexController()
+    # Phase 1 (SOC 50 < 80): Speicher lädt 2 kW und könnte noch 3 kW mehr -> Verbraucher bekommen nichts
+    site = {"grid_power": -500, "battery_power": 2000, "battery_soc": 50}
+    res = fc.compute([wb, heat], site, cfg, now=0, battery_headroom_w=3000)
+    assert res.battery_first and res.surplus_w < 0
+    assert plan_of(res, "h").params["watts"] == 0 and not plan_of(res, "wb").params["enabled"]
+    # Speicher am Ladelimit (kein Spielraum): Einspeisung über dem Regelpunkt darf zum Heizstab
+    res = fc.compute([wb, heat], {**site, "grid_power": -1020}, cfg, now=1, battery_headroom_w=0)
+    assert res.surplus_w == 1000 and plan_of(res, "h").params["watts"] == 1000
+    # Phase 2 (SOC 80): Ladeleistung + Einspeisung - Regelpunkt - Offset; Wallbox (Prio 5) zuerst
+    site2 = {"grid_power": -3000, "battery_power": 5000, "battery_soc": 80}
+    res = fc.compute([wb, heat], site2, cfg, now=2, battery_headroom_w=0)
+    assert not res.battery_first and res.surplus_w == 8000 - 20 - 1000
+    assert plan_of(res, "wb").params["enabled"] and plan_of(res, "wb").planned_w > 0
+    # Hysterese: bei 79 % bleibt Phase 2, unter 78 % zurück in Phase 1
+    assert not fc.compute([wb, heat], {**site2, "battery_soc": 79}, cfg, now=3).battery_first
+    assert fc.compute([wb, heat], {**site2, "battery_soc": 77.5}, cfg, now=4).battery_first

@@ -117,7 +117,8 @@ class Controller:
     async def cycle(self) -> None:
         await asyncio.gather(*(d.poll() for d in self.devices))
         self.site = self._site_values()
-        self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed())
+        self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed(),
+                                          battery_headroom_w=self._batt_charge_reserve)
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
         mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
@@ -261,7 +262,9 @@ class Controller:
                 total = self._last_batt_total if fb == "hold" else (bc.fixed_power_w if fb == "fixed" else None)
         else:  # self_consumption
             target = self.external.get("grid_target_w", ext_to)
-            target = bc.grid_target_w if target is None else target
+            if target is None:
+                # Regelpunkt: leichte Einspeisung halten (Netz + = Bezug)
+                target = bc.grid_target_w - max(0.0, self.cfg.site.control_point_w or 0.0)
             if grid is None:
                 total = 0.0
             else:
@@ -273,7 +276,7 @@ class Controller:
                     base = min(max(self._last_batt_total, actual - track), actual + track)
                 total = base - bc.gain * (grid - target)
                 # Regel-Offset: beim Laden aus Überschuss die Mindesteinspeisung nicht in den Speicher laden
-                offset = max(0.0, self.cfg.site.surplus_offset_w or 0.0)
+                offset = 0.0 if self.flex.battery_first else max(0.0, self.cfg.site.surplus_offset_w or 0.0)
                 if offset and total > 0:
                     total = min(total, max(0.0, base - bc.gain * (grid - (target - offset))))
 
@@ -410,6 +413,7 @@ class Controller:
             },
             "external": self.external.to_dict(self.cfg.external.timeout_s),
             "flex": {"surplus_w": self.flex.surplus_w, "delta_w": round(self.flex.delta_w),
+                     "battery_first": self.flex.battery_first,
                      "reserve_w": round(self.flex.reserve_w), "limits": self.flex.limits},
             "cycle": {"count": self.cycle_count, "duration_ms": round(self.last_cycle_ms, 1)},
             "devices": [d.to_dict() for d in self.devices],

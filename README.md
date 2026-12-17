@@ -201,7 +201,14 @@ auf die Einspeisung.
 Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)
 + abgeregelte PV-Leistung − **Regel-Offset**. Verteilt wird nach Priorität (höher zuerst).
 
-**Regel-Offset (Mindesteinspeisung):** Unter Regelung → Standort für alle Verbraucher oder je Heizstab einstellbar.
+**Ablauf bei PV-Überschuss** (Regelung → Standort):
+
+| Phase | Bedingung | Verhalten |
+|---|---|---|
+| 1 · Speicher zuerst | SOC unter „Speicher zuerst laden bis SOC“ | Der Speicher lädt allen Überschuss. Geregelt wird auf den **Regelpunkt** von 20 W Einspeisung (einstellbar 10–30 W), damit kein Netzbezug entsteht. Verbraucher bekommen nur, was der Speicher nicht mehr aufnehmen kann (Ladelimit). Kein Offset. |
+| 2 · Verbraucher | SOC erreicht; zurück in Phase 1 erst unter SOC − Hysterese (2 %) | Der Regel-Offset wird aktiv, die Verbraucher bekommen den Überschuss nach Priorität: Wallbox (5, mit 1p/3p-Umschaltung) vor Heizstab (3) vor Schaltern (1). Den Rest lädt weiter der Speicher. |
+
+**Regel-Offset (Mindesteinspeisung, ab Phase 2):** Unter Regelung → Standort für alle Verbraucher oder je Heizstab einstellbar.
 Beispiel 1000 W: Bei 2500 W Überschuss gehen weiter 1000 W ins Netz, der Heizstab bekommt 1500 W. Der globale
 Offset gilt auch für den Hausspeicher im Eigenverbrauch. Der Speicher lädt dann nur den Überschuss über dem Offset
 und wird dafür nicht entladen.
@@ -210,7 +217,7 @@ und wird dafür nicht entladen.
 
 | Einstellung | Wirkung |
 |---|---|
-| Totband (Standard 20 W, vorher fest 50 W) | Eine neue Vorgabe wird erst ab dieser Änderung gesendet. |
+| Totband (Standard 20 W, vorher fest 50 W) | Eine neue Vorgabe wird erst gesendet, wenn sie um mehr als diesen Wert von der zuletzt gesendeten abweicht. So wird der Heizstab nicht bei jedem kleinen Rauschen der Messung neu verstellt. |
 | Regelschritt | Die Vorgabe wird auf diese Schrittweite gerundet, z. B. 10 W. |
 | Regelgeschwindigkeit (0,05–1) | Je Regelzyklus wird nur dieser Anteil der Abweichung ausgeglichen. Kleinere Werte regeln ruhiger, z. B. bei träger Leistungsmessung. |
 

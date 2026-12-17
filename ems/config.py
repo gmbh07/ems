@@ -134,9 +134,11 @@ class SiteConfig(BaseModel):
     max_export_w: float | None = None   # Einspeisegrenze am Netzanschluss (0 = Nulleinspeisung)
     max_import_w: float | None = None   # Bezugsgrenze (Peak Shaving durch Batterie)
     timezone: str = "Europe/Berlin"
-    priority_soc: float = 0.0           # bis zu diesem SOC hat der Hausspeicher Vorrang vor Wallboxen/Heizstäben
+    priority_soc: float = 0.0           # bis zu diesem SOC lädt der Hausspeicher allen Überschuss (Phase 1)
     buffer_soc: float = 100.0           # ab diesem SOC darf der Speicher Wallboxen im PV-Modus stützen
-    surplus_offset_w: float = 0.0       # Mindesteinspeisung: wird vom Überschuss für Wallboxen/Heizstäbe/Schalter abgezogen
+    surplus_offset_w: float = 0.0       # Mindesteinspeisung ab priority_soc: wird vom Überschuss abgezogen
+    control_point_w: float = 20.0       # Regelpunkt: so viel Einspeisung wird gehalten, um Netzbezug zu vermeiden
+    priority_soc_hysteresis: float = 2.0  # Rückfall in Phase 1 erst unter priority_soc - Hysterese
 
 
 class PvControlConfig(BaseModel):
