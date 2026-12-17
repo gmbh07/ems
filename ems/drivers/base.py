@@ -43,10 +43,6 @@ CANONICAL = (
     "battery_cell_v_min", "battery_cell_v_max",
 )
 
-CATEGORIES = ("inverter", "hybrid", "meter", "wallbox", "heater", "switch")
-CONTROLS = ("pv_limit", "battery_power", "battery_mode", "charge", "power", "switch")
-
-
 class Driver(ABC):
     vendor: str = "generic"
     model: str = ""
@@ -77,10 +73,3 @@ class Driver(ABC):
 
     async def close(self) -> None:
         pass
-
-    # Kompatibilität
-    async def set_pv_limit(self, watts, rated):
-        await self.control("pv_limit", None if watts is None else {"watts": watts, "rated": rated})
-
-    async def set_battery_power(self, watts):
-        await self.control("battery_power", None if watts is None else {"watts": watts})

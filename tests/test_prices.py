@@ -1,5 +1,4 @@
 """Strompreise: Auslesen von Tarifseiten, Preisverlauf je Tag und Kostenrechnung."""
-import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
 

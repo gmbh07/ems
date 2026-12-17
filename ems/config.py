@@ -279,9 +279,6 @@ class PriceConfig(BaseModel):
     grid_export: PriceSource = Field(default_factory=lambda: PriceSource(fixed_ct=8.0))
 
 
-INVEST_CATEGORIES = ("pv", "battery", "ems", "wallbox", "heatpump", "heater", "other")
-
-
 class Investment(BaseModel):
     """Eine Investition (Erstanlage oder Erweiterung). Spätere Erweiterungen einfach mit ihrem Datum ergänzen."""
     date: str                                              # JJJJ-MM-TT, ab wann die Ausgabe zählt

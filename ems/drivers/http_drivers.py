@@ -171,7 +171,7 @@ class ShellySgReady(ShellyBase):
         return bool(d.get("ison")), None
 
     async def read(self):
-        (r1, p1), (r2, p2) = await self._state(self.ch1), await self._state(self.ch2)
+        (r1, _), (r2, _) = await self._state(self.ch1), await self._state(self.ch2)
         state = next((k for k, v in self.RELAYS.items() if v == (r1, r2)), 2)
         out = {"sg_state": state, "relay1": int(r1), "relay2": int(r2)}
         self.last = dict(out)
