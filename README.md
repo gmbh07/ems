@@ -336,6 +336,12 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Token, Mitgliedsnummer und Zählpunkte bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt.
   Die Schnittstelle ist nicht offiziell dokumentiert (Beschreibung aus dem MIT-Projekt ha-eg-austria, kein Code
   übernommen, siehe THIRD_PARTY_NOTICES.md) und kann sich ändern.
+- **eg.info (energiegemeinschaft.info, automatisch):** Für Gemeinschaften, die über die Plattform eg.info abrechnen,
+  in der Karte „eg.info“ E-Mail und Passwort eintragen. Das EMS meldet sich regelmäßig an (Standard alle 24 h),
+  holt die Tageswerte je Zählpunkt (an die Gemeinschaft geliefert, aus ihr bezogen) und summiert sie je Monat. Neue
+  Rechnungen lädt es als PDF und übernimmt daraus je Monat kWh, Preise und Bruttobeträge (gelesene Rechnungen werden
+  nicht erneut geladen). Zugangsdaten bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt;
+  Zwei-Faktor-Anmeldung wird nicht unterstützt. Die Schnittstelle ist nicht offiziell dokumentiert und kann sich ändern.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
 die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Amortisationsdatum,

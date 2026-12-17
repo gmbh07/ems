@@ -432,6 +432,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["market"] = ems.market.status
         res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
         res["eg_austria"] = ems.egaustria.info()
+        res["eg_info"] = ems.eginfo.info()
         return res
 
     @app.post("/api/economy/market/check", dependencies=[Depends(admin)])
@@ -457,6 +458,24 @@ def create_app(ems: EmsApp) -> FastAPI:
         """Zugang im EMS löschen (ein Zugangstoken bleibt im Portal gültig, bis er abläuft)."""
         ems.egaustria.disconnect()
         return ems.egaustria.info()
+
+    @app.post("/api/economy/eginfo/connect", dependencies=[Depends(admin)])
+    async def eginfo_connect(body: dict):
+        """Mit eg.info verbinden. E-Mail und Passwort werden nur lokal gespeichert und nie zurückgegeben."""
+        from .eginfo import PlatformError
+        try:
+            return await ems.eginfo.connect(str(body.get("email") or ""), str(body.get("password") or ""))
+        except PlatformError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/api/economy/eginfo/sync", dependencies=[Depends(admin)])
+    async def eginfo_sync():
+        return await ems.eginfo.sync()
+
+    @app.delete("/api/economy/eginfo", dependencies=[Depends(admin)])
+    async def eginfo_disconnect():
+        ems.eginfo.disconnect()
+        return ems.eginfo.info()
 
     @app.post("/api/economy/invoice", dependencies=[Depends(admin)])
     async def economy_invoice(request: Request):

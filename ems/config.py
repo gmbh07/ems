@@ -395,6 +395,7 @@ class EnergyCommunity(BaseModel):
     grid_saving_ct: float = Field(0.0, ge=0, le=100)        # Ersparnis Netzentgelte je bezogener kWh (EEG lokal/regional)
     annual_fee: float = Field(0.0, ge=0)                    # Mitgliedsbeitrag je Jahr
     portal_id: int | None = None                            # Gemeinschaft im EG-Austria-Portal
+    eginfo_id: int | None = None                            # Gemeinschaft auf eg.info (energiegemeinschaft.info)
     months: list[CommunityMonth] = Field(default_factory=list)
 
     _from = field_validator("from_date")(TariffPlan._from.__func__)
@@ -419,6 +420,8 @@ class EconomyConfig(BaseModel):
     communities: list[EnergyCommunity] = Field(default_factory=list)
     eg_austria_sync: bool = True                           # Monatswerte regelmäßig aus dem EG-Austria-Portal holen
     eg_austria_hours: float = Field(24.0, ge=6, le=720)
+    eg_info_sync: bool = True                              # Monatswerte und Rechnungen regelmäßig von eg.info holen
+    eg_info_hours: float = Field(24.0, ge=6, le=720)
     annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
     benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
     expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten

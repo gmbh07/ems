@@ -1086,7 +1086,7 @@ function CommunityEditor({ list, onChange }) {
             const f = (k, nullable) => html`<input type="number" step="any" style="width:6.5em" aria-label=${`${k} ${mo}`} placeholder=${nullable ? "berechnet" : "0"} value=${m[k] ?? ""}
               onInput=${e => setMonth(i, mo, { [k]: e.target.value === "" ? (nullable ? null : 0) : num(e.target.value), source: "manual" })} />`;
             return html`<tr><td>${monthName(mo + "-01")}</td><td class="r">${f("export_kwh")}</td><td class="r">${f("export_free_kwh")}</td><td class="r">${f("export_eur", true)}</td>
-              <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? "Portal" : m.source === "pdf" ? "PDF" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
+              <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? (c.eginfo_id ? "eg.info" : "Portal") : m.source === "pdf" ? "PDF" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
         </tbody></table></div>
         <p class="muted small">Beträge leer = aus kWh und Preisen berechnet (Einspeisung: (Preis × (1 + USt. auf Vergütung) − Gebühr × (1 + USt.)) je bezahlter kWh; Bezug: (Preis + Gebühr) × (1 + USt.)). Mit Betrag laut Abrechnung zählt genau dieser.</p></details>
     </div>`)}`;
@@ -1131,6 +1131,35 @@ function EgAustriaCard({ e, s, onSynced }) {
         <li>Den Wert von <code>portal.jwtToken</code> kopieren und hier einfügen.</li>
         <li>Mit „Zugangstoken erstellen“ schickt EG-Austria eine E-Mail „Neuer Access-Token erstellt“ – das ist erwartet.</li></ol>
         <p class="muted small">Das Cookie gibt vollen Zugriff auf das Portalkonto: nie weitergeben. Das EMS speichert nur den Zugangstoken bzw. das Cookie lokal in seiner Datenbank, zeigt ihn nie wieder an und liest nur. Die Schnittstelle ist nicht offiziell dokumentiert und kann sich ändern.</p>`}
+    </details></div>`;
+}
+
+// eg.info (energiegemeinschaft.info): Anmeldung mit E-Mail/Passwort, Tageswerte und Rechnungs-PDFs automatisch
+function EgInfoCard({ e, s, onSynced }) {
+  const st = e?.eg_info || {};
+  const [mail, setMail] = useState("");
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState("");
+  const eco = s?.economy;
+  const run = async (what, fn) => { setBusy(what); try { const r = await fn();
+      if (r && r.ok === false) toast(r.error, true); else toast(what === "trennen" ? "Zugang gelöscht" : `eg.info abgeglichen – ${r?.changed ?? 0} Monate aktualisiert`);
+      setPw(""); onSynced(); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const saveOpt = async (patch) => { try { await api("/api/settings/economy", { method: "PUT", body: { ...eco, ...patch } }); onSynced(); } catch (err) { toast(err.message, true); } };
+  return html`<div class="card"><h2>eg.info (energiegemeinschaft.info)</h2>
+    <p class="muted small">Für Gemeinschaften, die über die Plattform eg.info abrechnen: Das EMS meldet sich mit deinem Zugang an, holt die Tageswerte (an die Gemeinschaft geliefert, aus ihr bezogen) und lädt neue Rechnungen als PDF, um je Monat kWh, Preise und Beträge zu übernehmen. Monate von Hand oder aus einer selbst hochgeladenen PDF bleiben unverändert.</p>
+    ${st.connected ? html`
+      <p class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : st.checked ? `✓ verbunden · zuletzt abgeglichen ${fmtTs(st.checked)} · ${st.invoices || 0} Rechnungen${st.communities?.length ? ` · ${st.communities.map(c => c.name).join(", ")}` : ""}` : "✓ verbunden"}</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button disabled=${!!busy} onClick=${() => run("abgleichen", () => api("/api/economy/eginfo/sync", { method: "POST" }))}>${busy === "abgleichen" ? "Gleiche ab …" : "Jetzt abgleichen"}</button>
+        <label class="small row" style="gap:6px"><input type="checkbox" checked=${eco?.eg_info_sync} onChange=${ev => saveOpt({ eg_info_sync: ev.target.checked })} /> automatisch alle</label>
+        <input type="number" aria-label="eg.info Abgleich alle Stunden" style="width:5em" min="6" value=${eco?.eg_info_hours} onChange=${ev => saveOpt({ eg_info_hours: Number(ev.target.value) || 24 })} /><span class="small">h</span>
+        <button class="ghost" disabled=${!!busy} onClick=${() => confirm("Zugang zu eg.info im EMS löschen? Die übernommenen Monatswerte bleiben.") && run("trennen", () => api("/api/economy/eginfo", { method: "DELETE" }))}>Zugang löschen</button></div>`
+    : html`<p class="small">Noch nicht verbunden.</p>`}
+    <details open=${!st.connected} style="margin-top:8px"><summary class="small">${st.connected ? "Zugang ändern (z. B. nach Passwortwechsel)" : "Verbinden"}</summary>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">E-Mail<input type="email" autocomplete="off" aria-label="eg.info E-Mail" value=${mail} onInput=${ev => setMail(ev.target.value)} /></label>
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">Passwort<input type="password" autocomplete="new-password" aria-label="eg.info Passwort" value=${pw} onInput=${ev => setPw(ev.target.value)} /></label>
+        <button class="primary" disabled=${!mail.trim() || !pw || !!busy} onClick=${() => run("verbinden", () => api("/api/economy/eginfo/connect", { method: "POST", body: { email: mail, password: pw } }))}>${busy === "verbinden" ? "Verbinde …" : "Verbinden"}</button></div>
+      <p class="muted small">E-Mail und Passwort werden nur in der Datenbank dieses EMS gespeichert (für die automatische Anmeldung), nie angezeigt und nie geloggt – Datenbank-Backups daher nicht weitergeben. Das EMS liest nur. Zwei-Faktor-Anmeldung wird nicht unterstützt. Die Schnittstelle ist nicht offiziell dokumentiert und kann sich ändern.</p>
     </details></div>`;
 }
 
@@ -1202,7 +1231,7 @@ function Economy({ user }) {
         <${ExportMonths} d=${d} setD=${setD} e=${e} reload=${reload} />
         <h3 style="margin-top:16px">Energiegemeinschaften</h3>
         <${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
-    ${admin && s && html`<${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} />`}
+    ${admin && s && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
       <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen dieser Seite – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
         <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;
