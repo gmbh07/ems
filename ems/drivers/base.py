@@ -37,6 +37,10 @@ CANONICAL = (
     "current_l1", "current_l2", "current_l3", "voltage_l1", "voltage_l2", "voltage_l3",
     "power_l1", "power_l2", "power_l3", "frequency",
     "status", "enabled", "phases", "max_current", "session_energy_wh",
+    # Speicherdetails (Hybrid-Wechselrichter / BMS), soweit das Gerät sie liefert
+    "battery_voltage", "battery_current", "battery_temperature", "battery_soh",
+    "battery_capacity_wh", "battery_charge_wh", "battery_discharge_wh",
+    "battery_cell_v_min", "battery_cell_v_max",
 )
 
 CATEGORIES = ("inverter", "hybrid", "meter", "wallbox", "heater", "switch")

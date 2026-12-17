@@ -46,6 +46,16 @@ points:
   e_export:      {addr: 31102, type: u32, scale: 100}       # Netz eingespeist gesamt, kWh/10 -> Wh
   e_import:      {addr: 31104, type: u32, scale: 100}       # Netz bezogen gesamt
   soc:           {addr: 33000, type: u16, scale: 0.01}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online); Registerkarte Solinteg Modbus-Protokoll
+  bat_v: {addr: 30254, type: u16, scale: 0.1, optional: true}
+  bat_i: {addr: 30255, type: i16, scale: 0.1, optional: true}
+  bat_mode: {addr: 30256, type: u16, optional: true}
+  bat_soh: {addr: 33001, type: u16, scale: 0.01, optional: true}
+  bms_temp: {addr: 33003, type: u16, scale: 0.1, optional: true}
+  cell_v_max: {addr: 33013, type: u16, scale: 0.001, optional: true}
+  cell_v_min: {addr: 33015, type: u16, scale: 0.001, optional: true}
+  bat_e_chg: {addr: 31108, type: u32, scale: 100, optional: true}
+  bat_e_dis: {addr: 31110, type: u32, scale: 100, optional: true}
 values:
   pv_power: p_pv
   ac_power: p_ac
@@ -67,6 +77,14 @@ values:
   current_l3: i_c
   frequency: freq
   status: run_status
+  battery_voltage: bat_v
+  battery_current: "abs(bat_i) * (1 if bat_mode == 1 else -1)"
+  battery_soh: bat_soh
+  battery_temperature: bms_temp
+  battery_cell_v_max: cell_v_max
+  battery_cell_v_min: cell_v_min
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis
 controls:
   battery_power:
     # EMS_BattCtrlMode (0x0303): Pbat in 10 W (negativ = Laden), AC-Grenzen in 10 W, Priorität 0 = PV.

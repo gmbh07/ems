@@ -27,6 +27,13 @@ points:
   h35182_i32: {addr: 35182, type: i32, nan_check: false}
   h37007_u16n: {addr: 37007, type: u16, nan_check: true}
   h35209_u32n: {addr: 35209, type: u32, nan_check: true}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_v: {addr: 35180, type: u16, scale: 0.1, optional: true}
+  bat_i: {addr: 35181, type: i16, scale: -0.1, optional: true}
+  bat_e_chg: {addr: 35206, type: u32, scale: 100, optional: true}
+  bat_e_dis_t: {addr: 35209, type: u32, scale: 100, optional: true}
+  bms_temp: {addr: 37003, type: u16, scale: 0.1, optional: true}
+  bms_soh: {addr: 37008, type: u16, optional: true}
 values:
   grid_power: (h36025_i32) * -1
   energy_import_wh: ((h36017_f32) * 0.001) * 1000
@@ -47,6 +54,12 @@ values:
   max_charge_w: '10000'
   max_discharge_w: '10000'
   battery_discharge_wh: ((h35209_u32n) * 0.1) * 1000
+  battery_voltage: bat_v
+  battery_current: bat_i
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis_t
+  battery_temperature: bms_temp
+  battery_soh: bms_soh
 params:
   max_ac_power_w: {label: maxacpower, type: int, help: Pflichtangabe.}
 controls:

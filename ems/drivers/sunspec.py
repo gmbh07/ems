@@ -139,11 +139,12 @@ class SunSpecDriver(Driver):
             out["rated_power"] = _scaled(regs, 1, 2, "u16")
 
         if 160 in self.models:
-            pv, batt = await self._read_mppt()
+            pv, batt, bdet = await self._read_mppt()
             if pv is not None:
                 out["pv_power"] = pv
             if batt is not None:
                 out["battery_power"] = batt
+            out.update({k: v for k, v in bdet.items() if v is not None})
 
         if 124 in self.models:
             start, length = self.models[124]
@@ -154,6 +155,10 @@ class SunSpecDriver(Driver):
             out["max_charge_w"] = wmax
             out["max_discharge_w"] = wmax
             out["battery_soc"] = _scaled(regs, 6, 20, "u16")
+            # InBatV (8, SF 22): Batteriespannung, sofern der Hersteller sie füllt (Fronius GEN24: ja)
+            v = _scaled(regs, 8, 22, "u16") if len(regs) > 22 else None
+            if v and "battery_voltage" not in out:
+                out["battery_voltage"] = v
 
         meter = next((m for m in METER_INT + METER_FLOAT if m in self.models), None)
         if meter:
@@ -192,8 +197,10 @@ class SunSpecDriver(Driver):
         regs = await self.conn.read(start, min(length, 8 + 20 * 6), self.unit_id)
         dcw_sf = _sf(regs[2])
         n = regs[6]
+        det: dict = {}
         if dcw_sf is None or n in (0, 0xFFFF):
-            return None, None
+            return None, None, det
+        dca_sf, dcv_sf, dcwh_sf = _sf(regs[0]), _sf(regs[1]), _sf(regs[3])
         pv, cha, dis, have_storage = 0.0, 0.0, 0.0, False
         for i in range(min(n, 6)):
             off = 8 + i * 20
@@ -202,15 +209,34 @@ class SunSpecDriver(Driver):
             label = _string(regs[off + 1:off + 9])
             w = regs[off + 11]
             w = 0 if w == 0xFFFF else w * (10 ** dcw_sf)
-            if "StDisCha" in label:
-                dis += w
+            if "StDisCha" in label or "StCha" in label:
                 have_storage = True
-            elif "StCha" in label:
-                cha += w
-                have_storage = True
+                # Speichermodule (Fronius GEN24): Spannung, Strom, Temperatur und Energiezähler
+                a = _scaled(regs, off + 9, None, "u16")
+                v = _scaled(regs, off + 10, None, "u16")
+                wh = decode(regs[off + 12:off + 14], "acc32")
+                if v is not None and dcv_sf is not None and v * 10 ** dcv_sf > 0:
+                    det["battery_voltage"] = round(v * 10 ** dcv_sf, 2)
+                tmp = decode(regs[off + 16:off + 17], "i16")
+                if tmp is not None and -40 < tmp < 100:
+                    det["battery_temperature"] = float(tmp)
+                if "StDisCha" in label:
+                    dis += w
+                    if wh is not None and dcwh_sf is not None:
+                        det["battery_discharge_wh"] = wh * 10 ** dcwh_sf
+                    if a and dca_sf is not None:
+                        det["battery_current"] = det.get("battery_current", 0.0) - a * 10 ** dca_sf
+                else:
+                    cha += w
+                    if wh is not None and dcwh_sf is not None:
+                        det["battery_charge_wh"] = wh * 10 ** dcwh_sf
+                    if a and dca_sf is not None:
+                        det["battery_current"] = det.get("battery_current", 0.0) + a * 10 ** dca_sf
             else:
                 pv += w
-        return pv, (cha - dis) if have_storage else None
+        if have_storage and "battery_current" not in det:
+            det["battery_current"] = 0.0
+        return pv, (cha - dis) if have_storage else None, det
 
     async def control(self, name, params):
         if name == "pv_limit":

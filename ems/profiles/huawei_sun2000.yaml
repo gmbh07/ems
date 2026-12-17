@@ -21,6 +21,13 @@ points:
   battery_power:   {addr: 37765, type: i32}             # + = Laden, - = Entladen
   max_charge:      {addr: 47075, type: u32, separate: true}
   max_discharge:   {addr: 47077, type: u32, separate: true}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_capacity: {addr: 37758, type: u32, optional: true}
+  bat_v: {addr: 37763, type: u16, scale: 0.1, optional: true}
+  bat_i: {addr: 37764, type: i16, scale: 0.1, optional: true}
+  bat_temp: {addr: 37022, type: i16, scale: 0.1, optional: true}
+  bat_e_chg: {addr: 37780, type: u32, scale: 10, optional: true}
+  bat_e_dis: {addr: 37782, type: u32, scale: 10, optional: true}
 values:
   rated_power: pmax
   pv_power: input_power
@@ -30,6 +37,12 @@ values:
   battery_power: battery_power
   max_charge_w: max_charge
   max_discharge_w: max_discharge
+  battery_capacity_wh: bat_capacity
+  battery_voltage: bat_v
+  battery_current: bat_i
+  battery_temperature: bat_temp
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis
 controls:
   pv_limit:
     # Wirkleistungsreduzierung in % (Faktor 10). Bei Einspeisebegrenzung über Huawei selbst ggf. deaktivieren.

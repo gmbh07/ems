@@ -83,3 +83,44 @@ async def test_webasto_next_and_askoma_control():
 async def test_profiles_read_without_errors(name):
     v = await drv(name).read()
     assert "power" in v
+
+
+# ---------------------------------------------------------------- Speicherdetails der Hybrid-Wechselrichter
+class FailingConn(FakeConn):
+    """Gerät ohne BMS-Block: Lesen ab 37000 schlägt fehl."""
+    async def read(self, address, count, unit, fc="holding"):
+        if address >= 37000 and address != 37007:
+            raise IOError("Illegal data address")
+        return await super().read(address, count, unit, fc)
+
+
+async def test_goodwe_battery_details_and_optional_bms():
+    hr = {35180: 5123, 35181: 0x10000 - 150, 37003: 251, 37008: 98, 37007: 64}
+    put(hr, 35182, -7000, "i32")
+    put(hr, 35206, 12345, "u32")
+    v = await drv("goodwe_et", holding=hr).read()
+    assert v["battery_voltage"] == pytest.approx(512.3) and v["battery_current"] == pytest.approx(15.0)
+    assert v["battery_temperature"] == pytest.approx(25.1) and v["battery_soh"] == 98
+    assert v["battery_charge_wh"] == 1234500 and v["battery_power"] == 7000
+    # ohne BMS-Register bleibt das Gerät online, nur die Zusatzwerte fehlen
+    p = load_profile(find_profile("goodwe_et"))
+    d = ProfileDriver(FailingConn(hr), 1, {}, p)
+    v = await d.read()
+    assert v["battery_soc"] == 64 and v["battery_temperature"] is None and v["battery_voltage"] == pytest.approx(512.3)
+
+
+async def test_sungrow_battery_details_sign_follows_state():
+    inp = {12999: 4, 13019: 4980, 13020: 105, 13021: 5000, 13022: 655, 13023: 990, 13024: 0x10000 - 25}
+    put(inp, 13040, 4321, "u32", "little")
+    v = await drv("sungrow_sh", inp=inp).read()
+    assert v["battery_power"] == -5000 and v["battery_current"] == pytest.approx(-10.5)
+    assert v["battery_voltage"] == pytest.approx(498.0) and v["battery_soh"] == pytest.approx(99.0)
+    assert v["battery_temperature"] == pytest.approx(-2.5) and v["battery_charge_wh"] == 432100
+
+
+async def test_solinteg_battery_details():
+    hr = {30254: 4012, 30255: 123, 30256: 1, 33000: 5000, 33001: 9750, 33003: 215, 33013: 3345, 33015: 3301}
+    v = await drv("solinteg_hybrid", holding=hr).read()
+    assert v["battery_voltage"] == pytest.approx(401.2) and v["battery_current"] == pytest.approx(12.3)
+    assert v["battery_soh"] == pytest.approx(97.5) and v["battery_temperature"] == pytest.approx(21.5)
+    assert v["battery_cell_v_max"] == pytest.approx(3.345) and v["battery_cell_v_min"] == pytest.approx(3.301)

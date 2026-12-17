@@ -17,12 +17,23 @@ points:
   pv2:          {addr: 673, type: u16}
   pv3:          {addr: 674, type: u16}
   pv4:          {addr: 675, type: u16}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_temp_raw: {addr: 586, type: u16}
+  bat_v: {addr: 587, type: u16, scale: 0.01}
+  bat_i: {addr: 591, type: i16, scale: -0.01}
+  bat_e_chg: {addr: 516, type: u32, word_order: little, scale: 100, optional: true}
+  bat_e_dis: {addr: 518, type: u32, word_order: little, scale: 100, optional: true}
 values:
   pv_power: "pv1 + pv2 + nz(pv3) + nz(pv4)"
   ac_power: inv_total
   grid_power: grid_total
   battery_power: "-battery_raw"
   battery_soc: battery_soc
+  battery_temperature: "(bat_temp_raw - 1000) * 0.1"
+  battery_voltage: bat_v
+  battery_current: bat_i
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis
 controls:
   pv_limit:
     write:

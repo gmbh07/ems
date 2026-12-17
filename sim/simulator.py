@@ -260,6 +260,12 @@ class Plant:
         put(self.inv.hr, m + 35, [0])                               # Tmp_SF
         put(self.inv.hr, m + 29, [s16(pv1_avail if ena != 1 else self.inv1_out * 1.03), 0])  # DCW
         put(self.hyb.hr, 0, [s16(pv2), s16(hyb_ac), s16(self.hyb_batt), s16(self.soc * 10)])
+        # Speicherdetails (Register 20-25): Spannung 0,1 V, Strom 0,1 A (+ = Laden), Temperatur 0,1 °C, SOH %, Zähler Wh/100
+        volt = 480 + self.soc * 0.4
+        self.batt_e_chg = getattr(self, "batt_e_chg", 2_500_000.0) + max(self.hyb_batt, 0) * dt * self.speed / 3600
+        self.batt_e_dis = getattr(self, "batt_e_dis", 2_300_000.0) + max(-self.hyb_batt, 0) * dt * self.speed / 3600
+        put(self.hyb.hr, 20, [s16(volt * 10), s16(self.hyb_batt / volt * 10), s16(220 + abs(self.hyb_batt) / 500),
+                              97, int(self.batt_e_chg / 100) & 0xFFFF, int(self.batt_e_dis / 100) & 0xFFFF])
         put(self.meter.ir, 52, f32(self.grid))
         put(self.meter.ir, 72, f32(self.imp_wh / 1000) + f32(self.exp_wh / 1000))
         self.load = load

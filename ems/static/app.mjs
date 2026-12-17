@@ -44,9 +44,15 @@ const METRIC = {
   current_l3: "Strom L3", voltage_l1: "Spannung L1", voltage_l2: "Spannung L2", voltage_l3: "Spannung L3", power_l1: "Leistung L1",
   power_l2: "Leistung L2", power_l3: "Leistung L3", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
   max_current: "Ladestrom", session_energy_wh: "Ladung (Sitzung)", max_charge_w: "max. Ladeleistung", max_discharge_w: "max. Entladeleistung",
+  battery_voltage: "Speicher Spannung", battery_current: "Speicher Strom", battery_temperature: "Speicher Temperatur", battery_soh: "Speicher Gesundheit (SOH)",
+  battery_capacity_wh: "Speicher Kapazität", battery_charge_wh: "Speicher geladen gesamt", battery_discharge_wh: "Speicher entladen gesamt",
+  battery_cell_v_min: "Zellspannung min.", battery_cell_v_max: "Zellspannung max.", sg_state: "SG-Ready Zustand",
   soc: "Ladezustand", grid: "Netz", pv: "PV", battery: "Speicher", home: "Hausverbrauch", ev: "Wallboxen", heater: "Heizstäbe",
 };
-const UNIT = { temperature: "°C", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", phases: "", status: "", enabled: "" };
+// Speicherdetails der Hybrid-Wechselrichter: eigener aufklappbarer Bereich in der Geräteansicht
+const BATT_DETAIL = ["battery_voltage", "battery_current", "battery_temperature", "battery_soh", "battery_capacity_wh",
+  "battery_charge_wh", "battery_discharge_wh", "battery_cell_v_min", "battery_cell_v_max"];
+const UNIT = { max_charge_w: "W", max_discharge_w: "W", temperature: "°C", battery_temperature: "°C", battery_soh: "%", battery_voltage: "V", battery_current: "A", battery_cell_v_min: "V", battery_cell_v_max: "V", sg_state: "", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", phases: "", status: "", enabled: "" };
 const fmtMetric = (k, v, unit, kind) => {
   if (v == null) return "–";
   if (typeof v !== "number") return String(v);
@@ -573,7 +579,9 @@ function Devices({ user }) {
         ${live && !live.verified_profile && !d.config.values_confirmed && html`<div class="alert warn small" style="margin-top:8px">
           ⚠ Profil noch nicht an einem echten Gerät geprüft – bitte die Werte mit der Anzeige am Gerät vergleichen (Leistung, Vorzeichen, Zählerstände).
           ${admin && html`<div class="row" style="margin-top:6px"><button class="small" disabled=${!live.online} title=${live.online ? "" : "Gerät ist offline"} onClick=${() => confirmValues(d)}>Werte stimmen – bestätigen</button></div>`}</div>`}
-        ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([, v]) => v != null).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
+        ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([k, v]) => v != null && !BATT_DETAIL.includes(k)).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
+        ${live?.online && BATT_DETAIL.some(k => live.values[k] != null) && html`<details class="small"><summary>Speicher (Batterie / BMS)</summary><dl class="kv" style="margin:6px 0 10px">
+          ${BATT_DETAIL.filter(k => live.values[k] != null).map(k => html`<dt>${METRIC[k].replace(/^Speicher /, "")}</dt><dd>${fmtMetric(k, live.values[k], undefined, d.kind)}</dd>`)}</dl></details>`}
         ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
           <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
           <button class="danger" onClick=${() => setDel(d)}>Entfernen</button></div>`}

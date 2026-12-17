@@ -26,6 +26,8 @@ points:
   h30843_i32n: {addr: 30843, type: i32, nan_check: true}
   h30851_u32n: {addr: 30851, type: u32, nan_check: true}
   h30845_u32n: {addr: 30845, type: u32, nan_check: true}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_temp: {addr: 30849, type: i32, scale: 0.1, optional: true}
 values:
   grid_power: (i30865_i32n + (i30867_i32n) * -1)
   energy_import_wh: ((h30581_i32n) * 0.001) * 1000
@@ -41,6 +43,9 @@ values:
   battery_soc: h30845_u32n
   max_charge_w: '4200'
   max_discharge_w: '4200'
+  battery_current: "(h30843_i32n) * -0.001"
+  battery_voltage: "(h30851_u32n) * 0.01"
+  battery_temperature: bat_temp
 controls:
   battery_mode:
     write:

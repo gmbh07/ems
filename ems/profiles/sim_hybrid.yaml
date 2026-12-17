@@ -14,6 +14,12 @@ points:
   soc:           {addr: 3, type: u16, scale: 0.1}
   rated:         {addr: 4, type: u16}
   max_batt:      {addr: 5, type: u16}
+  bat_v:         {addr: 20, type: u16, scale: 0.1}
+  bat_i:         {addr: 21, type: i16, scale: 0.1}
+  bat_temp:      {addr: 22, type: i16, scale: 0.1}
+  bat_soh:       {addr: 23, type: u16}
+  bat_e_chg:     {addr: 24, type: u16, scale: 100}
+  bat_e_dis:     {addr: 25, type: u16, scale: 100}
 values:
   pv_power: pv_power
   ac_power: ac_power
@@ -22,6 +28,12 @@ values:
   rated_power: rated
   max_charge_w: max_batt
   max_discharge_w: max_batt
+  battery_voltage: bat_v
+  battery_current: bat_i
+  battery_temperature: bat_temp
+  battery_soh: bat_soh
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis
 controls:
   pv_limit:
     write:

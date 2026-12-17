@@ -20,6 +20,10 @@ points:
   dc_power_b:      {addr: 30961, type: i32, separate: true}
   batt_charge:     {addr: 31393, type: u32, separate: true}
   batt_discharge:  {addr: 31395, type: u32}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_i: {addr: 30843, type: i32, scale: -0.001, optional: true}
+  bat_temp: {addr: 30849, type: i32, scale: 0.1, optional: true}
+  bat_v: {addr: 30851, type: u32, scale: 0.01, optional: true}
 values:
   rated_power: wmax
   pv_power: "nz(dc_power_a) + nz(dc_power_b)"
@@ -27,6 +31,9 @@ values:
   grid_power: "grid_import - grid_export"
   battery_soc: battery_soc
   battery_power: "batt_charge - batt_discharge"
+  battery_current: bat_i
+  battery_temperature: bat_temp
+  battery_voltage: bat_v
 controls:
   pv_limit:
     write:

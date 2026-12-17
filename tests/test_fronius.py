@@ -36,15 +36,20 @@ def gen24_banks():
     put(hr, a, [124, 24]); a += 26
     put(hr, m124 + 0, [10240])                                            # WChaMax (SF 0)
     put(hr, m124 + 6, [6450])                                             # ChaState 64.50 % (SF -2)
-    put(hr, m124 + 16, [0, 0, 0, 0, s16(-2), 0, 0, s16(-2)])              # SF: WChaMax, …, ChaState, …, InOutWRte
+    put(hr, m124 + 8, [4990])                                             # InBatV 499,0 V
+    put(hr, m124 + 16, [0, 0, 0, 0, s16(-2), 0, s16(-1), s16(-2)])        # SF: WChaMax, …, ChaState, StorAval, InBatV, InOutWRte
     m160 = a + 2
     n = 4
     put(hr, a, [160, 8 + 20 * n]); a += 10 + 20 * n
-    put(hr, m160 + 2, [0, 0, 0, 0, n])                                    # DCA_SF, DCV_SF, DCW_SF=0, DCWH_SF, N
+    put(hr, m160, [s16(-2), s16(-1), 0, 0, 0, 0, n])                      # DCA_SF=-2, DCV_SF=-1, DCW_SF=0, DCWH_SF=0, N
     for i, (label, w) in enumerate((("String 1", 3000), ("String 2", 2200), ("StCha 3", 1800), ("StDisCha 4", 0))):
         off = m160 + 8 + 20 * i
         put(hr, off, [i + 1] + text(label, 8))
         put(hr, off + 11, [w])
+        if label.startswith("St"):                                        # Speichermodule: A, V, Wh, °C
+            put(hr, off + 9, [3600 if w else 0, 5000])
+            put(hr, off + 12, [1, 57920] if w else [0, 54321])            # acc32: 123456 bzw. 54321 Wh
+            put(hr, off + 16, [25])
     put(hr, a, [0xFFFF, 0])
     # --- Smart Meter, Unit 200 (Modell 213 float)
     hr, a = meter.hr, 40000
@@ -88,6 +93,9 @@ async def test_gen24_float_inverter_and_meter(gen24):
         assert v["ac_power"] == pytest.approx(3350)
         assert v["pv_power"] == pytest.approx(5200)              # aus Modell 160: nur PV-Strings
         assert v["battery_power"] == pytest.approx(1800)         # StCha - StDisCha
+        assert v["battery_voltage"] == pytest.approx(500.0) and v["battery_current"] == pytest.approx(36.0)
+        assert v["battery_charge_wh"] == 123456 and v["battery_discharge_wh"] == 54321
+        assert v["battery_temperature"] == 25
         assert v["battery_soc"] == pytest.approx(64.5)
         assert v["rated_power"] == pytest.approx(10000)
         assert v["energy_total_wh"] == pytest.approx(1_234_567)

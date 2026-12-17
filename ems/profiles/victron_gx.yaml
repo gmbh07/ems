@@ -18,11 +18,16 @@ points:
   batt_power: {addr: 842, type: i16}
   batt_soc:   {addr: 843, type: u16}
   dc_pv:      {addr: 850, type: u16}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_v: {addr: 840, type: u16, scale: 0.1}
+  bat_i: {addr: 841, type: i16, scale: 0.1}
 values:
   pv_power: "nz(dc_pv) + nz(ac_pv_l1) + nz(ac_pv_l2) + nz(ac_pv_l3)"
   grid_power: "nz(grid_l1) + nz(grid_l2) + nz(grid_l3)"
   battery_power: batt_power
   battery_soc: batt_soc
+  battery_voltage: bat_v
+  battery_current: bat_i
 controls:
   battery_power:
     # Netzsollwert so verschieben, dass sich die gewünschte Batterieleistung einstellt

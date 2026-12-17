@@ -111,9 +111,11 @@ def _build_blocks(points: dict, max_gap: int = 8, max_len: int = 100
     blocks = []
     units = sorted({p.get("unit") for p in points.values()}, key=lambda u: -1 if u is None else u)
     for unit in units:
-        for fc in ("holding", "input", "coil", "discrete"):
+        for fc, opt in ((f, o) for f in ("holding", "input", "coil", "discrete") for o in (False, True)):
+            # optionale Punkte (z. B. BMS-Daten, die nicht jedes Gerät liefert) in eigenen Blöcken
             items = sorted((p["addr"], n) for n, p in points.items()
-                           if p.get("fc", "holding") == fc and p.get("unit") == unit)
+                           if p.get("fc", "holding") == fc and p.get("unit") == unit
+                           and bool(p.get("optional")) == opt)
             cur = None
             for addr, name in items:
                 end = addr + _reg_count(points[name])
@@ -167,10 +169,24 @@ class ProfileDriver(Driver):
 
     async def read(self) -> dict:
         raw: dict = {}
+        now = time.monotonic()
+        skip = getattr(self, "_optional_skip", None)
+        if skip is None:
+            skip = self._optional_skip = {}
         for fc, start, count, names, unit in self.blocks:
+            optional = all(self.points[n].get("optional") for n in names)
+            if optional and skip.get((fc, start, unit), 0) > now:
+                raw.update({n: None for n in names})
+                continue
             try:
                 regs = await self._read_block(fc, start, count, unit)
-            except Exception:
+            except Exception as exc:
+                if optional:
+                    # Gerät liefert diese Zusatzdaten nicht: leer lassen, 10 min später erneut versuchen
+                    log.debug("Optionale Register %s ab %s nicht lesbar: %s", fc, start, exc)
+                    skip[(fc, start, unit)] = now + 600
+                    raw.update({n: None for n in names})
+                    continue
                 if len(names) == 1:
                     raise
                 # Fallback: Einzelabfrage (manche Geräte lehnen Lücken im Block ab)
@@ -198,6 +214,8 @@ class ProfileDriver(Driver):
                 val = int(val)
             out[key] = val if (val is None or isinstance(val, str)) else float(val)
             env[key] = out[key]
+        if out.get("battery_capacity_kwh") is not None and "battery_capacity_wh" not in out:
+            out["battery_capacity_wh"] = out["battery_capacity_kwh"] * 1000
         self.last = {**raw, **out}
         return {k: out.get(k) for k in CANONICAL if k in out}
 

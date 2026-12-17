@@ -63,6 +63,13 @@ Prometheus `/metrics`
 | Wärmepumpen | SG-Ready über zwei Modbus-Relais (Coils) oder Shelly (zwei Kanäle) |
 | Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
 
+**Speicherdaten der Hybrid-Wechselrichter:** Neben SOC und Leistung werden, soweit das Gerät sie per Modbus liefert,
+Batteriespannung, -strom, Temperatur, Gesundheitszustand (SOH), Kapazität, Zellspannungen und die Energiezähler
+(geladen/entladen gesamt) gelesen – u. a. bei Fronius GEN24 (SunSpec 124/160), GoodWe ET/EH, Sungrow SH, Huawei SUN2000,
+SMA, SolarEdge, Solinteg, Deye und Victron GX. Sie stehen in der Geräteansicht unter „Speicher (Batterie / BMS)“,
+im Verlauf und in Home Assistant. Liefert ein Gerät die BMS-Register nicht, bleibt es trotzdem online
+(diese Register sind als optional markiert und werden dann nur alle 10 min erneut versucht).
+
 Alle Herstellerprofile außer dem Simulator sind **noch nicht am echten Gerät bestätigt** (Hinweis in der Oberfläche).
 Die Registerkarten stammen aus Herstellerdokumentationen und Community-Vorlagen. Firmware-Stände unterscheiden sich.
 Vor dem Freischalten der Steuerung deshalb mit der aktuellen Modbus-Dokumentation abgleichen.

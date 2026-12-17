@@ -17,12 +17,25 @@ points:
   grid_active:   {addr: 35140, type: i16}     # + = Einspeisung
   pbattery:      {addr: 35182, type: i32}     # + = Entladen
   battery_soc:   {addr: 37007, type: u16, separate: true}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_v: {addr: 35180, type: u16, scale: 0.1, optional: true}
+  bat_i: {addr: 35181, type: i16, scale: -0.1, optional: true}
+  bat_e_chg: {addr: 35206, type: u32, scale: 100, optional: true}
+  bat_e_dis_t: {addr: 35209, type: u32, scale: 100, optional: true}
+  bms_temp: {addr: 37003, type: u16, scale: 0.1, optional: true}
+  bms_soh: {addr: 37008, type: u16, optional: true}
 values:
   pv_power: "nz(ppv1) + nz(ppv2) + nz(ppv3) + nz(ppv4)"
   ac_power: inverter_power
   grid_power: "-grid_active"
   battery_power: "-pbattery"
   battery_soc: battery_soc
+  battery_voltage: bat_v
+  battery_current: bat_i
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis_t
+  battery_temperature: bms_temp
+  battery_soh: bms_soh
 controls:
   battery_power:
     # EMS-Modus: 11 = Batterie laden, 12 = Batterie entladen, 8 = Standby, 1 = Auto

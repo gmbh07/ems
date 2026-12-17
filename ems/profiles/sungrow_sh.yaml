@@ -19,6 +19,13 @@ points:
   battery_power_raw: {addr: 13021, type: u16, fc: input}     # Betrag
   battery_soc:       {addr: 13022, type: u16, fc: input, scale: 0.1}
   total_active_power: {addr: 13033, type: i32, fc: input}
+  # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
+  bat_v: {addr: 13019, type: u16, fc: input, scale: 0.1}
+  bat_i: {addr: 13020, type: u16, fc: input, scale: 0.1}
+  bat_soh: {addr: 13023, type: u16, fc: input, scale: 0.1}
+  bat_temp: {addr: 13024, type: i16, fc: input, scale: 0.1}
+  bat_e_dis: {addr: 13026, type: u32, fc: input, scale: 100, optional: true}
+  bat_e_chg: {addr: 13040, type: u32, fc: input, scale: 100, optional: true}
 values:
   rated_power: "rated_raw * 100"
   pv_power: total_dc_power
@@ -26,6 +33,12 @@ values:
   grid_power: "-export_power"
   battery_soc: battery_soc
   battery_power: "battery_power_raw if running_state & 2 else -battery_power_raw if running_state & 4 else 0"
+  battery_voltage: bat_v
+  battery_current: "bat_i if running_state & 2 else -bat_i if running_state & 4 else 0"
+  battery_soh: bat_soh
+  battery_temperature: bat_temp
+  battery_charge_wh: bat_e_chg
+  battery_discharge_wh: bat_e_dis
 controls:
   pv_limit:
     # Leistungsbegrenzung: 5006 Schalter (0xAA ein / 0x55 aus), 5007 Wert in 0,1 %
