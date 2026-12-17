@@ -437,6 +437,24 @@ Beispiel-Automation (Speicher nachts aus dem Netz laden, Ende über die Taste/Au
 
 (`xxxxxxxx` ist die Kennung der EMS-Installation; die genauen IDs zeigt Home Assistant beim Gerät.)
 
+## API & Schnittstellen (Menüpunkt „API“)
+
+Die Seite **API** zeigt alle Anbindungen auf einen Blick (smart1, EG-Austria, eg.info, EMS-REST-API, MQTT) und
+enthält die Einrichtung des smart1-Portals.
+
+### smart1-Portal
+
+Über die CSV-Export-API des smart1-Portals übernimmt das EMS die 5-Minuten-Werte der Zähler einer Anlage als
+Stundenenergie in die Energiestatistik – für alle Tage, an denen das EMS selbst noch nicht gemessen hat (typisch: die
+Jahre vor dem EMS). Damit rechnen Energie- und Wirtschaftlichkeitsseite ab Inbetriebnahme der Anlage. Eigene
+Messungen des EMS werden nie überschrieben; „Import entfernen“ löscht die übernommenen Tage wieder.
+
+1. Im smart1-Portal unter *Konfiguration → Mein Profil* einen API-Schlüssel erzeugen und speichern.
+2. Unter **API** einfügen und verbinden, Anlage wählen.
+3. Den Zählern eine Verwendung zuordnen (PV-Erzeugung, Netzbezug, Einspeisung, ggf. Hausverbrauch und Speicher);
+   das EMS schlägt sie anhand der Namen vor. Ohne Verbrauchszähler wird der Verbrauch berechnet.
+4. „Importieren ab“ wählen (leer = letzte 365 Tage) und importieren. Danach lädt das EMS alle 6 h nach.
+
 ## Externe Vorgaben (Direktvermarkter, Node-RED, eigene Skripte …)
 
 Unter **System** einen API-Key erzeugen. Vorgaben verfallen nach `timeout_s` und müssen regelmäßig gesendet werden:

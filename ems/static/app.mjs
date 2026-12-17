@@ -866,6 +866,74 @@ function CatalogStep({ catalog, kind, setKind, onPick }) {
       <td><span class="badge">${protoText(c)}</span></td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;
 }
 
+// ---------------------------------------------------------------------- Schnittstellen (API)
+function Smart1Card({ st, reload }) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState("");
+  const [map, setMap] = useState(st.mapping || {});
+  const [from, setFrom] = useState(st.import_from || "");
+  useEffect(() => { setMap(st.mapping || {}); setFrom(st.import_from || ""); }, [st.plant, JSON.stringify(st.mapping), st.import_from]);
+  const run = async (what, fn, ok) => { setBusy(what); try { const r = await fn(); if (r && r.ok === false) toast(r.error, true); else if (ok) toast(typeof ok === "function" ? ok(r) : ok); setKey(""); reload(); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const put = (body, ok = "Gespeichert") => run("speichern", () => api("/api/integrations/smart1", { method: "PUT", body }), ok);
+  const energy = (st.counters || []).filter(c => !c.type || c.type.toLowerCase() === "energy");
+  const used = Object.values(map);
+  const dirty = JSON.stringify(map) !== JSON.stringify(st.mapping || {}) || from !== (st.import_from || "");
+  return html`<div class="card"><h2>smart1-Portal</h2>
+    <p class="muted small">Liest über die CSV-Export-API des smart1-Portals die 5-Minuten-Werte deiner Zähler (PV-Erzeugung, Bezug, Einspeisung …) und übernimmt sie als Stundenenergie in Energie- und Wirtschaftlichkeitsauswertung – für alle Tage, an denen das EMS selbst noch nicht gemessen hat (z. B. die Jahre vor dem EMS). Eigene Messungen des EMS werden nie überschrieben. Nur lesend.</p>
+    ${st.connected ? html`
+      <p class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : `✓ verbunden${st.last_import ? ` · zuletzt importiert ${fmtTs(st.last_import)}` : ""} · ${st.imported_days || 0} Tage übernommen${st.imported_range ? ` (${st.imported_range[0]} bis ${st.imported_range[1]})` : ""}`}</p>
+      <div class="grid g2" style="gap:10px;margin:8px 0">
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">Anlage
+          <select aria-label="smart1 Anlage" value=${st.plant || ""} disabled=${!!busy} onChange=${e => put({ plant: e.target.value }, "Anlage gewechselt")}>${(st.plants || []).map(p => html`<option value=${p.id}>${p.name} (${p.uid || p.id})</option>`)}</select></label>
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">Importieren ab
+          <input type="date" aria-label="smart1 Import ab" value=${from} onInput=${e => setFrom(e.target.value)} /><span class="muted">leer = die letzten 365 Tage</span></label></div>
+      <table><thead><tr><th>Zähler im Portal</th><th>Verwendung im EMS</th></tr></thead><tbody>
+        ${energy.map(c => html`<tr><td>${c.name}<div class="muted small">${c.id}${c.hardware ? ` · ${c.hardware}` : ""}</div></td>
+          <td><select aria-label=${`Rolle ${c.name}`} value=${map[c.id] || ""} onChange=${e => { const m = { ...map }; if (e.target.value) m[c.id] = e.target.value; else delete m[c.id]; setMap(m); }}>
+            <option value="">nicht verwenden</option>${Object.entries(st.roles || {}).map(([r, n]) => html`<option value=${r} disabled=${used.includes(r) && map[c.id] !== r}>${n}</option>`)}</select></td></tr>`)}
+        ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table>
+      <p class="muted small">Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button class="primary" disabled=${!dirty || !!busy} onClick=${() => put({ mapping: map, import_from: from })}>Speichern</button>
+        <button disabled=${dirty || !!busy || !Object.keys(st.mapping || {}).length} onClick=${() => run("import", () => api("/api/integrations/smart1/sync", { method: "POST" }), r => `smart1 importiert – ${r.imported_days} Tage in der Statistik`)}>${busy === "import" ? "Importiere … (kann bei mehreren Jahren einige Minuten dauern)" : "Jetzt importieren"}</button>
+        <label class="small row" style="gap:6px"><input type="checkbox" checked=${st.auto} onChange=${e => put({ auto: e.target.checked })} /> automatisch alle 6 h nachladen</label>
+        <span style="flex:1"></span>
+        ${st.imported_days > 0 && html`<button class="ghost" disabled=${!!busy} onClick=${() => confirm("Alle aus smart1 übernommenen Tage wieder aus der Energiestatistik löschen? Eigene Messungen des EMS bleiben.") && run("löschen", () => api("/api/integrations/smart1/imported", { method: "DELETE" }), r => `${r.removed_days} Tage entfernt`)}>Import entfernen</button>`}
+        <button class="ghost" disabled=${!!busy} onClick=${() => confirm("API-Schlüssel für smart1 im EMS löschen? Übernommene Werte bleiben.") && run("trennen", () => api("/api/integrations/smart1", { method: "DELETE" }), "Schlüssel gelöscht")}>Schlüssel löschen</button></div>`
+    : html`<p class="small">Noch nicht verbunden.</p>`}
+    <details open=${!st.connected} style="margin-top:10px"><summary class="small">${st.connected ? "API-Schlüssel ändern" : "Verbinden"}</summary>
+      <ol class="small" style="margin:6px 0 6px 18px;padding:0"><li>Im smart1-Portal anmelden → <em>Konfiguration → Mein Profil</em>.</li><li>Ganz unten <em>„Neuen API Schlüssel generieren“</em>, dann <em>„Änderungen speichern“</em> (ein alter Schlüssel wird damit ungültig).</li><li>Schlüssel hier einfügen.</li></ol>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">API-Schlüssel<input type="password" autocomplete="off" aria-label="smart1 API-Schlüssel" style="min-width:300px" value=${key} onInput=${e => setKey(e.target.value)} /></label>
+        <button class="primary" disabled=${!key.trim() || !!busy} onClick=${() => run("verbinden", () => api("/api/integrations/smart1/connect", { method: "POST", body: { api_key: key } }), r => `Verbunden – ${r.plants.length} Anlage(n)`)}>${busy === "verbinden" ? "Verbinde …" : "Verbinden"}</button></div>
+      <p class="muted small">Der Schlüssel wird nur in der Datenbank dieses EMS gespeichert, nie angezeigt und nie geloggt.</p></details></div>`;
+}
+
+function Integrations() {
+  const [d, reload] = usePoll(() => api("/api/integrations"), 0);
+  if (!d) return html`<h1>API & Schnittstellen</h1><p class="muted">Lade …</p>`;
+  const base = location.origin;
+  const st = (x) => x?.connected ? (x.ok === false ? html`<span class="badge"><i class="dot warn"></i>Fehler</span>` : html`<span class="badge"><i class="dot good"></i>verbunden</span>`) : html`<span class="badge">nicht verbunden</span>`;
+  return html`<h1>API & Schnittstellen</h1>
+    <div class="card"><h2>Übersicht</h2><table><tbody>
+      <tr><td><strong>smart1-Portal</strong><div class="muted small">Messwerte importieren (diese Seite)</div></td><td>${st(d.smart1)}</td></tr>
+      <tr><td><strong>EG-Austria</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy">Wirtschaftlichkeit</a></div></td><td>${st(d.eg_austria)}</td></tr>
+      <tr><td><strong>eg.info</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy">Wirtschaftlichkeit</a></div></td><td>${st(d.eg_info)}</td></tr>
+      <tr><td><strong>EMS-API (REST)</strong><div class="muted small">für Direktvermarkter, Node-RED, eigene Skripte</div></td><td>${d.api_key_set ? html`<span class="badge"><i class="dot good"></i>API-Key vorhanden</span>` : html`<span class="badge">kein API-Key</span>`}</td></tr>
+      <tr><td><strong>MQTT / Home Assistant</strong><div class="muted small">unter <a href="#/system">System</a></div></td><td>${d.mqtt ? html`<span class="badge"><i class="dot good"></i>aktiv</span>` : html`<span class="badge">aus</span>`}</td></tr>
+    </tbody></table></div>
+    <${Smart1Card} st=${d.smart1} reload=${reload} />
+    <div class="card"><h2>EMS-API (REST)</h2>
+      <p class="muted small">Andere Systeme lesen den Zustand und setzen Vorgaben mit dem Header <code>X-API-Key</code>. Den Schlüssel unter <a href="#/system">System</a> erzeugen. Vorgaben verfallen nach <code>timeout_s</code> und müssen regelmäßig gesendet werden.</p>
+      <table><thead><tr><th>Aufruf</th><th>Zweck</th></tr></thead><tbody>
+        <tr><td><code>GET /api/status</code></td><td>Anlagen- und Gerätewerte, aktive Vorgaben</td></tr>
+        <tr><td><code>POST /api/setpoints</code></td><td>Vorgaben, z. B. <code>{"pv_limit_pct": 60, "battery_power_w": -3000}</code></td></tr>
+        <tr><td><code>PUT /api/modes</code></td><td>Betriebsarten, z. B. <code>{"pv_mode": "export_limit", "max_export_w": 0}</code></td></tr>
+      </tbody></table>
+      <pre class="small" style="white-space:pre-wrap;margin-top:8px">curl ${base}/api/status -H 'X-API-Key: ${"<key>"}'</pre>
+      ${d.mqtt && html`<p class="muted small">MQTT ist aktiv: Werte unter <code>${d.mqtt_prefix}/…</code>, Vorgaben über <code>${d.mqtt_prefix}/set/…</code>.</p>`}</div>`;
+}
+
 // ---------------------------------------------------------------------- Regelung / Einstellungen
 function Control() {
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
@@ -1465,7 +1533,7 @@ function PasswordDialog({ onClose }) {
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
-  ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["system", "System", "⛭", System, true],
+  ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["system", "System", "⛭", System, true],
 ];
 
 function App() {

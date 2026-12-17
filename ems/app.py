@@ -75,6 +75,8 @@ class EmsApp:
                                           save_communities)
         from .eginfo import EgInfoService
         self.eginfo = EgInfoService(self.db, lambda: self.cfg.economy, lambda: self.cfg.site.timezone, save_communities)
+        from .smart1 import Smart1Service
+        self.smart1 = Smart1Service(self.db, lambda: self.cfg.site.timezone)
         from .updater import Updater
         self.updater = Updater()
         self.started_at = time.time()
@@ -155,6 +157,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.market.run(), name="market"))
         self._tasks.append(asyncio.create_task(self.egaustria.run(), name="egaustria"))
         self._tasks.append(asyncio.create_task(self.eginfo.run(), name="eginfo"))
+        self._tasks.append(asyncio.create_task(self.smart1.run(), name="smart1"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:

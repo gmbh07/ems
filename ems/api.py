@@ -477,6 +477,51 @@ def create_app(ems: EmsApp) -> FastAPI:
         ems.eginfo.disconnect()
         return ems.eginfo.info()
 
+    # ------------------------------------------------------------------ Schnittstellen: smart1-Portal
+    def _smart1_call(fn):
+        from .smart1 import Smart1Error
+
+        async def wrapped(*a):
+            try:
+                r = fn(*a)
+                return await r if hasattr(r, "__await__") else r
+            except Smart1Error as e:
+                raise HTTPException(400, str(e)) from None
+        return wrapped
+
+    @app.get("/api/integrations", dependencies=[Depends(admin)])
+    async def integrations():
+        return {"smart1": ems.smart1.info(), "eg_austria": ems.egaustria.info(), "eg_info": ems.eginfo.info(),
+                "mqtt": ems.cfg.mqtt.enabled, "mqtt_prefix": ems.cfg.mqtt.topic_prefix, "api_key_set": bool(ems.api_key)}
+
+    @app.post("/api/integrations/smart1/connect", dependencies=[Depends(admin)])
+    async def smart1_connect(body: dict):
+        return await _smart1_call(ems.smart1.connect)(str(body.get("api_key") or ""))
+
+    @app.put("/api/integrations/smart1", dependencies=[Depends(admin)])
+    async def smart1_configure(body: dict):
+        if body.get("plant") and body["plant"] != ems.smart1.info()["plant"]:
+            await _smart1_call(ems.smart1.select_plant)(str(body["plant"]))
+        mapping = body.get("mapping")
+        return await _smart1_call(ems.smart1.configure)(
+            mapping if isinstance(mapping, dict) else None,
+            bool(body["auto"]) if "auto" in body else None,
+            str(body["import_from"] or "") if "import_from" in body else None)
+
+    @app.post("/api/integrations/smart1/sync", dependencies=[Depends(admin)])
+    async def smart1_sync():
+        return await ems.smart1.sync()
+
+    @app.delete("/api/integrations/smart1/imported", dependencies=[Depends(admin)])
+    async def smart1_remove_imported():
+        n = ems.smart1.remove_imported()
+        return {**ems.smart1.info(), "removed_days": n}
+
+    @app.delete("/api/integrations/smart1", dependencies=[Depends(admin)])
+    async def smart1_disconnect():
+        ems.smart1.disconnect()
+        return ems.smart1.info()
+
     @app.post("/api/economy/invoice", dependencies=[Depends(admin)])
     async def economy_invoice(request: Request):
         """Abrechnung einer Energiegemeinschaft (PDF im Body) auslesen. Speichert nichts: Die Oberfläche zeigt die
