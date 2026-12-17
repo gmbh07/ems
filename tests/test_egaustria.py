@@ -43,7 +43,10 @@ def test_settled_amounts_with_correction():
 
 
 METERING = [{"locationId": "L1", "memberMeteringpoints": [
-    {"id": 11, "number": "AT00X", "consumptionOrGeneration": "Generation", "activations": [
+    {"id": 11, "number": "AT00X", "consumptionOrGeneration": "Generation",
+     "sendingZeroPlans": [{"id": 1, "status": "Active", "begin": "2026-07-01", "end": None,
+                           "fromMeteringpointNumber": "AT00X", "toMeteringpointNumber": "AT0099912345"}],
+     "activations": [
         {"energyCommunityId": 1, "energyCommunityName": "BEG A", "energyCommunityType": "CC", "begin": "2026-07-01",
          "end": None, "status": "ACTIVE"},
         {"energyCommunityId": 2, "energyCommunityName": "EEG B", "energyCommunityType": "RC_R", "begin": "2026-08-01",
@@ -106,6 +109,7 @@ def service(tmp_path, handler, cfg_holder):
 async def test_connect_creates_token_and_imports(tmp_path, portal):
     handler, calls = portal
     holder = [EconomyConfig(communities=[{"name": "BEG A", "from_date": "2026-07-01", "export_ct": 8.95,
+                                           "export_fee_ct": 1, "vat_pct": 20,
                                            "months": [{"month": "2026-07", "export_kwh": 99, "source": "pdf"}]}])]
     svc, db = service(tmp_path, handler, holder)
     info = await svc.connect(jwt(int(time.time()) + 3600), create_token=True)
@@ -123,6 +127,9 @@ async def test_connect_creates_token_and_imports(tmp_path, portal):
     assert m["2026-07"].export_kwh == 99 and m["2026-07"].source == "pdf"         # PDF-Werte bleiben
     assert (m["2026-08"].export_kwh, m["2026-08"].import_kwh, m["2026-08"].export_eur, m["2026-08"].import_eur,
             m["2026-08"].source) == (177.1, 7.056, 9.53, 0.84, "portal")
+    # Zero: 177,1 kWh gemeldet, 9,53 € Gutschrift ≙ 123 kWh bezahlt → rund 54 kWh verschenkt (wie Abrechnung 54,045)
+    assert m["2026-08"].export_free_kwh == pytest.approx(54.1, abs=0.2)
+    assert svc.info()["zero_plans"][0]["to"] == "12345"
     assert {x.month: x.export_kwh for x in b.months} == {"2026-08": 17.44}
     # zweiter Abgleich ändert nichts
     info = await svc.sync()

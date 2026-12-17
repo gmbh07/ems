@@ -262,6 +262,37 @@ def settled_amounts(rows: list[dict]) -> dict[tuple[str, str], dict[str, float]]
     return out
 
 
+def zero_kwh(c: dict, export_kwh: float, export_eur: float | None) -> float:
+    """Verschenkte kWh (Zero) eines abgerechneten Monats. Das Portal liefert sie nicht direkt: Es zählt Zero-kWh
+    in „an die Gemeinschaft eingespeist“ mit, vergütet sie aber nicht. Aus der Gutschrift lässt sich die bezahlte
+    Menge zurückrechnen: bezahlt = Gutschrift ÷ (Preis − Gebühr × (1 + USt.)); Zero = gesamt − bezahlt.
+    Kleine Abweichungen (Rundung, MAT der EEG) werden ignoriert. Ohne Abrechnung oder Preis: 0."""
+    net = (c.get("export_ct") or 0) - (c.get("export_fee_ct") or 0) * (1 + (c.get("vat_pct") or 0) / 100)
+    if export_eur is None or net <= 0 or export_kwh <= 0:
+        return 0.0
+    free = export_kwh - export_eur * 100 / net
+    return round(free, 3) if free > max(1.0, 0.03 * export_kwh) else 0.0
+
+
+def zero_plans(raw: list[dict], today: date) -> list[dict]:
+    """Zero-Pläne der eigenen Einspeisezählpunkte (nur die letzten Stellen der Zählpunkte, für die Anzeige)."""
+    out = []
+    for loc in raw:
+        for mp in (loc or {}).get("memberMeteringpoints") or []:
+            for kind in ("sendingZeroPlans", "receivingZeroPlans"):
+                for z in mp.get(kind) or []:
+                    if not isinstance(z, dict):
+                        continue
+                    b, e = _d(z.get("begin")), _d(z.get("end"))
+                    out.append({"direction": "gibt" if kind.startswith("sending") else "erhält",
+                                "from": str(z.get("fromMeteringpointNumber") or "")[-5:],
+                                "to": str(z.get("toMeteringpointNumber") or "")[-5:],
+                                "begin": b.isoformat() if b else None, "end": e.isoformat() if e else None,
+                                "status": str(z.get("status") or ""),
+                                "active": bool(b and b <= today and (e is None or e >= today))})
+    return out
+
+
 def norm(s: str) -> str:
     return re.sub(r"[^a-z0-9äöüß]+", " ", (s or "").lower()).strip()
 
@@ -298,12 +329,13 @@ def merge_into(communities: list[dict], portal: dict[int, dict], kwh: dict[int, 
             k = kwh.get(cid, {}).get(mo, {})
             amt = next((v for (n, mm), v in money.items() if mm == mo and norm(n) == norm(pc["name"])), {})
             new = {"month": mo, "export_kwh": round(k.get("export_kwh", 0.0), 3),
-                   "import_kwh": round(k.get("import_kwh", 0.0), 3), "export_free_kwh": 0.0,
+                   "import_kwh": round(k.get("import_kwh", 0.0), 3),
+                   "export_free_kwh": zero_kwh(c, k.get("export_kwh", 0.0), amt.get("export_eur")),
                    "export_eur": amt.get("export_eur"), "import_eur": amt.get("import_eur"),
                    "refs": [], "source": "portal"}
             if cur is None and not (new["export_kwh"] or new["import_kwh"] or amt):
                 continue
-            if cur is None or any(cur.get(f) != new[f] for f in ("export_kwh", "import_kwh", "export_eur", "import_eur")):
+            if cur is None or any(cur.get(f) != new[f] for f in ("export_kwh", "import_kwh", "export_eur", "import_eur", "export_free_kwh")):
                 months[mo] = new
                 changed += 1
         c["months"] = sorted(months.values(), key=lambda m: m["month"])
@@ -317,7 +349,7 @@ class EgAustriaService:
         self._cfg = cfg_getter            # -> EconomyConfig
         self._tz = tz_getter
         self._save = save                 # async (communities: list[dict]) -> None
-        self.status = {"ok": None, "checked": None, "error": None, "changed": 0, "communities": []}
+        self.status = {"ok": None, "checked": None, "error": None, "changed": 0, "communities": [], "zero_plans": []}
         self.http_factory = lambda: httpx.AsyncClient()
         self.pause = 1.0
         self._lock = asyncio.Lock()
@@ -376,7 +408,9 @@ class EgAustriaService:
             try:
                 async with self.http_factory() as http:
                     cl = PortalClient(http, token, kind, self.pause)
-                    portal, _ = communities_of(await cl.metering_points(member))
+                    mp_raw = await cl.metering_points(member)
+                    portal, _ = communities_of(mp_raw)
+                    zplans = zero_plans(mp_raw, today)
                     kwh: dict[int, dict] = {}
                     for cid, pc in portal.items():
                         start = max(pc["from"] or today, today.replace(day=1) - timedelta(days=3 * 365))
@@ -397,7 +431,7 @@ class EgAustriaService:
             comms, changed = merge_into([c.model_dump() for c in cfg.communities], portal, kwh, money, today)
             if changed or len(comms) != len(cfg.communities):
                 await self._save(comms)
-            st.update(ok=True, error=None, changed=changed,
+            st.update(ok=True, error=None, changed=changed, zero_plans=zplans,
                       communities=[{"name": p["name"], "kind": KIND_NAMES.get(p["type"], "other"),
                                     "months": len(kwh.get(cid, {}))} for cid, p in portal.items()])
             log.info("EG-Austria: %d Gemeinschaften, %d Monate aktualisiert", len(portal), changed)
