@@ -1,0 +1,42 @@
+# SMA (Sunny Tripower / Sunny Boy / STP SE / Sunny Boy Storage) – natives SMA-Modbus-Profil, Unit 3
+# Modbus und "Wirkleistungsvorgabe über Kommunikation" müssen im Gerät freigegeben sein.
+# Hinweis: Der SMA Energy Meter / Home Manager sendet per UDP-Multicast (Speedwire), nicht Modbus.
+name: SMA (nativ, inkl. Speicher)
+vendor: SMA
+kind: hybrid
+verified: false
+defaults:
+  unit_id: 3
+  word_order: big
+points:
+  wmax:            {addr: 30231, type: u32}
+  dc_power_a:      {addr: 30773, type: i32}
+  ac_power:        {addr: 30775, type: i32}
+  battery_soc:     {addr: 30845, type: u32, separate: true}
+  grid_import:     {addr: 30865, type: u32}
+  grid_export:     {addr: 30867, type: u32}
+  dc_power_b:      {addr: 30961, type: i32, separate: true}
+  batt_charge:     {addr: 31393, type: u32, separate: true}
+  batt_discharge:  {addr: 31395, type: u32}
+values:
+  rated_power: wmax
+  pv_power: "nz(dc_power_a) + nz(dc_power_b)"
+  ac_power: ac_power
+  grid_power: "grid_import - grid_export"
+  battery_soc: battery_soc
+  battery_power: "batt_charge - batt_discharge"
+controls:
+  pv_limit:
+    write:
+      - {addr: 40915, type: u32, value: "watts"}
+    release:
+      - {addr: 40915, type: u32, value: "rated"}
+    refresh_s: 30
+  battery_power:
+    # 40151: 802 = externe Vorgabe aktiv, 803 = inaktiv; 40149: Wirkleistung (+ Entladen / - Laden)
+    write:
+      - {addr: 40149, type: i32, value: "-watts"}
+      - {addr: 40151, type: u32, value: 802}
+    release:
+      - {addr: 40151, type: u32, value: 803}
+    refresh_s: 20

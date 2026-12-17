@@ -1,0 +1,45 @@
+# Sungrow SH-RT / SH-RS Hybrid-Wechselrichter (WiNet-S oder LAN, Unit 1)
+# Adressen 0-basiert (= Dokumentation - 1). 32-Bit-Werte mit vertauschter Wortreihenfolge.
+name: Sungrow SH (Hybrid)
+vendor: Sungrow
+kind: hybrid
+verified: false
+defaults:
+  unit_id: 1
+  word_order: little
+  request_delay_ms: 20
+points:
+  rated_raw:         {addr: 4999, type: u16, fc: input}      # Nennleistung 0,1 kW
+  total_dc_power:    {addr: 5016, type: u32, fc: input}      # W
+  running_state:     {addr: 12999, type: u16, fc: input}     # Bit1 = lädt, Bit2 = entlädt
+  load_power:        {addr: 13007, type: i32, fc: input}
+  export_power:      {addr: 13009, type: i32, fc: input}     # + = Einspeisung
+  battery_power_raw: {addr: 13021, type: u16, fc: input}     # Betrag
+  battery_soc:       {addr: 13022, type: u16, fc: input, scale: 0.1}
+  total_active_power: {addr: 13033, type: i32, fc: input}
+values:
+  rated_power: "rated_raw * 100"
+  pv_power: total_dc_power
+  ac_power: total_active_power
+  grid_power: "-export_power"
+  battery_soc: battery_soc
+  battery_power: "battery_power_raw if running_state & 2 else -battery_power_raw if running_state & 4 else 0"
+controls:
+  pv_limit:
+    # Leistungsbegrenzung: 5006 Schalter (0xAA ein / 0x55 aus), 5007 Wert in 0,1 %
+    write:
+      - {addr: 5006, type: u16, value: 0xAA}
+      - {addr: 5007, type: u16, value: "pct * 10"}
+    release:
+      - {addr: 5006, type: u16, value: 0x55}
+    refresh_s: 60
+  battery_power:
+    # EMS-Modus 2 = Zwangsbetrieb; Befehl 0xAA laden / 0xBB entladen / 0xCC stopp
+    write:
+      - {addr: 13049, type: u16, value: 2}
+      - {addr: 13050, type: u16, value: "0xAA if watts > 0 else 0xBB if watts < 0 else 0xCC"}
+      - {addr: 13051, type: u16, value: "abs(watts)"}
+    release:
+      - {addr: 13050, type: u16, value: 0xCC}
+      - {addr: 13049, type: u16, value: 0}
+    refresh_s: 60

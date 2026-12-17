@@ -1,0 +1,14 @@
+# Eastron SDM630 (Modbus RTU, über RS485-TCP-Gateway), Input-Register, Float32
+name: Eastron SDM630 Zähler
+vendor: Eastron
+kind: meter
+verified: false
+defaults:
+  unit_id: 1
+  word_order: big
+points:
+  total_power:  {addr: 52, type: f32, fc: input}    # W, + = Bezug
+  import_kwh:   {addr: 72, type: f32, fc: input}
+  export_kwh:   {addr: 74, type: f32, fc: input}
+values:
+  grid_power: total_power

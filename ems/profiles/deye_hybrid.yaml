@@ -1,0 +1,31 @@
+# Deye / Sunsynk SG0xLP3 3-phasig Hybrid (meist RS485 über Modbus-TCP-Gateway, Unit 1)
+name: Deye/Sunsynk 3P Hybrid
+vendor: Deye
+kind: hybrid
+verified: false
+defaults:
+  unit_id: 1
+  word_order: big
+  request_delay_ms: 50
+points:
+  battery_soc:  {addr: 588, type: u16}
+  battery_raw:  {addr: 590, type: i16}      # + = Entladen
+  grid_total:   {addr: 625, type: i16}      # + = Bezug
+  inv_total:    {addr: 636, type: i16}
+  pv1:          {addr: 672, type: u16}
+  pv2:          {addr: 673, type: u16}
+  pv3:          {addr: 674, type: u16}
+  pv4:          {addr: 675, type: u16}
+values:
+  pv_power: "pv1 + pv2 + nz(pv3) + nz(pv4)"
+  ac_power: inv_total
+  grid_power: grid_total
+  battery_power: "-battery_raw"
+  battery_soc: battery_soc
+controls:
+  pv_limit:
+    write:
+      - {addr: 340, type: u16, value: "watts"}
+    release:
+      - {addr: 340, type: u16, value: "rated"}
+    refresh_s: 0

@@ -1,0 +1,48 @@
+# Huawei SUN2000 (L1/M1/KTL) inkl. LUNA2000-Batterie und DTSU666-H-Zähler
+# Zugriff über SDongle (Modbus TCP muss in der FusionSolar-App aktiviert sein; Unit meist 1)
+# oder direkt über WLAN-AP des Wechselrichters (Unit 0). Huawei braucht Pausen zwischen Anfragen.
+name: Huawei SUN2000 (Hybrid)
+vendor: Huawei
+kind: hybrid
+verified: false
+defaults:
+  unit_id: 1
+  word_order: big
+  request_delay_ms: 100
+  max_block: 60
+points:
+  pmax:            {addr: 30073, type: u32}             # max. Wirkleistung, W (kW * 1000)
+  input_power:     {addr: 32064, type: i32}             # DC-Eingangsleistung, W
+  active_power:    {addr: 32080, type: i32}             # AC-Wirkleistung, W
+  meter_power:     {addr: 37113, type: i32, separate: true}  # Netz: + = Einspeisung, - = Bezug
+  battery_soc:     {addr: 37760, type: u16, scale: 0.1}
+  battery_power:   {addr: 37765, type: i32}             # + = Laden, - = Entladen
+  max_charge:      {addr: 47075, type: u32, separate: true}
+  max_discharge:   {addr: 47077, type: u32, separate: true}
+values:
+  rated_power: pmax
+  pv_power: input_power
+  ac_power: active_power
+  grid_power: "-meter_power"
+  battery_soc: battery_soc
+  battery_power: battery_power
+  max_charge_w: max_charge
+  max_discharge_w: max_discharge
+controls:
+  pv_limit:
+    # Wirkleistungsreduzierung in % (Faktor 10). Bei Einspeisebegrenzung über Huawei selbst ggf. deaktivieren.
+    write:
+      - {addr: 40125, type: i16, value: "pct * 10"}
+    release:
+      - {addr: 40125, type: i16, value: 1000}
+    refresh_s: 60
+  battery_power:
+    # Zwangsladung/-entladung: Leistung, Dauer (min, wirkt als Watchdog), dann Befehl
+    write:
+      - {addr: 47247, type: u32, value: "abs(watts)", when: "watts > 0"}
+      - {addr: 47249, type: u32, value: "abs(watts)", when: "watts < 0"}
+      - {addr: 47083, type: u16, value: 5}
+      - {addr: 47100, type: u16, value: "1 if watts > 0 else 2 if watts < 0 else 0"}
+    release:
+      - {addr: 47100, type: u16, value: 0}
+    refresh_s: 60

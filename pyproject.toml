@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ems"
+version = "0.1.0"
+description = "Herstellerunabhängiges Energie-Management-System für PV-, Hybrid-Wechselrichter und Batteriespeicher (Modbus TCP)"
+requires-python = ">=3.10"
+dependencies = [
+    "pymodbus>=3.6",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "pydantic>=2.5",
+    "pyyaml>=6.0",
+    "aiomqtt>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx"]
+
+[project.scripts]
+ems = "ems.__main__:main"
+ems-sim = "sim.simulator:main"
+
+[tool.setuptools]
+packages = ["ems", "ems.drivers", "ems.control", "sim"]
+
+[tool.setuptools.package-data]
+ems = ["profiles/*.yaml", "static/*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

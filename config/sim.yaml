@@ -1,0 +1,35 @@
+# Konfiguration für den Simulator: python -m sim.simulator  &  python -m ems -c config/sim.yaml
+site:
+  control_interval_s: 1
+  max_export_w: 0            # Nulleinspeisung
+
+pv_control:
+  mode: export_limit
+
+battery_control:
+  mode: self_consumption
+
+api:
+  port: 8080
+
+devices:
+  - id: wr1
+    name: PV-WR (SunSpec)
+    driver: sunspec
+    host: 127.0.0.1
+    port: 5020
+    unit_id: 1
+  - id: hybrid1
+    name: Hybrid-WR
+    driver: sim_hybrid
+    host: 127.0.0.1
+    port: 5020
+    unit_id: 2
+    battery: {min_soc: 5, max_soc: 95}
+  - id: meter
+    name: Netzzähler
+    driver: eastron_sdm630
+    host: 127.0.0.1
+    port: 5020
+    unit_id: 3
+    grid_meter: true

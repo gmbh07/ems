@@ -1,0 +1,109 @@
+# ============================================================================
+#  EMS – Beispielkonfiguration (nach /etc/ems/config.yaml kopieren und anpassen)
+#
+#  Vorzeichen im ganzen System:
+#    Netz:     + Bezug      / - Einspeisung
+#    Batterie: + Laden      / - Entladen
+# ============================================================================
+
+site:
+  control_interval_s: 2        # Regelzyklus (1-5 s; Huawei/Gateways eher 3-5 s)
+  max_export_w: 0              # Einspeisegrenze am Netzanschluss: 0 = Nulleinspeisung, null = keine
+  max_import_w: null           # Bezugsgrenze (Peak Shaving über Batterie), null = aus
+
+pv_control:
+  # off          = keine PV-Begrenzung durch das EMS
+  # fixed        = feste Gesamtgrenze (fixed_limit_w) für alle steuerbaren WR
+  # external     = Vorgabe über REST/MQTT (z. B. Direktvermarkter, Rundsteuerempfänger, Home Assistant)
+  # export_limit = Regelung auf max. Einspeisung (site.max_export_w), z. B. Nulleinspeisung
+  mode: export_limit
+  fixed_limit_w: null
+  gain: 0.7                    # Reglerverstärkung 0..1 (kleiner = ruhiger, größer = schneller)
+  ramp_up_w: 300               # max. Erhöhung je Zyklus, damit Speicher Überschuss aufnehmen können
+  failsafe_limit_w: 0          # PV-Grenze bei Ausfall des Netzzählers
+  deadband_w: 50
+  refresh_s: 30
+
+battery_control:
+  # off              = Speicher regeln selbst (Herstellerlogik)
+  # self_consumption = EMS regelt alle Speicher gemeinsam auf grid_target_w (Eigenverbrauch)
+  # fixed            = feste Gesamtleistung fixed_power_w
+  # external         = Vorgabe über REST/MQTT
+  mode: self_consumption
+  fixed_power_w: 0
+  grid_target_w: 0             # kleiner Bezug (z. B. 30) vermeidet ungewollte Einspeisung
+  gain: 0.7
+  deadband_w: 50
+  refresh_s: 30
+  balance_soc: true            # mehrere Speicher gleichen ihre Ladezustände an
+
+external:
+  timeout_s: 120               # externe Vorgaben verfallen ohne Wiederholung nach x s
+  fallback: fixed              # hold | release | fixed
+
+api:
+  host: 0.0.0.0
+  port: 8080
+  api_key: null                # z. B. "geheim" -> Header "X-API-Key: geheim" für schreibende Aufrufe
+
+mqtt:
+  enabled: false
+  host: 192.168.1.10
+  port: 1883
+  username: null
+  password: null
+  topic_prefix: ems
+
+# eigene Profile (YAML) zusätzlich zu ems/profiles/
+profile_dirs: []
+#  - /etc/ems/profiles
+
+# ----------------------------------------------------------------------------
+#  Geräte. driver: "sunspec" (automatische Erkennung) oder Profilname:
+#    huawei_sun2000, sungrow_sh, sungrow_sg, sma, goodwe_et, victron_gx,
+#    deye_hybrid, eastron_sdm630
+#  Mehrere Geräte an derselben IP/Port teilen sich automatisch eine Verbindung.
+# ----------------------------------------------------------------------------
+devices:
+  # Fronius Symo (SunSpec, Unit 1) – reiner PV-Wechselrichter
+  - id: fronius_symo
+    name: Fronius Symo 10
+    driver: sunspec
+    host: 192.168.1.50
+    unit_id: 1
+    options:
+      revert_timeout_s: 300    # WR hebt Begrenzung selbst auf, falls das EMS ausfällt
+
+  # Fronius Smart Meter am Gen24/Symo (SunSpec, Unit 200) als Netzzähler
+  - id: grid_meter
+    name: Fronius Smart Meter
+    driver: sunspec
+    host: 192.168.1.50
+    unit_id: 200
+    grid_meter: true
+    invert_grid: false         # auf true setzen, falls Bezug negativ angezeigt wird
+
+  # Huawei SUN2000 Hybrid mit LUNA2000
+  - id: huawei
+    name: Huawei SUN2000-10KTL-M1
+    driver: huawei_sun2000
+    host: 192.168.1.60
+    unit_id: 1
+    battery: {min_soc: 10, max_soc: 95}
+    control: {pv_limit: true, battery: true}
+
+  # Sungrow SH10RT Hybrid
+  - id: sungrow
+    name: Sungrow SH10RT
+    driver: sungrow_sh
+    host: 192.168.1.70
+    battery: {min_soc: 10, max_soc: 100, max_charge_w: 5000, max_discharge_w: 5000}
+
+  # SMA Sunny Tripower (natives Profil)
+  - id: sma_stp
+    name: SMA STP 8.0
+    driver: sma
+    host: 192.168.1.80
+    unit_id: 3
+    control: {pv_limit: true, battery: false}
+    enabled: false

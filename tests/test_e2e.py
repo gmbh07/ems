@@ -1,0 +1,87 @@
+"""End-to-End: Simulator + EMS-Regelung (Nulleinspeisung + Eigenverbrauch)."""
+import asyncio
+
+from ems.config import Config
+from ems.__main__ import build
+from sim.simulator import Plant, serve
+
+PORT = 5299
+
+
+def make_cfg(**over):
+    data = {
+        "site": {"control_interval_s": 0.3, "max_export_w": 0},
+        "pv_control": {"mode": "export_limit", "gain": 0.7},
+        "battery_control": {"mode": "self_consumption"},
+        "devices": [
+            {"id": "wr1", "driver": "sunspec", "host": "127.0.0.1", "port": PORT, "unit_id": 1},
+            {"id": "hy", "driver": "sim_hybrid", "host": "127.0.0.1", "port": PORT, "unit_id": 2,
+             "battery": {"min_soc": 5, "max_soc": 95}},
+            {"id": "m", "driver": "eastron_sdm630", "host": "127.0.0.1", "port": PORT, "unit_id": 3,
+             "grid_meter": True},
+        ],
+    }
+    for k, v in over.items():
+        data[k] = {**data.get(k, {}), **v}
+    return Config.model_validate(data)
+
+
+async def run_for(cfg, plant, seconds):
+    srv, phys = await serve(PORT, plant, "127.0.0.1")
+    pool, devices, ctrl = build(cfg)
+    task = asyncio.create_task(ctrl.run())
+    try:
+        await asyncio.sleep(seconds)
+    finally:
+        await ctrl.stop()
+        task.cancel()
+        phys.cancel()
+        srv.close()
+        await pool.close_all()
+    return ctrl, devices
+
+
+async def test_zero_export_with_full_battery():
+    # Batterie voll -> PV muss abgeregelt werden, damit nicht eingespeist wird
+    plant = Plant(soc=96)
+    ctrl, devices = await run_for(make_cfg(), plant, 8)
+    assert all(d.state.online for d in devices)
+    assert "pv_limit" in devices[0].driver.capabilities
+    assert plant.grid > -400, f"Einspeisung zu hoch: {plant.grid:.0f} W"
+    assert ctrl.targets["pv_limit_total_w"] is not None
+
+
+async def test_self_consumption_charges_battery():
+    # Überschuss (~2-3 kW) kleiner als max. Ladeleistung -> Batterie nimmt alles auf, Netz ~ 0
+    plant = Plant(soc=40, pv1_peak=3000, pv2_peak=2500)
+    ctrl, devices = await run_for(make_cfg(pv_control={"mode": "off"}), plant, 8)
+    assert plant.hyb_batt > 1000, "Batterie sollte PV-Überschuss laden"
+    assert abs(plant.grid) < 600, f"Netzleistung sollte ~0 sein: {plant.grid:.0f} W"
+
+
+async def test_zero_export_and_self_consumption_combined():
+    # PV-Überschuss > Ladeleistung: Batterie lädt mit Maximum, Rest wird abgeregelt, Netz ~ 0
+    plant = Plant(soc=50)
+    ctrl, devices = await run_for(make_cfg(), plant, 10)
+    assert plant.hyb_batt > 4000, f"Batterie sollte voll laden: {plant.hyb_batt:.0f} W"
+    assert -400 < plant.grid < 600, f"Netz: {plant.grid:.0f} W"
+
+
+async def test_external_setpoints_and_release():
+    plant = Plant(soc=50)
+    cfg = make_cfg(site={"max_export_w": None}, pv_control={"mode": "external"},
+                   battery_control={"mode": "external"})
+    srv, phys = await serve(PORT, plant, "127.0.0.1")
+    pool, devices, ctrl = build(cfg)
+    ctrl.external.set("pv_limit_w", 3000)
+    ctrl.external.set("battery_power_w", -2000)
+    task = asyncio.create_task(ctrl.run())
+    await asyncio.sleep(5)
+    assert ctrl.targets["pv_limit_total_w"] == 3000
+    assert abs(plant.hyb_batt + 2000) < 300
+    await ctrl.stop()
+    task.cancel()
+    # nach Stopp: Begrenzungen freigegeben
+    assert plant.inv.hr[plant.m123 + 7] == 0
+    assert plant.hyb.hr[11] == 0
+    phys.cancel(); srv.close(); await pool.close_all()

@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMS</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --mut:#6b7385; --line:#e3e6ec; --acc:#2f6fdb; --ok:#1a8f4c; --bad:#c23b3b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171d; --card:#1c2028; --fg:#e6e9ef; --mut:#9aa3b5; --line:#2c323d; --acc:#6ea1ff; --ok:#3cc47a; --bad:#ff6b6b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; }
+  h1 { font-size:17px; margin:0; } h2 { font-size:14px; margin:0 0 10px; color:var(--mut); font-weight:600; }
+  main { padding:20px; max-width:1200px; margin:auto; display:grid; gap:16px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .tile .lbl { color:var(--mut); font-size:12px; } .tile .val { font-size:24px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .tile .sub { color:var(--mut); font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  th { color:var(--mut); font-weight:600; font-size:12px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
+  .on { background:var(--ok); } .off { background:var(--bad); }
+  .warn { color:var(--bad); font-size:12px; }
+  form { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px; align-items:end; }
+  label { display:grid; gap:4px; color:var(--mut); font-size:12px; }
+  input, select, button { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
+  button { background:var(--acc); color:#fff; border:none; cursor:pointer; }
+  .scroll { overflow-x:auto; }
+  #msg { color:var(--mut); font-size:12px; }
+</style>
+</head>
+<body>
+<header><h1>Energie-Management-System</h1><span id="msg">verbinde ...</span></header>
+<main>
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <h2>Geräte</h2>
+    <div class="scroll"><table id="devs"><thead><tr>
+      <th>Gerät</th><th>Typ</th><th>PV W</th><th>AC W</th><th>Netz W</th><th>Batt. W</th><th>SOC %</th>
+      <th>Nenn W</th><th>PV-Grenze W</th><th>Batt.-Vorgabe W</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Betriebsart</h2>
+    <form id="modes">
+      <label>PV-Regelung<select name="pv_mode">
+        <option value="off">aus</option><option value="fixed">feste Grenze</option>
+        <option value="external">externe Vorgabe</option><option value="export_limit">Einspeisebegrenzung</option></select></label>
+      <label>Feste PV-Grenze (W)<input name="pv_fixed_limit_w" type="number" step="100"></label>
+      <label>Max. Einspeisung (W)<input name="max_export_w" type="number" step="100" min="0"></label>
+      <label>Batterie<select name="battery_mode">
+        <option value="off">aus (Gerät regelt selbst)</option><option value="self_consumption">Eigenverbrauch</option>
+        <option value="fixed">feste Leistung</option><option value="external">externe Vorgabe</option></select></label>
+      <label>Feste Batterieleistung (W, + laden)<input name="battery_fixed_power_w" type="number" step="100"></label>
+      <label>Ziel-Netzleistung (W)<input name="grid_target_w" type="number" step="50"></label>
+      <label>Max. Bezug (W, Peak Shaving)<input name="max_import_w" type="number" step="100" min="0"></label>
+      <label>API-Key (falls gesetzt)<input id="apikey" type="password"></label>
+      <button type="submit">Übernehmen</button>
+    </form>
+  </section>
+</main>
+<script>
+const fmt = v => v === null || v === undefined ? "–" : Math.round(v).toLocaleString("de-DE");
+let formLoaded = false;
+
+function tile(lbl, val, sub="") {
+  return `<div class="card tile"><div class="lbl">${lbl}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/status"); const s = await r.json();
+    const st = s.site, t = s.targets;
+    const g = st.grid_power;
+    document.getElementById("tiles").innerHTML =
+      tile("Netz", fmt(g) + " W", g == null ? "kein Netzzähler" : (g >= 0 ? "Bezug" : "Einspeisung")) +
+      tile("PV-Erzeugung", fmt(st.pv_power) + " W") +
+      tile("Verbrauch", fmt(st.load_power) + " W") +
+      tile("Batterie", fmt(st.battery_power) + " W", st.battery_power == null ? "" : (st.battery_power >= 0 ? "lädt" : "entlädt")) +
+      tile("SOC", st.battery_soc == null ? "–" : st.battery_soc.toFixed(1) + " %") +
+      tile("PV-Grenze gesamt", fmt(t.pv_limit_total_w) + " W", s.modes.pv_mode) +
+      tile("Batterie-Vorgabe", fmt(t.battery_total_w) + " W", s.modes.battery_mode);
+    document.querySelector("#devs tbody").innerHTML = s.devices.map(d => {
+      const v = d.values;
+      return `<tr><td><span class="dot ${d.online ? "on" : "off"}"></span>${d.name}
+        ${d.verified_profile ? "" : '<div class="warn">Profil unverifiziert</div>'}
+        ${d.error && !d.online ? `<div class="warn">${d.error}</div>` : ""}</td>
+        <td>${d.vendor} ${d.model || ""} (${d.kind})${d.grid_meter ? " · Netzzähler" : ""}</td>
+        <td>${fmt(v.pv_power)}</td><td>${fmt(v.ac_power)}</td><td>${fmt(v.grid_power)}</td>
+        <td>${fmt(v.battery_power)}</td><td>${v.battery_soc == null ? "–" : v.battery_soc.toFixed(1)}</td>
+        <td>${fmt(d.rated_power)}</td><td>${fmt(d.setpoints.pv_limit_w)}</td><td>${fmt(d.setpoints.battery_power_w)}</td></tr>`;
+    }).join("");
+    if (!formLoaded) {
+      const f = document.getElementById("modes");
+      for (const [k, v] of Object.entries(s.modes)) if (f.elements[k]) f.elements[k].value = v ?? "";
+      formLoaded = true;
+    }
+    document.getElementById("msg").textContent =
+      `${st.devices_online}/${st.devices_total} Geräte online · Zyklus ${s.cycle.count} (${s.cycle.duration_ms} ms)`;
+  } catch (e) { document.getElementById("msg").textContent = "keine Verbindung"; }
+}
+
+document.getElementById("modes").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const body = {};
+  for (const el of ev.target.elements) {
+    if (!el.name || el.value === "") continue;
+    body[el.name] = el.type === "number" ? Number(el.value) : el.value;
+  }
+  const headers = {"Content-Type": "application/json"};
+  const key = document.getElementById("apikey").value; if (key) headers["X-API-Key"] = key;
+  const r = await fetch("/api/modes", {method: "PUT", headers, body: JSON.stringify(body)});
+  document.getElementById("msg").textContent = r.ok ? "Einstellungen übernommen" : "Fehler: " + r.status;
+});
+
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

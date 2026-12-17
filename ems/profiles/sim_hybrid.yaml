@@ -1,0 +1,35 @@
+# Profil für den mitgelieferten Simulator (sim/simulator.py) – dient als Vorlage für eigene Profile
+name: Simulator Hybrid
+vendor: EMS-Sim
+kind: hybrid
+verified: true
+defaults:
+  unit_id: 2
+  word_order: big
+points:
+  pv_power:      {addr: 0, type: u16}
+  ac_power:      {addr: 1, type: i16}
+  battery_power: {addr: 2, type: i16}          # + = Laden
+  soc:           {addr: 3, type: u16, scale: 0.1}
+  rated:         {addr: 4, type: u16}
+  max_batt:      {addr: 5, type: u16}
+values:
+  pv_power: pv_power
+  ac_power: ac_power
+  battery_power: battery_power
+  battery_soc: soc
+  rated_power: rated
+  max_charge_w: max_batt
+  max_discharge_w: max_batt
+controls:
+  pv_limit:
+    write:
+      - {addr: 10, type: u16, value: "pct * 10"}
+    release:
+      - {addr: 10, type: u16, value: 1000}
+  battery_power:
+    write:
+      - {addr: 12, type: i16, value: "watts"}
+      - {addr: 11, type: u16, value: 1}
+    release:
+      - {addr: 11, type: u16, value: 0}

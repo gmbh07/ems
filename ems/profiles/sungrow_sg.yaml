@@ -1,0 +1,25 @@
+# Sungrow SG String-Wechselrichter (SG-RT, SG-CX), Unit 1
+name: Sungrow SG (String)
+vendor: Sungrow
+kind: inverter
+verified: false
+defaults:
+  unit_id: 1
+  word_order: little
+  request_delay_ms: 20
+points:
+  rated_raw:       {addr: 4999, type: u16, fc: input}
+  total_dc_power:  {addr: 5016, type: u32, fc: input}
+  active_power:    {addr: 5030, type: u32, fc: input}
+values:
+  rated_power: "rated_raw * 100"
+  pv_power: total_dc_power
+  ac_power: active_power
+controls:
+  pv_limit:
+    write:
+      - {addr: 5006, type: u16, value: 0xAA}
+      - {addr: 5007, type: u16, value: "pct * 10"}
+    release:
+      - {addr: 5006, type: u16, value: 0x55}
+    refresh_s: 60

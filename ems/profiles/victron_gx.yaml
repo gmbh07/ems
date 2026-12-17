@@ -1,0 +1,32 @@
+# Victron Energy GX (Cerbo/Venus OS), Modbus TCP muss aktiviert sein, Systemwerte auf Unit 100.
+# Steuerung über den ESS-Netzsollwert (Reg. 2700): das GX regelt die Batterie selbst nach.
+name: Victron GX (ESS)
+vendor: Victron Energy
+kind: hybrid
+verified: false
+defaults:
+  unit_id: 100
+  word_order: big
+points:
+  ac_pv_l1:   {addr: 808, type: u16}
+  ac_pv_l2:   {addr: 809, type: u16}
+  ac_pv_l3:   {addr: 810, type: u16}
+  grid_l1:    {addr: 820, type: i16}
+  grid_l2:    {addr: 821, type: i16}
+  grid_l3:    {addr: 822, type: i16}
+  batt_power: {addr: 842, type: i16}
+  batt_soc:   {addr: 843, type: u16}
+  dc_pv:      {addr: 850, type: u16}
+values:
+  pv_power: "nz(dc_pv) + nz(ac_pv_l1) + nz(ac_pv_l2) + nz(ac_pv_l3)"
+  grid_power: "nz(grid_l1) + nz(grid_l2) + nz(grid_l3)"
+  battery_power: batt_power
+  battery_soc: batt_soc
+controls:
+  battery_power:
+    # Netzsollwert so verschieben, dass sich die gewünschte Batterieleistung einstellt
+    write:
+      - {addr: 2700, type: i16, value: "grid_power + (watts - battery_power)"}
+    release:
+      - {addr: 2700, type: i16, value: 0}
+    refresh_s: 10

@@ -1,0 +1,26 @@
+[Unit]
+Description=Energie-Management-System (EMS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ems
+Group=ems
+WorkingDirectory=/opt/ems
+ExecStart=/opt/ems/venv/bin/python -m ems --config /etc/ems/config.yaml
+Restart=always
+RestartSec=5
+# Beim Stoppen gibt das EMS alle Vorgaben frei (Geräte zurück in Eigenregelung)
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# Härtung
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/ems
+
+[Install]
+WantedBy=multi-user.target

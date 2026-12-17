@@ -1,0 +1,33 @@
+# GoodWe ET / EH / BT / BH Hybrid (LAN/WLAN-Modul, Modbus TCP Port 502, Unit 247)
+name: GoodWe ET/EH (Hybrid)
+vendor: GoodWe
+kind: hybrid
+verified: false
+defaults:
+  unit_id: 247
+  word_order: big
+  request_delay_ms: 50
+points:
+  ppv1:          {addr: 35105, type: u32}
+  ppv2:          {addr: 35109, type: u32}
+  ppv3:          {addr: 35113, type: u32}
+  ppv4:          {addr: 35117, type: u32}
+  inverter_power: {addr: 35138, type: i16}
+  grid_active:   {addr: 35140, type: i16}     # + = Einspeisung
+  pbattery:      {addr: 35182, type: i32}     # + = Entladen
+  battery_soc:   {addr: 37007, type: u16, separate: true}
+values:
+  pv_power: "nz(ppv1) + nz(ppv2) + nz(ppv3) + nz(ppv4)"
+  ac_power: inverter_power
+  grid_power: "-grid_active"
+  battery_power: "-pbattery"
+  battery_soc: battery_soc
+controls:
+  battery_power:
+    # EMS-Modus: 11 = Batterie laden, 12 = Batterie entladen, 8 = Standby, 1 = Auto
+    write:
+      - {addr: 47512, type: u16, value: "abs(watts)"}
+      - {addr: 47511, type: u16, value: "11 if watts > 0 else 12 if watts < 0 else 8"}
+    release:
+      - {addr: 47511, type: u16, value: 1}
+    refresh_s: 60

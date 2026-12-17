@@ -1,0 +1,214 @@
+"""SunSpec-Treiber mit automatischer Modellerkennung.
+
+Unterstützt (sofern vom Gerät angeboten):
+  1        Common (Hersteller, Modell, Seriennummer)
+  101-103  Wechselrichter (Integer + Scale Factor)
+  111-113  Wechselrichter (Float)
+  120      Typenschild (Nennleistung)
+  123      Immediate Controls (Wirkleistungsbegrenzung WMaxLimPct mit Revert-Timeout)
+  124      Storage (SOC, Lade-/Entladesteuerung, Fronius-kompatibel)
+  160      Multiple MPPT (PV-Strings; bei Fronius Gen24 auch Batterie-Lade-/Entlade-Module)
+  201-204  Zähler (Integer + SF), 211-214 Zähler (Float)
+
+Typische Geräte: Fronius (Symo, Primo, Gen24, Smart Meter an Unit 200), SolarEdge,
+SMA (Unit 126), Kostal Plenticore (Port 1502, Unit 71), KACO, ABB/FIMER, Huawei-SunSpec-Firmware.
+"""
+from __future__ import annotations
+
+import logging
+
+from ..modbus import decode, encode
+from .base import Driver
+
+log = logging.getLogger(__name__)
+
+SUNS = (0x5375, 0x6E53)
+INVERTER_INT = (101, 102, 103)
+INVERTER_FLOAT = (111, 112, 113)
+METER_INT = (201, 202, 203, 204)
+METER_FLOAT = (211, 212, 213, 214)
+
+
+def _sf(v):
+    if v is None:
+        return None
+    if v > 0x7FFF:   # vorzeichenbehaftet
+        v -= 0x10000
+    if v == -0x8000:
+        return None
+    return v
+
+
+def _scaled(regs, off, sf_off, dtype="i16"):
+    raw = decode(regs[off:off + (2 if dtype in ("u32", "i32", "acc32") else 1)], dtype)
+    sf = _sf(regs[sf_off]) if sf_off is not None else 0
+    if raw is None or sf is None:
+        return None
+    return raw * (10 ** sf)
+
+
+class SunSpecDriver(Driver):
+    vendor = "SunSpec"
+
+    def __init__(self, conn, unit_id, options=None):
+        super().__init__(conn, unit_id, options)
+        self.models: dict[int, tuple[int, int]] = {}  # id -> (Startadresse der Daten, Länge)
+        self.base: int | None = None
+        self.revert_s = int(self.options.get("revert_timeout_s", 300))  # Gerät hebt Vorgabe nach x s selbst auf
+        self.storage_wcha_max: float | None = None
+        self._storage_sf: dict[str, int] = {}
+        self._limit_sf: int = 0
+
+    async def setup(self):
+        bases = [self.options["base"]] if "base" in self.options else [40000, 0, 50000]
+        for base in bases:
+            try:
+                regs = await self.conn.read(base, 2, self.unit_id)
+            except Exception:
+                continue
+            if tuple(regs) == SUNS:
+                self.base = base
+                break
+        if self.base is None:
+            raise RuntimeError("Kein SunSpec-Header ('SunS') gefunden")
+        addr = self.base + 2
+        for _ in range(64):
+            mid, length = await self.conn.read(addr, 2, self.unit_id)
+            if mid == 0xFFFF or length == 0:
+                break
+            self.models[mid] = (addr + 2, length)
+            addr += 2 + length
+        log.info("SunSpec %s unit %s: Modelle %s", self.conn.name, self.unit_id, sorted(self.models))
+
+        if 1 in self.models:
+            start, _ = self.models[1]
+            regs = await self.conn.read(start, 32, self.unit_id)
+            self.vendor = _string(regs[0:16]) or "SunSpec"
+            self.model = _string(regs[16:32])
+
+        has_inv = any(m in self.models for m in INVERTER_INT + INVERTER_FLOAT)
+        has_meter = any(m in self.models for m in METER_INT + METER_FLOAT)
+        if has_inv:
+            self.kind = "hybrid" if 124 in self.models else "inverter"
+        elif has_meter:
+            self.kind = "meter"
+        if 123 in self.models and self.options.get("pv_limit", True):
+            start, length = self.models[123]
+            regs = await self.conn.read(start, length, self.unit_id)
+            self._limit_sf = _sf(regs[21]) or 0
+            self.capabilities.add("pv_limit")
+        if 124 in self.models and self.options.get("battery_control", True):
+            self.capabilities.add("battery_power")
+
+    async def read(self):
+        out: dict[str, float | None] = {}
+        inv = next((m for m in INVERTER_INT + INVERTER_FLOAT if m in self.models), None)
+        if inv:
+            start, length = self.models[inv]
+            regs = await self.conn.read(start, min(length, 50), self.unit_id)
+            if inv in INVERTER_INT:
+                out["ac_power"] = _scaled(regs, 12, 13)
+                wh = _scaled(regs, 22, 24, "acc32")
+                out["energy_total_wh"] = wh
+                out["pv_power"] = _scaled(regs, 29, 30)
+            else:
+                out["ac_power"] = decode(regs[20:22], "f32")
+                out["energy_total_wh"] = decode(regs[30:32], "f32")
+                out["pv_power"] = decode(regs[36:38], "f32")
+
+        if 120 in self.models:
+            start, _ = self.models[120]
+            regs = await self.conn.read(start, 3, self.unit_id)
+            out["rated_power"] = _scaled(regs, 1, 2, "u16")
+
+        if 160 in self.models:
+            pv, batt = await self._read_mppt()
+            if pv is not None:
+                out["pv_power"] = pv
+            if batt is not None:
+                out["battery_power"] = batt
+
+        if 124 in self.models:
+            start, length = self.models[124]
+            regs = await self.conn.read(start, length, self.unit_id)
+            self._storage_sf = {"w": _sf(regs[16]) or 0, "soc": _sf(regs[20]) or 0, "rte": _sf(regs[23]) or 0}
+            wmax = _scaled(regs, 0, 16, "u16")
+            self.storage_wcha_max = wmax
+            out["max_charge_w"] = wmax
+            out["max_discharge_w"] = wmax
+            out["battery_soc"] = _scaled(regs, 6, 20, "u16")
+
+        meter = next((m for m in METER_INT + METER_FLOAT if m in self.models), None)
+        if meter:
+            start, length = self.models[meter]
+            regs = await self.conn.read(start, min(length, 30), self.unit_id)
+            if meter in METER_INT:
+                w = _scaled(regs, 16, 20)
+            else:
+                w = decode(regs[26:28], "f32")
+            # SunSpec-Zähler: + = Bezug aus dem Netz (bei Zähler am Einspeisepunkt). Ggf. invert_grid nutzen.
+            out["grid_power"] = w
+        self.last = dict(out)
+        return out
+
+    async def _read_mppt(self):
+        start, length = self.models[160]
+        regs = await self.conn.read(start, min(length, 8 + 20 * 6), self.unit_id)
+        dcw_sf = _sf(regs[2])
+        n = regs[6]
+        if dcw_sf is None or n in (0, 0xFFFF):
+            return None, None
+        pv, cha, dis, have_storage = 0.0, 0.0, 0.0, False
+        for i in range(min(n, 6)):
+            off = 8 + i * 20
+            if off + 20 > len(regs):
+                break
+            label = _string(regs[off + 1:off + 9])
+            w = regs[off + 11]
+            w = 0 if w == 0xFFFF else w * (10 ** dcw_sf)
+            if "StDisCha" in label:
+                dis += w
+                have_storage = True
+            elif "StCha" in label:
+                cha += w
+                have_storage = True
+            else:
+                pv += w
+        return pv, (cha - dis) if have_storage else None
+
+    async def set_pv_limit(self, watts, rated):
+        start, _ = self.models[123]
+        if watts is None:
+            await self.conn.write(start + 7, [0], self.unit_id)  # WMaxLim_Ena = 0
+            return
+        rated = rated or self.last.get("rated_power")
+        pct = 100.0 if not rated else max(0.0, min(100.0, watts / rated * 100.0))
+        raw = pct / (10 ** self._limit_sf)
+        # WMaxLimPct, WinTms=0, RvrtTms (Rückfall bei Kommunikationsverlust), dann Enable
+        await self.conn.write(start + 3, encode(raw, "u16") + [0, self.revert_s], self.unit_id)
+        await self.conn.write(start + 7, [1], self.unit_id)
+
+    async def set_battery_power(self, watts):
+        """Batteriesteuerung über Modell 124 (Fronius-Semantik): InWRte/OutWRte in % von WChaMax.
+        Negative Raten erzwingen die Gegenrichtung (z. B. OutWRte < 0 = Zwangsladung)."""
+        start, _ = self.models[124]
+        if watts is None:
+            await self.conn.write(start + 3, [0], self.unit_id)  # StorCtl_Mod = 0 (keine Begrenzung)
+            return
+        wmax = self.storage_wcha_max or 0
+        if wmax <= 0:
+            raise RuntimeError("WChaMax unbekannt")
+        pct = max(-100.0, min(100.0, watts / wmax * 100.0))
+        sf = 10 ** self._storage_sf.get("rte", 0)
+        # Laden (pct > 0):    OutWRte = -pct erzwingt Laden, InWRte = pct begrenzt darauf
+        # Entladen (pct < 0): OutWRte = |pct| begrenzt, InWRte = -|pct| erzwingt Entladen
+        out_rte, in_rte = -pct, pct
+        # OutWRte(10), InWRte(11), WinTms(12), RvrtTms(13)
+        await self.conn.write(start + 10, encode(out_rte / sf, "i16") + encode(in_rte / sf, "i16")
+                              + [0, self.revert_s], self.unit_id)
+        await self.conn.write(start + 3, [3], self.unit_id)  # StorCtl_Mod: Lade- und Entladegrenze aktiv
+
+
+def _string(regs) -> str:
+    b = b"".join(int(r).to_bytes(2, "big") for r in regs)
+    return b.split(b"\x00", 1)[0].decode("ascii", "ignore").strip()

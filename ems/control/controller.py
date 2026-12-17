@@ -1,0 +1,293 @@
+"""Regelkern: liest alle Geräte, berechnet Vorgaben und verteilt sie herstellerunabhängig.
+
+Ablauf pro Zyklus:
+  1. Alle Geräte parallel lesen (Geräte an einer gemeinsamen Verbindung werden serialisiert)
+  2. Anlagenwerte bilden (Netz, PV, Batterie, Verbrauch)
+  3. Batterie-Gesamtvorgabe nach Modus (off | self_consumption | fixed | external),
+     plus Bezugsgrenze (Peak Shaving), dann Aufteilung auf alle steuerbaren Speicher
+  4. PV-Gesamtgrenze nach Modus (off | fixed | external | export_limit). Die erwartete
+     Batterieänderung wird berücksichtigt, damit Batterie und PV-Regelung nicht gegeneinander arbeiten.
+     Dann Aufteilung auf alle steuerbaren Wechselrichter
+  5. Schreiben (mit Totband und zyklischem Auffrischen)
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+from ..config import Config
+from ..device import Device
+from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv
+
+log = logging.getLogger(__name__)
+
+EXTERNAL_KEYS = ("pv_limit_w", "pv_limit_pct", "export_limit_w", "battery_power_w", "grid_target_w")
+
+
+class ExternalSetpoints:
+    """Externe Vorgaben (REST, MQTT, ...) mit Zeitstempel, damit sie verfallen können."""
+
+    def __init__(self) -> None:
+        self._v: dict[str, tuple[float, float]] = {}
+
+    def set(self, key: str, value: float | None, source: str = "api") -> None:
+        if key not in EXTERNAL_KEYS:
+            raise KeyError(key)
+        if value is None:
+            self._v.pop(key, None)
+        else:
+            self._v[key] = (float(value), time.time())
+        log.info("Externe Vorgabe %s = %s (%s)", key, value, source)
+
+    def clear(self) -> None:
+        self._v.clear()
+
+    def get(self, key: str, timeout: float) -> float | None:
+        item = self._v.get(key)
+        if item is None:
+            return None
+        if timeout > 0 and time.time() - item[1] > timeout:
+            return None
+        return item[0]
+
+    def to_dict(self, timeout: float) -> dict:
+        now = time.time()
+        return {k: {"value": v, "age_s": round(now - ts, 1), "valid": timeout <= 0 or now - ts <= timeout}
+                for k, (v, ts) in self._v.items()}
+
+
+class Controller:
+    def __init__(self, cfg: Config, devices: list[Device]):
+        self.cfg = cfg
+        self.devices = devices
+        self.external = ExternalSetpoints()
+        self.site: dict = {}
+        self.targets: dict = {"pv_limit_total_w": None, "battery_total_w": None}
+        self.cycle_count = 0
+        self.last_cycle_ms = 0.0
+        self._last_pv_total: float | None = None
+        self._last_batt_total: float | None = None
+        self._batt_charge_reserve = 0.0   # freie Ladeleistung der Speicher (für die PV-Regelung)
+        self._stop = asyncio.Event()
+
+    # ------------------------------------------------------------------ Laufzeit
+    async def run(self) -> None:
+        log.info("Regelung gestartet: PV=%s, Batterie=%s, Intervall=%ss",
+                 self.cfg.pv_control.mode, self.cfg.battery_control.mode, self.cfg.site.control_interval_s)
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            try:
+                await self.cycle()
+            except Exception:
+                log.exception("Fehler im Regelzyklus")
+            self.last_cycle_ms = (time.monotonic() - t0) * 1000
+            delay = max(0.05, self.cfg.site.control_interval_s - (time.monotonic() - t0))
+            try:
+                await asyncio.wait_for(self._stop.wait(), delay)
+            except asyncio.TimeoutError:
+                pass
+
+    async def stop(self) -> None:
+        self._stop.set()
+        log.info("Gebe alle Vorgaben frei ...")
+        await asyncio.gather(*(d.release_all() for d in self.devices), return_exceptions=True)
+
+    async def cycle(self) -> None:
+        await asyncio.gather(*(d.poll() for d in self.devices))
+        self.site = self._site_values()
+        batt_targets, batt_delta = self._battery_targets()
+        pv_targets = self._pv_targets(batt_delta)
+        pc, bc = self.cfg.pv_control, self.cfg.battery_control
+        jobs = []
+        for d in self.devices:
+            if d.id in pv_targets:
+                jobs.append(d.apply_pv_limit(pv_targets[d.id], pc.deadband_w, pc.refresh_s))
+            if d.id in batt_targets:
+                jobs.append(d.apply_battery(batt_targets[d.id], bc.deadband_w, bc.refresh_s))
+        await asyncio.gather(*jobs)
+        self.cycle_count += 1
+
+    # ------------------------------------------------------------------ Anlagenwerte
+    def _site_values(self) -> dict:
+        online = [d for d in self.devices if d.state.online]
+        meters = [d for d in online if d.cfg.grid_meter and d.v("grid_power") is not None]
+        configured_meters = [d for d in self.devices if d.cfg.grid_meter]
+        grid = sum(d.v("grid_power") for d in meters) if meters and len(meters) == len(configured_meters) else None
+        gens = [d for d in online if d.kind in ("inverter", "hybrid")]
+        pv = sum(d.v("pv_power") if d.v("pv_power") is not None
+                 else (d.v("ac_power") or 0) if d.kind == "inverter" else 0 for d in gens)
+        ac = sum(d.v("ac_power") or 0 for d in gens)
+        batts = [d for d in online if d.v("battery_power") is not None]
+        batt = sum(d.v("battery_power") for d in batts)
+        socs = [(d.v("battery_soc"), d.cfg.battery.capacity_wh or d.max_charge or 1)
+                for d in online if d.v("battery_soc") is not None]
+        soc = sum(s * w for s, w in socs) / sum(w for _, w in socs) if socs else None
+        return {
+            "grid_power": grid,
+            "pv_power": pv,
+            "inverter_ac_power": ac,
+            "battery_power": batt if batts else None,
+            "battery_soc": soc,
+            "load_power": (grid + ac) if grid is not None else None,
+            "devices_online": len(online),
+            "devices_total": len(self.devices),
+            "timestamp": time.time(),
+        }
+
+    # ------------------------------------------------------------------ Batterie
+    def _battery_targets(self) -> tuple[dict[str, float | None], float]:
+        bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
+        ctrl = [d for d in self.devices if d.can_control_battery]
+        all_batt = [d for d in self.devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
+        release = {d.id: None for d in all_batt}
+        self._batt_charge_reserve = 0.0
+        if bc.mode == "off" or not ctrl:
+            self.targets["battery_total_w"] = None
+            self._last_batt_total = None
+            return release, 0.0
+
+        actual = sum(d.v("battery_power") or 0 for d in ctrl)
+        grid = self.site.get("grid_power")
+        total: float | None
+
+        if bc.mode == "fixed":
+            total = bc.fixed_power_w
+        elif bc.mode == "external":
+            total = self.external.get("battery_power_w", ext_to)
+            if total is None:
+                fb = self.cfg.external.fallback
+                total = self._last_batt_total if fb == "hold" else (bc.fixed_power_w if fb == "fixed" else None)
+        else:  # self_consumption
+            target = self.external.get("grid_target_w", ext_to)
+            target = bc.grid_target_w if target is None else target
+            total = 0.0 if grid is None else actual - bc.gain * (grid - target)
+
+        if total is None:
+            self.targets["battery_total_w"] = None
+            self._last_batt_total = None
+            return release, 0.0
+
+        # Bezugsgrenze (Peak Shaving): bei zu hohem Netzbezug Batterie entladen bzw. weniger laden
+        if self.cfg.site.max_import_w is not None and grid is not None:
+            excess = grid + (total - actual) - self.cfg.site.max_import_w
+            if excess > 0:
+                total -= excess
+        # Einspeisegrenze: übernimmt die Batterie nur, wenn keine PV-Abregelung die Grenze halten kann
+        pv_handles_export = (self.cfg.pv_control.mode == "export_limit"
+                             and any(d.can_limit_pv for d in self.devices))
+        if (self.cfg.site.max_export_w is not None and grid is not None
+                and bc.mode != "self_consumption" and not pv_handles_export):
+            over = -(grid + (total - actual)) - self.cfg.site.max_export_w
+            if over > 0:
+                total += over
+
+        units = [BatteryUnit(d.id, d.v("battery_soc"), d.cfg.battery.min_soc, d.cfg.battery.max_soc,
+                             d.max_charge, d.max_discharge) for d in ctrl]
+        alloc = allocate_battery(total, units, bc.balance_soc)
+        alloc_total = sum(alloc.values())
+        if bc.mode == "self_consumption":
+            chargeable = sum(u.max_charge for u in units if (u.soc if u.soc is not None else 50) < u.max_soc)
+            self._batt_charge_reserve = max(0.0, chargeable - alloc_total)
+        self.targets["battery_total_w"] = round(alloc_total, 1)
+        self._last_batt_total = total
+        targets: dict[str, float | None] = {**release, **alloc}
+        return targets, alloc_total - actual
+
+    # ------------------------------------------------------------------ PV
+    def _pv_targets(self, batt_delta: float) -> dict[str, float | None]:
+        pc, ext_to = self.cfg.pv_control, self.cfg.external.timeout_s
+        ctrl = [d for d in self.devices if d.can_limit_pv]
+        all_pv = [d for d in self.devices if "pv_limit" in d.driver.capabilities and d.cfg.control.pv_limit]
+        release = {d.id: None for d in all_pv}
+        if pc.mode == "off" or not ctrl:
+            self.targets["pv_limit_total_w"] = None
+            self._last_pv_total = None
+            return release
+
+        rated_sum = sum(d.rated_power or 0 for d in ctrl)
+        limits: list[float] = []
+
+        ext_w = self.external.get("pv_limit_w", ext_to)
+        ext_pct = self.external.get("pv_limit_pct", ext_to)
+        ext_limit = None
+        if ext_w is not None:
+            ext_limit = ext_w
+        if ext_pct is not None and rated_sum:
+            p = rated_sum * ext_pct / 100.0
+            ext_limit = p if ext_limit is None else min(ext_limit, p)
+        if ext_limit is not None:
+            limits.append(ext_limit)   # externe Vorgabe wirkt in jedem Modus als zusätzliche Obergrenze
+
+        if pc.mode == "fixed" and pc.fixed_limit_w is not None:
+            limits.append(pc.fixed_limit_w)
+        elif pc.mode == "external" and ext_limit is None:
+            fb = self.cfg.external.fallback
+            if fb == "hold" and self._last_pv_total is not None:
+                limits.append(self._last_pv_total)
+            elif fb == "fixed" and pc.fixed_limit_w is not None:
+                limits.append(pc.fixed_limit_w)
+        elif pc.mode == "export_limit":
+            max_export = self.external.get("export_limit_w", ext_to)
+            max_export = self.cfg.site.max_export_w if max_export is None else max_export
+            grid = self.site.get("grid_power")
+            if grid is None:
+                # Netzzähler ausgefallen -> sichere Grenze
+                fs = pc.failsafe_limit_w if pc.failsafe_limit_w is not None else max_export
+                limits.append(fs)
+                log.warning("Netzleistung unbekannt – PV-Failsafe-Grenze %s W aktiv", fs)
+            else:
+                predicted = grid + batt_delta
+                actual = sum(d.pv_basis for d in ctrl)
+                headroom = predicted + max_export   # > 0: mehr Einspeisung erlaubt
+                # Freie Ladeleistung der Speicher als Zusatz-Spielraum (in Schritten), sonst blockieren sich
+                # Batterie (hält Netz auf 0) und PV-Regelung (sieht keinen Spielraum) gegenseitig
+                headroom += min(self._batt_charge_reserve, pc.ramp_up_w)
+                limits.append(actual + pc.gain * headroom)
+
+        if not limits:
+            self.targets["pv_limit_total_w"] = None
+            self._last_pv_total = None
+            return release
+
+        total = max(0.0, min(min(limits), rated_sum or float("inf")))
+        units = [PvUnit(d.id, d.rated_power or 0, d.pv_basis, d.pv_sp.value) for d in ctrl]
+        alloc = allocate_pv(total, units)
+        self.targets["pv_limit_total_w"] = round(total, 1)
+        self._last_pv_total = total
+        return {**release, **alloc}
+
+    # ------------------------------------------------------------------ Laufzeitänderungen
+    def update_modes(self, **kw) -> None:
+        pc, bc, site = self.cfg.pv_control, self.cfg.battery_control, self.cfg.site
+        mapping = {
+            "pv_mode": (pc, "mode"), "pv_fixed_limit_w": (pc, "fixed_limit_w"),
+            "battery_mode": (bc, "mode"), "battery_fixed_power_w": (bc, "fixed_power_w"),
+            "grid_target_w": (bc, "grid_target_w"),
+            "max_export_w": (site, "max_export_w"), "max_import_w": (site, "max_import_w"),
+        }
+        for k, v in kw.items():
+            if k in mapping and v is not None:
+                obj, attr = mapping[k]
+                setattr(obj, attr, v)
+                log.info("Einstellung geändert: %s = %s", k, v)
+        if pc.mode == "export_limit" and site.max_export_w is None:
+            site.max_export_w = 0.0
+
+    def status(self) -> dict:
+        return {
+            "site": self.site,
+            "targets": self.targets,
+            "modes": {
+                "pv_mode": self.cfg.pv_control.mode,
+                "pv_fixed_limit_w": self.cfg.pv_control.fixed_limit_w,
+                "battery_mode": self.cfg.battery_control.mode,
+                "battery_fixed_power_w": self.cfg.battery_control.fixed_power_w,
+                "grid_target_w": self.cfg.battery_control.grid_target_w,
+                "max_export_w": self.cfg.site.max_export_w,
+                "max_import_w": self.cfg.site.max_import_w,
+            },
+            "external": self.external.to_dict(self.cfg.external.timeout_s),
+            "cycle": {"count": self.cycle_count, "duration_ms": round(self.last_cycle_ms, 1)},
+            "devices": [d.to_dict() for d in self.devices],
+        }
