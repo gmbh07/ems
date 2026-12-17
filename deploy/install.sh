@@ -201,6 +201,36 @@ info["installed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 print(json.dumps(info, ensure_ascii=False))' > "$APP_DIR/install-info.json"
 }
 
+# Proxmox-Konsole (xterm.js) braucht eine serielle Konsole: Kernel-Ausgabe und Anmeldung auf ttyS0.
+# Nur in VMs; ohne serielle Schnittstelle oder in Containern passiert nichts.
+setup_serial_console() {
+  has_systemd || return 0
+  systemd-detect-virt --vm -q 2>/dev/null || return 0
+  [[ -e /dev/ttyS0 ]] || return 0
+  local reboot_needed=0
+  if ! grep -qs 'console=ttyS0' /proc/cmdline && [[ -d /etc/default/grub.d ]] && command -v update-grub >/dev/null; then
+    cat > /etc/default/grub.d/90-ems-serial-console.cfg <<'GRUB'
+# EMS: Konsole auch auf der seriellen Schnittstelle (Proxmox xterm.js). ttyS0 zuletzt = Hauptkonsole.
+GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT console=tty1 console=ttyS0,115200n8"
+GRUB_TERMINAL="console serial"
+GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
+GRUB
+    update-grub >/dev/null 2>&1 && reboot_needed=1
+  fi
+  systemctl enable serial-getty@ttyS0.service >/dev/null 2>&1 || true
+  systemctl start serial-getty@ttyS0.service >/dev/null 2>&1 || true
+  # Anmeldehinweis mit Adresse der Oberfläche (agetty ersetzt \4 durch die IPv4-Adresse)
+  mkdir -p /etc/issue.d
+  local port; port="$(current_port)"
+  printf 'EMS – Energie-Management-System: http://\\4:%s/   (Wartung: sudo ems-setup)\n\n' "${port:-8080}" \
+    > /etc/issue.d/ems.issue 2>/dev/null || true
+  if [[ "$reboot_needed" == 1 ]]; then
+    msg_ok "Serielle Konsole eingerichtet (Proxmox xterm.js) – vollständig wirksam nach dem nächsten Neustart"
+  else
+    msg_ok "Serielle Konsole aktiv (Proxmox xterm.js)"
+  fi
+}
+
 do_install() {
   install_packages
   resolve_source
@@ -224,6 +254,7 @@ do_install() {
   "$APP_DIR/venv/bin/python" -c "from ems.config import load_config; load_config('$CONF')" \
     || { msg_error "Konfiguration $CONF ist ungültig"; return 1; }
   install_units
+  setup_serial_console || true
   show_done
 }
 
@@ -282,7 +313,7 @@ menu() {
     if demo_active; then demo_lbl="Demo-Modus ausschalten"; else demo_lbl="Demo-Modus (Simulator) einschalten"; fi
     if is_installed; then
       choice=$(whiptail --backtitle "EMS – Energie-Management-System" --title "EMS Setup" \
-        --menu "\nWas möchtest du tun?" 20 70 9 \
+        --menu "\nWas möchtest du tun?" 21 70 10 \
         "1" "EMS aktualisieren" \
         "2" "$demo_lbl" \
         "3" "Port ändern (aktuell $(current_port))" \
@@ -290,7 +321,8 @@ menu() {
         "5" "Dienst neu starten" \
         "6" "Status anzeigen" \
         "7" "Log anzeigen (letzte 40 Zeilen)" \
-        "8" "EMS deinstallieren" \
+        "8" "Proxmox-Konsole (xterm.js) einrichten" \
+        "9" "EMS deinstallieren" \
         "0" "Beenden" 3>&1 1>&2 2>&3) || exit 0
     else
       choice=$(whiptail --backtitle "EMS – Energie-Management-System" --title "EMS Setup" \
@@ -319,7 +351,8 @@ menu() {
       5) has_systemd && systemctl restart ems.service && msg_ok "Dienst neu gestartet"; pause ;;
       6) whiptail --title "Status" --msgbox "$(status_text)" 14 76 ;;
       7) journalctl -u ems -n 40 --no-pager 2>/dev/null || echo "kein journal"; pause ;;
-      8) if whiptail --yesno "EMS wirklich deinstallieren?" 8 50; then
+      8) setup_serial_console; pause ;;
+      9) if whiptail --yesno "EMS wirklich deinstallieren?" 8 50; then
            whiptail --yesno "Auch die Konfiguration ($CONF_DIR) löschen?" --defaultno 8 60 && PURGE=1
            do_uninstall; pause; exit 0
          fi ;;

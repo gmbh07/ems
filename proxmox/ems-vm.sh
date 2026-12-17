@@ -447,6 +447,7 @@ else
   setting "Start:" "qm start $VMID   (EMS wird beim ersten Start installiert)"
 fi
 setting "Benutzer:" "$CIUSER"
+setting "Konsole:" "VM $VMID → Console (xterm.js), ggf. einmal Enter drücken, Anmeldung als $CIUSER"
 if [[ "$PASS_GENERATED" == 1 ]]; then
   setting "Passwort:" "$CIPASS   (bitte notieren! Änderbar unter VM → Cloud-Init)"
 fi

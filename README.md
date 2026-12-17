@@ -149,6 +149,16 @@ Probelauf ohne Änderungen: `EMS_DRY_RUN=1 bash ems-vm.sh`.
 **Geräte → Gerät hinzufügen** die zu durchsuchenden Netze anhaken (weitere VLANs dort anlegen), suchen, die
 gefundenen Geräte anhaken und mit **Ausgewählte hinzufügen** übernehmen – oder Geräte aus der Liste wählen.
 
+**Konsole in Proxmox (xterm.js):** Die VM hat eine serielle Konsole (`serial0`), daher öffnet *VM → Console*
+xterm.js. Nach dem Öffnen ggf. einmal **Enter** drücken, dann mit dem Benutzer aus dem Installer anmelden (Standard
+`ems`, nicht root). Bleibt das Fenster leer:
+1. In der VM per SSH `sudo ems-setup` → **Proxmox-Konsole (xterm.js) einrichten**, danach `sudo reboot`
+   (passiert bei jedem EMS-Update auch automatisch).
+2. Auf dem Proxmox-Host prüfen, dass die VM `serial0: socket` und `vga: serial0` hat
+   (`qm config <ID>`, sonst `qm set <ID> --serial0 socket --vga serial0`). Nach einer Änderung die VM
+   **herunterfahren und neu starten** – ein Neustart aus der VM heraus übernimmt neue Hardware nicht.
+3. Lieber die grafische Konsole (noVNC)? `qm set <ID> --vga std`, VM aus- und wieder einschalten.
+
 ### Manuelle Installation (jedes Ubuntu 22.04/24.04, auch LXC)
 
 ```bash
