@@ -63,6 +63,8 @@ class EmsApp:
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
         self.discovery = Discovery(boot.profile_dirs, self.db)
+        from .updater import Updater
+        self.updater = Updater()
         self.started_at = time.time()
         self._tasks: list[asyncio.Task] = []
         self._mqtt_task: asyncio.Task | None = None
@@ -132,7 +134,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.ctrl.run(), name="controller"))
         self._restart_mqtt()
         for d in self.devices:
-            if not d.driver.verified:
+            if not d.driver.verified and not d.cfg.values_confirmed:
                 log.warning("Gerät %s nutzt Profil '%s', das noch nicht an einem echten Gerät verifiziert ist.",
                             d.id, d.cfg.driver)
         self.alerts.event("info", "EMS gestartet", f"{len(self.devices)} Geräte", notify=False)
@@ -221,6 +223,7 @@ class EmsApp:
     async def add_device(self, data: dict, replace_id: str | None = None) -> str:
         dev_id = self.db.new_id()
         dc = self.validate_device(data, dev_id)
+        dc.values_confirmed = False          # neues Gerät: Werte erst prüfen lassen
         series_id = dev_id
         async with self.ctrl.lock:
             if replace_id:
@@ -248,6 +251,8 @@ class EmsApp:
         if not row or row["deleted_at"]:
             raise KeyError(dev_id)
         dc = self.validate_device(data, dev_id)
+        if dc.driver != row["config"].get("driver"):
+            dc.values_confirmed = False       # anderes Profil: Bestätigung gilt nicht mehr
         async with self.ctrl.lock:
             self.db.update_device(dev_id, dc.model_dump(exclude_none=True))
             rt = self._runtime(dev_id)

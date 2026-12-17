@@ -1,0 +1,9 @@
+[Unit]
+Description=EMS aktualisieren (aus der Weboberfläche angefordert)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/rm -f /var/lib/ems/update-request
+ExecStart=/bin/bash /opt/ems/deploy/update.sh
+TimeoutStartSec=30min

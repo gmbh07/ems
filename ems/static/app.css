@@ -157,3 +157,6 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .dlg-b { padding: 18px; max-height: 75vh; overflow-y: auto; }
 .dlg-f { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; }
 @media (forced-colors: active) { .key, .dot { forced-color-adjust: none; } }
+
+pre.log { max-height: 260px; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px 10px; font-size: .78rem; line-height: 1.4; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }

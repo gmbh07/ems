@@ -450,6 +450,27 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "api_key": ems.api_key, "devices": len(ems.devices),
                 "cycle_ms": round(ems.ctrl.last_cycle_ms, 1), "mqtt": ems.mqtt.info()}
 
+    @app.get("/api/system/update", dependencies=[Depends(admin)])
+    def update_status():
+        return ems.updater.status()
+
+    @app.post("/api/system/update/check", dependencies=[Depends(admin)])
+    async def update_check():
+        try:
+            await ems.updater.check(force=True)
+        except Exception as exc:
+            raise HTTPException(502, f"Update-Prüfung fehlgeschlagen: {exc}")
+        return ems.updater.status()
+
+    @app.post("/api/system/update", dependencies=[Depends(admin)])
+    def update_start():
+        try:
+            ems.updater.request()
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+        ems.alerts.event("info", "Update gestartet", "über die Weboberfläche", notify=False)
+        return ems.updater.status()
+
     @app.post("/api/system/api_key", dependencies=[Depends(admin)])
     async def new_api_key():
         data = ems.cfg.system.model_dump()

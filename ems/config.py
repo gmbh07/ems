@@ -113,6 +113,7 @@ class DeviceConfig(BaseModel):
     switch: SwitchConfig = Field(default_factory=SwitchConfig)
     sensors: dict[str, SensorConfig] = Field(default_factory=dict)
     options: dict = Field(default_factory=dict)  # treiberspezifisch (Profil-Parameter)
+    values_confirmed: bool = False # Anwender hat die Messwerte eines unbestätigten Profils geprüft
 
     @model_validator(mode="after")
     def _grid(self):

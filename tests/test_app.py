@@ -202,3 +202,21 @@ async def test_discovery_remembers_targets(ems):
         if not ems.discovery.running:
             break
     assert ems.discovery.status()["recent"][0] == "127.0.0.1/32"
+
+
+async def test_confirm_unverified_profile(client, ems):
+    await login_admin(client)
+    r = await client.post("/api/devices", json={"config": {"id": "x", "name": "Wallbox", "driver": "keba_p30",
+                                                           "host": "127.0.0.1", "port": 1, "values_confirmed": True}},
+                          headers=H)
+    assert r.status_code == 200, r.text
+    dev = next(d for d in (await client.get("/api/devices")).json() if d["name"] == "Wallbox")
+    assert dev["config"].get("values_confirmed") in (None, False)       # neu: noch nicht bestätigt
+    cfg = {**dev["config"], "values_confirmed": True}
+    assert (await client.put(f"/api/devices/{dev['id']}", json={"config": cfg}, headers=H)).status_code == 200
+    dev = next(d for d in (await client.get("/api/devices")).json() if d["id"] == dev["id"])
+    assert dev["config"]["values_confirmed"] is True
+    cfg = {**dev["config"], "driver": "alfen"}                           # anderes Profil: Bestätigung verfällt
+    assert (await client.put(f"/api/devices/{dev['id']}", json={"config": cfg}, headers=H)).status_code == 200
+    dev = next(d for d in (await client.get("/api/devices")).json() if d["id"] == dev["id"])
+    assert not dev["config"].get("values_confirmed")

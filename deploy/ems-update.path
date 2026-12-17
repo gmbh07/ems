@@ -1,0 +1,9 @@
+[Unit]
+Description=EMS: Update-Anforderung aus der Weboberfläche überwachen
+
+[Path]
+PathExists=/var/lib/ems/update-request
+Unit=ems-update.service
+
+[Install]
+WantedBy=multi-user.target

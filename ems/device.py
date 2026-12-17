@@ -233,6 +233,7 @@ class Device:
             "model": self.driver.model,
             "kind": self.kind,
             "verified_profile": self.driver.verified,
+            "values_confirmed": self.cfg.values_confirmed,
             "online": self.state.online,
             "error": self.state.error,
             "last_update": self.state.last_update,

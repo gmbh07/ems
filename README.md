@@ -107,6 +107,21 @@ Wartungsmenü in der VM: `sudo ems-setup` (Update, Demo-Modus, Port, Administrat
 Ältere Installationen (0.1) werden beim Update übernommen: Geräte und Einstellungen aus `config.yaml` landen
 beim ersten Start in der Datenbank.
 
+## Update
+
+**In der Oberfläche:** **System → Update**: „Nach Updates suchen“ zeigt den neuesten Stand im Repository,
+„Jetzt aktualisieren“ installiert ihn. Das EMS ist dabei 1–3 Minuten nicht erreichbar (die Geräte regeln währenddessen
+selbst), das Protokoll erscheint direkt auf der Seite, danach lädt die Seite neu. Einstellungen, Geräte und Statistik
+bleiben erhalten.
+
+Technisch legt das EMS (ohne Root-Rechte) nur `/var/lib/ems/update-request` an; die systemd-Einheit
+`ems-update.path` startet daraufhin `ems-update.service`, das `deploy/update.sh` als root ausführt (neuesten Stand
+holen, Installer starten). Protokoll: `/var/lib/ems/update.log`.
+
+**Auf der Konsole:** `sudo ems-setup` → „Aktualisieren“, oder ohne Menü
+`curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/deploy/install.sh | sudo bash -s -- --update --unattended`.
+Installationen vor dieser Version einmalig so aktualisieren – danach steht der Knopf in der Oberfläche bereit.
+
 ## Demo-Modus
 
 Ein eingebauter Simulator stellt eine Beispielanlage bereit: 10-kW-PV-WR (SunSpec), Hybrid-WR mit 10-kWh-Speicher,
@@ -118,7 +133,8 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
 
 1. **Erst nur lesen**: Regelung bleibt aus (**Regelung → Betriebsart „Aus“**). In der Geräteübersicht prüfen, ob alle
    Werte plausibel sind und die Vorzeichen stimmen (Netz: + Bezug, Speicher: + Laden). Falls nicht, beim Zähler
-   „Vorzeichen umdrehen“ wählen.
+   „Vorzeichen umdrehen“ wählen. Geräte mit noch nicht am echten Gerät geprüftem Profil zeigen einen Hinweis;
+   stimmen die Werte, mit **„Werte stimmen – bestätigen“** quittieren (gilt je Gerät, bis das Profil gewechselt wird).
 2. **Netzanschlusspunkt**: Für Einspeisebegrenzung, Eigenverbrauch und Überschussladen braucht es einen Zähler mit
    Einbauort „Netzanschlusspunkt“. Das kann auch der Zähler eines Hybrid-WR sein.
 3. **Steuerung am Gerät freischalten**:

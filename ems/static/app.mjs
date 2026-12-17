@@ -503,6 +503,10 @@ function Devices({ user }) {
   const [del, setDel] = useState(null);
   if (!list || !cat) return html`<p class="muted">Lade …</p>`;
   const active = list.filter(d => !d.deleted_at), archived = list.filter(d => d.deleted_at);
+  const confirmValues = async (d) => {
+    if (!confirm(`Stimmen die angezeigten Werte von „${d.name}“ mit dem Gerät überein? Der Hinweis wird danach ausgeblendet.`)) return;
+    try { await api(`/api/devices/${d.id}`, { method: "PUT", body: { config: { ...d.config, values_confirmed: true } } }); toast("Bestätigt"); reload(); } catch (e) { toast(e.message, true); }
+  };
   const remove = async () => { try { await api(`/api/devices/${del.id}`, { method: "DELETE" }); toast("Gerät entfernt – Messdaten bleiben erhalten"); setDel(null); reload(); } catch (e) { toast(e.message, true); } };
   return html`<div class="topbar"><h1 style="margin:0">Geräte</h1><span class="spacer"></span>
       ${admin && html`<button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
@@ -516,7 +520,9 @@ function Devices({ user }) {
         <div class="muted small">${d.config.host}${d.config.port ? `:${d.config.port}` : ""}${d.config.unit_id != null ? ` · Unit ${d.config.unit_id}` : ""}</div>
         ${d.error && html`<div class="alert err small" style="margin-top:8px">${d.error}</div>`}
         ${live && !live.online && live.error && html`<div class="small muted" style="margin-top:6px">${live.error}</div>`}
-        ${live && !live.verified_profile && html`<div class="small muted" style="margin-top:6px">⚠ Registerkarte noch nicht an einem echten Gerät bestätigt</div>`}
+        ${live && !live.verified_profile && !d.config.values_confirmed && html`<div class="alert warn small" style="margin-top:8px">
+          ⚠ Profil noch nicht an einem echten Gerät geprüft – bitte die Werte mit der Anzeige am Gerät vergleichen (Leistung, Vorzeichen, Zählerstände).
+          ${admin && html`<div class="row" style="margin-top:6px"><button class="small" disabled=${!live.online} title=${live.online ? "" : "Gerät ist offline"} onClick=${() => confirmValues(d)}>Werte stimmen – bestätigen</button></div>`}</div>`}
         ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([, v]) => v != null).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
         ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
           <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
@@ -727,6 +733,59 @@ function Users({ user }) {
         ["role", "Rolle", "sel", { options: [["viewer", "Betrachter (nur lesen)"], ["admin", "Administrator"]] }]]} /></${Dialog}>`}`;
 }
 
+function UpdateCard() {
+  const [st, setSt] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [watch, setWatch] = useState(null);      // Startzeit eines laufenden Updates
+  const [down, setDown] = useState(false);        // EMS startet gerade neu
+  const logRef = useRef();
+  const load = useCallback(() => api("/api/system/update").then(s => { setSt(s); setDown(false); return s; }), []);
+  useEffect(() => {
+    load().then(s => { if (["requested", "running"].includes(s.update.state)) setWatch(Date.now() / 1000 - 5); }).catch(() => {});
+    api("/api/system/update/check", { method: "POST" }).then(setSt).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!watch) return;
+    const t = setInterval(async () => {
+      try {
+        const s = await load();
+        const u = s.update;
+        if (["ok", "failed"].includes(u.state) && u.time >= watch) {
+          setWatch(null);
+          if (u.state === "ok") { toast("Update abgeschlossen – Seite wird neu geladen"); setTimeout(() => location.reload(), 2000); }
+          else toast(u.message || "Update fehlgeschlagen", true);
+        }
+      } catch (e) { setDown(true); }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [watch]);
+  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [st?.log]);
+  if (!st) return html`<div class="card"><h2>Update</h2><p class="muted">Lade …</p></div>`;
+  const inst = st.installed, rem = st.remote, u = st.update;
+  const short = (c) => (c || "").slice(0, 7);
+  const fmtDate = (d) => d ? new Date(d).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "";
+  const check = async () => { setBusy(true); try { const s = await api("/api/system/update/check", { method: "POST" }); setSt(s); if (!s.remote?.available) toast("Das EMS ist aktuell"); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const start = async () => {
+    if (!confirm("Update jetzt installieren? Das EMS ist dabei für 1–3 Minuten nicht erreichbar; die Geräte regeln in dieser Zeit selbst.")) return;
+    setBusy(true);
+    try { setSt(await api("/api/system/update", { method: "POST" })); setWatch(Date.now() / 1000 - 5); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const running = !!watch;
+  return html`<div class="card"><h2>Update</h2>
+    <dl class="kv"><dt>Installiert</dt><dd>Version ${inst.version}${inst.commit ? html` · <code>${short(inst.commit)}</code>` : ""}</dd>
+      ${inst.subject && html`<dt>Stand</dt><dd>${inst.subject}<div class="muted small">${fmtDate(inst.date)}</div></dd>`}
+      ${rem && html`<dt>Verfügbar</dt><dd>${rem.available ? html`<strong>${rem.version && rem.version !== inst.version ? `Neue Version ${rem.version}` : "Neuer Stand"}</strong> · <code>${short(rem.commit)}</code><div class="small">${rem.subject}</div><div class="muted small">${fmtDate(rem.date)}</div>` : "✓ aktuell"}</dd>`}</dl>
+    ${!st.supported && html`<p class="muted small">${st.reason}</p>`}
+    ${running && html`<div class="alert warn" style="margin-top:10px">${down ? "EMS startet neu …" : "Update läuft …"} Bitte diese Seite offen lassen.</div>`}
+    ${!running && u.state === "failed" && html`<div class="alert err" style="margin-top:10px">${u.message}</div>`}
+    <div class="row" style="margin-top:12px">
+      <button disabled=${busy || running} onClick=${check}>Nach Updates suchen</button>
+      <button class="primary" disabled=${busy || running || !st.supported || !(rem && rem.available)} onClick=${start}>Jetzt aktualisieren</button></div>
+    ${(running || (st.log && u.state === "failed")) && html`<details open style="margin-top:10px"><summary>Protokoll</summary><pre class="log" ref=${logRef}>${st.log || "…"}</pre></details>`}
+    ${!running && st.log && u.state !== "failed" && html`<details style="margin-top:10px"><summary class="muted small">Protokoll des letzten Updates</summary><pre class="log" ref=${logRef}>${st.log}</pre></details>`}
+  </div>`;
+}
+
 function System({ onDemo }) {
   const [sys, reloadSys] = usePoll(() => api("/api/system"), 5000);
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
@@ -751,6 +810,7 @@ function System({ onDemo }) {
       <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small">Für Vorgaben per REST (z. B. Direktvermarkter, Home Assistant): Header <code>X-API-Key</code>. Dokumentation: <a href="/api/docs" target="_blank">/api/docs</a></p>
         <div class="row"><input readonly value=${sys.api_key ? (showKey ? sys.api_key : "••••••••••••••••") : "kein Schlüssel"} style="max-width:320px" aria-label="API-Key" />
           ${sys.api_key && html`<button onClick=${() => setShowKey(!showKey)}>${showKey ? "Verbergen" : "Anzeigen"}</button>`}<button onClick=${newKey}>Neu erzeugen</button></div></div>
+      <${UpdateCard} />
       <${SettingsCard} section="system" data=${s.system} onSaved=${reload} />
       <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${() => { reload(); setTimeout(reloadSys, 1500); }}>
         <span class="muted small">${!sys.mqtt.enabled ? "" : sys.mqtt.connected ? `✓ verbunden${s.mqtt.ha_discovery ? ` · ${sys.mqtt.ha_entities} Entitäten in Home Assistant` : ""}` : `✗ nicht verbunden${sys.mqtt.error ? ": " + sys.mqtt.error : ""}`}</span>

@@ -1,0 +1,79 @@
+"""Update aus der Weboberfläche: Anforderung, Status, Prüfung gegen GitHub (nachgebildet)."""
+import json
+
+import httpx
+import pytest
+
+from ems import __version__, updater
+
+REAL_CLIENT = httpx.AsyncClient
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    app, state = tmp_path / "opt", tmp_path / "state"
+    app.mkdir()
+    state.mkdir()
+    unit = tmp_path / "ems-update.path"
+    monkeypatch.setattr(updater, "APP_DIR", app)
+    monkeypatch.setattr(updater, "STATE_DIR", state)
+    monkeypatch.setattr(updater, "PATH_UNIT", unit)
+    return app, state, unit
+
+
+def fake_github(monkeypatch, sha, version):
+    def handler(req: httpx.Request):
+        if req.url.host == "api.github.com":
+            assert req.url.path == "/repos/gmbh07/ems/commits/main"
+            return httpx.Response(200, json={"sha": sha, "commit": {"message": "Neue Funktion\n\nDetails",
+                                                                    "committer": {"date": "2026-12-17T10:00:00Z"}}})
+        return httpx.Response(200, text=f'__version__ = "{version}"\n')
+    monkeypatch.setattr(updater.httpx, "AsyncClient",
+                        lambda **kw: REAL_CLIENT(transport=httpx.MockTransport(handler), **kw))
+
+
+def test_not_supported_without_systemd_unit(env):
+    u = updater.Updater()
+    st = u.status()
+    assert st["supported"] is False and "ems-setup" in st["reason"]
+    with pytest.raises(RuntimeError):
+        u.request()
+
+
+def test_request_and_status(env):
+    app, state, unit = env
+    unit.write_text("[Path]\n")
+    (app / "install-info.json").write_text(json.dumps({"repo": "https://github.com/gmbh07/ems.git",
+                                                       "branch": "main", "commit": "a" * 40}))
+    u = updater.Updater()
+    assert u.status()["installed"]["commit"] == "a" * 40
+    u.request()
+    assert (state / "update-request").exists()
+    assert u.status()["update"]["state"] == "requested"
+    with pytest.raises(RuntimeError):                 # nicht doppelt starten
+        u.request()
+    (state / "update-request").unlink()
+    (state / "update.status").write_text('{"state": "ok", "time": 1, "message": "Update abgeschlossen"}')
+    (state / "update.log").write_text("\x1b[1;92m✓\x1b[m Dienst ems läuft\n")
+    st = u.status()
+    assert st["update"]["state"] == "ok" and st["log"] == "✓ Dienst ems läuft\n"
+
+
+async def test_check_detects_new_commit(env, monkeypatch):
+    app, _, _ = env
+    (app / "install-info.json").write_text(json.dumps({"repo": "https://github.com/gmbh07/ems.git",
+                                                       "branch": "main", "commit": "a" * 40}))
+    u = updater.Updater()
+    fake_github(monkeypatch, "b" * 40, "9.9.9")
+    r = await u.check(force=True)
+    assert r["available"] is True and r["version"] == "9.9.9" and r["subject"] == "Neue Funktion"
+    fake_github(monkeypatch, "a" * 40, __version__)
+    assert (await u.check(force=True))["available"] is False
+
+
+async def test_check_without_install_info_uses_version(env, monkeypatch):
+    u = updater.Updater()
+    fake_github(monkeypatch, "c" * 40, __version__)
+    assert (await u.check(force=True))["available"] is False
+    fake_github(monkeypatch, "c" * 40, "99.0.0")
+    assert (await u.check(force=True))["available"] is True

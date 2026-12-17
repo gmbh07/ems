@@ -164,6 +164,8 @@ install_units() {
     return
   fi
   cp "$APP_DIR/deploy/ems.service" /etc/systemd/system/ems.service
+  # Update aus der Weboberfläche: das EMS legt /var/lib/ems/update-request an, systemd startet das Update als root
+  cp "$APP_DIR/deploy/ems-update.service" "$APP_DIR/deploy/ems-update.path" /etc/systemd/system/
   # Simulator-Dienst aus Version 0.1 entfernen (der Simulator läuft jetzt im EMS)
   if [[ -f /etc/systemd/system/ems-sim.service ]]; then
     systemctl disable --now ems-sim.service >/dev/null 2>&1 || true
@@ -171,6 +173,7 @@ install_units() {
   fi
   systemctl daemon-reload
   systemctl enable ems.service >/dev/null 2>&1
+  systemctl enable --now ems-update.path >/dev/null 2>&1 || msg_warn "Update-Überwachung konnte nicht gestartet werden"
   systemctl restart ems.service
   sleep 3
   if systemctl is-active --quiet ems.service; then
@@ -179,6 +182,23 @@ install_units() {
     msg_error "Dienst ems ist nicht gestartet – Log: journalctl -u ems -n 50"
     return 1
   fi
+}
+
+write_install_info() {
+  # Für die Update-Funktion in der Weboberfläche: woher stammt diese Installation?
+  local repo="$REPO_URL" commit="" subject="" date=""
+  if [[ -d "$SRC/.git" ]]; then
+    repo="$(git -C "$SRC" remote get-url origin 2>/dev/null || echo "$REPO_URL")"
+    commit="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
+    subject="$(git -C "$SRC" log -1 --format=%s 2>/dev/null || true)"
+    date="$(git -C "$SRC" log -1 --format=%cI 2>/dev/null || true)"
+  fi
+  I_REPO="$repo" I_BRANCH="$BRANCH" I_COMMIT="$commit" I_SUBJECT="$subject" I_DATE="$date" \
+    "$APP_DIR/venv/bin/python" -I -c 'import json, os, time
+keys = ("repo", "branch", "commit", "subject", "date")
+info = {k: os.environ.get("I_" + k.upper(), "") for k in keys}
+info["installed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+print(json.dumps(info, ensure_ascii=False))' > "$APP_DIR/install-info.json"
 }
 
 do_install() {
@@ -195,6 +215,7 @@ do_install() {
   "$APP_DIR/venv/bin/pip" install -q "$APP_DIR"
   "$APP_DIR/venv/bin/pip" install -q --force-reinstall --no-deps "$APP_DIR"
   rm -rf "$APP_DIR/build" "$APP_DIR"/*.egg-info
+  write_install_info
   chown -R ems:ems "$APP_DIR"
   chmod +x "$APP_DIR/deploy/install.sh"
   ln -sf "$APP_DIR/deploy/install.sh" /usr/local/bin/ems-setup
@@ -209,12 +230,13 @@ do_install() {
 do_uninstall() {
   msg_info "Entferne EMS"
   if has_systemd; then
-    systemctl disable --now ems.service ems-sim.service >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/ems.service /etc/systemd/system/ems-sim.service
+    systemctl disable --now ems.service ems-sim.service ems-update.path >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/ems.service /etc/systemd/system/ems-sim.service \
+          /etc/systemd/system/ems-update.service /etc/systemd/system/ems-update.path
     systemctl daemon-reload
   fi
   rm -rf "$APP_DIR" "$SRC_DIR" /usr/local/bin/ems-setup
-  id ems &>/dev/null && userdel ems 2>/dev/null || true
+  if id ems &>/dev/null; then userdel ems 2>/dev/null || true; fi
   if [[ "$PURGE" == 1 ]]; then
     rm -rf "$CONF_DIR" "$DATA_DIR"
     msg_ok "EMS, Konfiguration und Datenbank entfernt"
