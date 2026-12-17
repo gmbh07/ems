@@ -183,7 +183,8 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
     summary = []
     for c in cfg.communities:
         tot = {"name": c.name, "kind": c.kind, "from_date": c.from_date, "to_date": c.to_date, "import_kwh": 0.0,
-               "export_kwh": 0.0, "paid": 0.0, "received": 0.0, "effect": 0.0, "months": len(c.months)}
+               "export_kwh": 0.0, "paid": 0.0, "received": 0.0, "zero_kwh": 0.0, "zero_income": 0.0, "effect": 0.0,
+               "months": len(c.months)}
         for m in c.months:
             b = buckets.get(m.month, {})
             mid = datetime(int(m.month[:4]), int(m.month[5:7]), 15, 12, tzinfo=tz).timestamp()
@@ -193,12 +194,17 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             ip = active_plan(cfg.import_tariffs, date(int(m.month[:4]), int(m.month[5:7]), 15))
             energy = (ip.energy_ct if ip is not None and ip.energy_ct is not None else price("grid_import", mid)) / 100
             received, paid = community_amounts(c, m)
-            eff = (received - m.export_kwh * plan_exp) + (m.import_kwh * (energy + c.grid_saving_ct / 100) - paid)
+            zp = zero_price(c, m.month)
+            zero_income = m.export_free_kwh * zp.ct / 100 if zp else 0.0      # vom Empfänger bezahlt
+            eff = (received + zero_income - m.export_kwh * plan_exp) + \
+                (m.import_kwh * (energy + c.grid_saving_ct / 100) - paid)
             per[m.month] = per.get(m.month, 0.0) + eff
             tot["import_kwh"] += m.import_kwh
             tot["export_kwh"] += m.export_kwh
             tot["paid"] += paid
             tot["received"] += received
+            tot["zero_kwh"] += m.export_free_kwh
+            tot["zero_income"] += zero_income
             tot["effect"] += eff
         summary.append({k: round(v, 2) if isinstance(v, float) else v for k, v in tot.items()})
     return per, summary
@@ -222,19 +228,23 @@ def lost_credit_ct(c) -> float:
     return max(0.0, c.export_ct * (1 + c.export_vat_pct / 100) - c.export_fee_ct * (1 + c.vat_pct / 100))
 
 
+def zero_price(c, month: str):
+    """Zero-Tarif des Monats (JJJJ-MM) oder None."""
+    return active_plan(c.zero_prices, date(int(month[:4]), int(month[5:7]), 15))
+
+
 def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
     """Verschenkte Energie (Zero) je Gemeinschaft und Monat – Grundlage für die Weiterverrechnung an den Empfänger.
 
     Die Menge stammt aus dem Beleg (PDF-Zeile „Zero“), sonst aus der Gutschrift zurückgerechnet („geschätzt“).
-    Betrag = kWh × Preis (zero_ct, sonst entgangene Gutschrift je kWh), zuzüglich USt. der Weiterverrechnung."""
+    Betrag = kWh × Zero-Tarif des Monats (ohne USt.). Ohne Zero-Tarif wird nichts verrechnet; zur Orientierung
+    steht die entgangene Vergütung daneben."""
     rows, years = [], set()
     groups: dict[str, dict] = {}
     for c in cfg.communities:
-        ct = c.zero_ct if c.zero_ct is not None else lost_credit_ct(c)
-        g = groups.setdefault(c.name, {"community": c.name, "recipient": c.zero_recipient, "ct": round(ct, 4),
-                                       "price_source": "eingetragen" if c.zero_ct is not None else "entgangene Gutschrift",
-                                       "vat_pct": c.zero_vat_pct, "kwh": 0.0, "export_kwh": 0.0, "net": 0.0,
-                                       "gross": 0.0, "lost": 0.0, "months": 0, "estimated": 0})
+        g = groups.setdefault(c.name, {"community": c.name, "recipient": c.zero_recipient, "kwh": 0.0, "export_kwh": 0.0,
+                                       "amount": 0.0, "lost": 0.0, "months": 0, "estimated": 0, "unpriced": 0,
+                                       "prices": [p.model_dump() for p in sorted(c.zero_prices, key=lambda p: p.from_date)]})
         for m in c.months:
             if m.export_free_kwh <= 0:
                 continue
@@ -243,23 +253,23 @@ def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
             if year is not None and y != year:
                 continue
             from_doc = m.source == "pdf" or bool(m.refs)
-            net = m.export_free_kwh * ct / 100
-            gross = net * (1 + c.zero_vat_pct / 100)
+            plan = zero_price(c, m.month)
+            amount = m.export_free_kwh * plan.ct / 100 if plan else 0.0
             lost = m.export_free_kwh * lost_credit_ct(c) / 100
             rows.append({"community": c.name, "month": m.month, "kwh": round(m.export_free_kwh, 3),
                          "export_kwh": round(m.export_kwh, 3),
                          "share_pct": round(100 * m.export_free_kwh / m.export_kwh, 1) if m.export_kwh else None,
-                         "ct": round(ct, 4), "net": round(net, 2), "vat": round(gross - net, 2), "gross": round(gross, 2),
-                         "lost": round(lost, 2), "basis": "Beleg" if from_doc else "geschätzt",
-                         "refs": list(m.refs), "source": m.source})
+                         "ct": plan.ct if plan else None, "tariff": (plan.label or "Zero-Tarif") if plan else None,
+                         "amount": round(amount, 2), "lost": round(lost, 2),
+                         "basis": "Beleg" if from_doc else "geschätzt", "refs": list(m.refs), "source": m.source})
             g["kwh"] += m.export_free_kwh
             g["export_kwh"] += m.export_kwh
-            g["net"] += net
-            g["gross"] += gross
+            g["amount"] += amount
             g["lost"] += lost
             g["months"] += 1
             g["estimated"] += 0 if from_doc else 1
-    totals = [{**g, **{k: round(g[k], 3 if k.endswith("kwh") else 2) for k in ("kwh", "export_kwh", "net", "gross", "lost")},
+            g["unpriced"] += 0 if plan else 1
+    totals = [{**g, **{k: round(g[k], 3 if k.endswith("kwh") else 2) for k in ("kwh", "export_kwh", "amount", "lost")},
                "share_pct": round(100 * g["kwh"] / g["export_kwh"], 1) if g["export_kwh"] else None}
               for g in groups.values() if g["months"]]
     rows.sort(key=lambda r: (r["month"], r["community"]))
@@ -267,19 +277,18 @@ def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
 
 
 def zero_csv(rep: dict) -> str:
-    """Aufstellung als CSV für Excel (Trennzeichen „;“, Dezimalkomma)."""
+    """Aufstellung als CSV für Excel (Trennzeichen „;“, Dezimalkomma). Ohne Umsatzsteuer."""
     def n(v, d=2):
         return "" if v is None else f"{v:.{d}f}".replace(".", ",")
-    lines = [("Gemeinschaft;Monat;Zero kWh;Einspeisung kWh;Anteil %;Preis ct/kWh;Netto €;USt. €;Brutto €;"
+    lines = [("Gemeinschaft;Monat;Zero kWh;Einspeisung kWh;Anteil %;Zero-Tarif ct/kWh;Betrag €;"
               "Grundlage;Belegnummern")]
     for r in rep["rows"]:
         lines.append(";".join([r["community"].replace(";", ","), r["month"], n(r["kwh"], 3), n(r["export_kwh"], 3),
-                               n(r["share_pct"], 1), n(r["ct"], 4), n(r["net"]), n(r["vat"]), n(r["gross"]),
+                               n(r["share_pct"], 1), n(r["ct"], 4), n(r["amount"]),
                                "lt. Beleg" if r["basis"] == "Beleg" else "geschätzt", " ".join(r["refs"])]))
     for t in rep["totals"]:
         lines.append(";".join([f"Summe {t['community']}".replace(";", ","), "", n(t["kwh"], 3), n(t["export_kwh"], 3),
-                               n(t["share_pct"], 1), n(t["ct"], 4), n(t["net"]), n(t["gross"] - t["net"]),
-                               n(t["gross"]), "", ""]))
+                               n(t["share_pct"], 1), "", n(t["amount"]), "", ""]))
     return "\ufeff" + "\r\n".join(lines) + "\r\n"
 
 

@@ -382,12 +382,14 @@ const SETTINGS = {
   ] },
 };
 
-function SettingsCard({ section, data, onSaved, children, extra }) {
+function SettingsCard({ section, data, onSaved, children, extra, confirmSave }) {
   const [d, setD] = useState(data);
   const [busy, setBusy] = useState(false);
   useEffect(() => setD(data), [data]);
   const dirty = JSON.stringify(d) !== JSON.stringify(data);
   const save = async () => {
+    const warn = confirmSave ? confirmSave(data, d) : [];
+    if (warn.length && !confirm(`Folgende Tarife werden geändert bzw. gelöscht:\n\n• ${warn.join("\n• ")}\n\nDie Wirtschaftlichkeit wird damit rückwirkend neu berechnet. Wirklich speichern?`)) return;
     setBusy(true);
     try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); onSaved && onSaved(section, r); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
@@ -396,7 +398,7 @@ function SettingsCard({ section, data, onSaved, children, extra }) {
     <${Fields} fields=${SETTINGS[section].fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />
     ${extra && extra(d, setD)}
     <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
-      ${dirty && html`<button class="ghost" onClick=${() => setD(data)}>Verwerfen</button>`}${children}</div></div>`;
+      ${dirty && html`<button class="ghost" onClick=${() => (!confirmSave || !confirmSave(data, d).length || confirm("Alle ungespeicherten Änderungen verwerfen?")) && setD(data)}>Verwerfen</button>`}${children}</div></div>`;
 }
 
 function Dialog({ title, onClose, children, footer }) {
@@ -997,6 +999,28 @@ const dayBefore = (iso) => { const d = new Date(iso + "T12:00"); d.setDate(d.get
 const providerOf = (dir, p) => p.provider && PROVIDERS[dir].some(x => x[0] === p.provider) ? p.provider
   : (PROVIDERS[dir].find(x => x[2].kind === p.kind && (!x[2].market || x[2].market === p.market) && !x[2].url) || PROVIDERS[dir][0])[0];
 
+const planText = (p, unit = "") => `${p.label || p.provider || "Tarif"} (${fmtDate(p.from_date)} – ${p.to_date ? fmtDate(p.to_date) : "unbefristet"}${p.ct != null && (!p.kind || p.kind === "fixed") ? `, ${nf2.format(p.ct)} ct/kWh` : ""})${unit}`;
+// Geänderte und gelöschte Tarife zwischen gespeichertem Stand und Entwurf (für die Sicherheitsabfrage)
+function tariffChanges(before, after) {
+  const out = [];
+  const cmp = (title, a = [], b = []) => {
+    const key = (p) => `${p.from_date}|${p.label || ""}|${p.provider || ""}`;
+    const bm = new Map(b.map(p => [key(p), p]));
+    a.forEach(p => { const n = bm.get(key(p)); if (!n) out.push(`${title}: ${planText(p)} wird gelöscht oder im Zeitraum geändert`); else if (JSON.stringify(n) !== JSON.stringify(p)) out.push(`${title}: ${planText(p)} wird geändert → ${planText(n)}`); });
+  };
+  cmp("Einspeisetarif", before.export_tariffs, after.export_tariffs);
+  cmp("Stromtarif", before.import_tariffs, after.import_tariffs);
+  const PRICE = ["export_ct", "export_fee_ct", "export_vat_pct", "import_ct", "import_fee_ct", "vat_pct", "grid_saving_ct", "annual_fee"];
+  (before.communities || []).forEach(c => {
+    const n = (after.communities || []).find(x => x.name === c.name);
+    if (!n) { out.push(`Energiegemeinschaft „${c.name}“ wird gelöscht`); return; }
+    const ch = PRICE.filter(k => (c[k] ?? 0) !== (n[k] ?? 0));
+    if (ch.length) out.push(`„${c.name}“: Preise geändert (${ch.length} Feld${ch.length > 1 ? "er" : ""})`);
+    cmp(`Zero-Tarif „${c.name}“`, c.zero_prices, n.zero_prices);
+  });
+  return out;
+}
+
 function PlanEditor({ dir, list, onChange }) {
   const sorted = [...list].map((p, i) => [p, i]).sort((a, b) => a[0].from_date.localeCompare(b[0].from_date));
   const upd = (i, patch) => onChange(list.map((x, j) => j === i ? { ...x, ...patch } : x));
@@ -1019,7 +1043,7 @@ function PlanEditor({ dir, list, onChange }) {
         ${cell("bis (leer = unbefristet)", html`<input type="date" aria-label="bis" value=${p.to_date || ""} onInput=${e => upd(i, { to_date: e.target.value || null })} />`)}
         ${cell("Tarif / Portal", html`<select aria-label="Tarif" value=${providerOf(dir, p)} onChange=${e => choose(i, e.target.value)}>${PROVIDERS[dir].map(([k, name]) => html`<option value=${k}>${name}</option>`)}</select>`)}
         ${cell("Bezeichnung", html`<input aria-label="Bezeichnung" placeholder="z. B. OeMAG" value=${p.label} onInput=${e => upd(i, { label: e.target.value })} />`)}
-        <button class="ghost small" title="Tarif löschen" onClick=${() => onChange(list.filter((_, j) => j !== i))}>✕</button>
+        <button class="ghost small" title="Tarif löschen" onClick=${() => confirm(`Tarif ${planText(p)} wirklich löschen?\n\nDie Wirtschaftlichkeit wird danach für diesen Zeitraum neu berechnet. Wirksam erst nach „Speichern“.`) && onChange(list.filter((_, j) => j !== i))}>✕</button>
       </div>
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
         ${p.kind === "fixed" && cell("Preis ct/kWh", n(i, "ct", { "aria-label": "Preis" }))}
@@ -1152,6 +1176,7 @@ function CommunityEditor({ list, onChange }) {
            ["grid_saving_ct", "Netzentgelt-Ersparnis ct/kWh"], ["annual_fee", "Mitgliedsbeitrag €/Jahr"]].map(([k, l]) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${l}
           <input type="number" step="any" style="width:7em" aria-label=${l} value=${c[k]} onInput=${e => upd(i, { [k]: num(e.target.value) })} /></label>`)}
       </div>
+      <${ZeroPriceEditor} c=${c} onChange=${patch => upd(i, patch)} />
       <details open=${!!open[i]} onToggle=${e => setOpen({ ...open, [i]: e.target.open })} style="margin-top:8px"><summary class="small">Monatswerte (${c.months.length} erfasst)</summary>
         <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung kWh</th><th class="r">davon verschenkt</th><th class="r">Gutschrift €</th><th class="r">Bezug kWh</th><th class="r">Kosten €</th><th>Quelle · Beleg</th></tr></thead><tbody>
           ${egMonths(c, today).map(mo => { const m = c.months.find(x => x.month === mo) || {};
@@ -1162,6 +1187,29 @@ function CommunityEditor({ list, onChange }) {
         </tbody></table></div>
         <p class="muted small">Beträge leer = aus kWh und Preisen berechnet (Einspeisung: (Preis × (1 + USt. auf Vergütung) − Gebühr × (1 + USt.)) je bezahlter kWh; Bezug: (Preis + Gebühr) × (1 + USt.)). Mit Betrag laut Abrechnung zählt genau dieser.</p></details>
     </div>`)}`;
+}
+
+// Zero-Tarif je Zeitraum (Preis, den der Empfänger für verschenkte Energie zahlt – ohne USt.) und Empfänger
+function ZeroPriceEditor({ c, onChange }) {
+  const list = c.zero_prices || [];
+  const today = new Date().toISOString().slice(0, 10);
+  const upd = (i, patch) => onChange({ zero_prices: list.map((x, j) => j === i ? { ...x, ...patch } : x) });
+  const add = () => {
+    const open = list.find(p => !p.to_date && p.from_date < today);
+    const rest = open ? list.map(p => p === open ? { ...p, to_date: dayBefore(today) } : p) : list;
+    onChange({ zero_prices: [...rest, { from_date: list.length ? today : c.from_date, to_date: null, ct: 0, label: "" }] });
+  };
+  const sorted = list.map((p, i) => [p, i]).sort((a, b) => a[0].from_date.localeCompare(b[0].from_date));
+  return html`<details style="margin-top:8px" open=${list.length > 0}><summary class="small">Zero-Tarif / Weiterverrechnung (${list.length ? `${list.length} ${list.length > 1 ? "Zeiträume" : "Zeitraum"}` : "kein Tarif"})</summary>
+    <p class="muted small" style="margin:4px 0">Preis je kWh, den der Empfänger für die verschenkte Energie zahlt – ohne Umsatzsteuer. Zählt als Ertrag in der Wirtschaftlichkeit. Überschneiden sich Zeiträume, gilt der später begonnene.</p>
+    <label class="small" style="display:flex;flex-direction:column;gap:2px;max-width:420px">Empfänger (Name, Anschrift – für die Aufstellung)<input aria-label="Zero-Empfänger" value=${c.zero_recipient || ""} onInput=${e => onChange({ zero_recipient: e.target.value })} /></label>
+    ${sorted.map(([p, i]) => html`<div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">von<input type="date" aria-label="Zero von" value=${p.from_date} onInput=${e => upd(i, { from_date: e.target.value })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">bis (leer = unbefristet)<input type="date" aria-label="Zero bis" value=${p.to_date || ""} onInput=${e => upd(i, { to_date: e.target.value || null })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Preis ct/kWh (ohne USt.)<input type="number" step="any" min="0" style="width:8em" aria-label="Zero Preis" value=${p.ct} onInput=${e => upd(i, { ct: num(e.target.value) })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Bezeichnung<input aria-label="Zero Bezeichnung" placeholder="z. B. Vereinbarung 2026" value=${p.label || ""} onInput=${e => upd(i, { label: e.target.value })} /></label>
+      <button class="ghost small" title="Zero-Tarif löschen" onClick=${() => confirm(`Zero-Tarif ${planText(p)} wirklich löschen?\n\nWirksam erst nach „Speichern“.`) && onChange({ zero_prices: list.filter((_, j) => j !== i) })}>✕</button></div>`)}
+    <div class="row" style="margin:6px 0"><button class="small" onClick=${add}>+ Zero-Tarif mit Zeitraum</button></div></details>`;
 }
 
 // EG-Austria-Portal: Zugang verbinden, Monatswerte und Abrechnungen automatisch übernehmen
@@ -1244,8 +1292,8 @@ function SplitTable({ e }) {
   const names = e.communities.map(c => c.name);
   const cur = e.currency || "€";
   return html`<details class="card"><summary>Energiegemeinschaften – Aufteilung je Monat</summary>
-    <div class="scroll"><table><thead><tr><th>Gemeinschaft</th><th>Art</th><th class="r">Einspeisung kWh</th><th class="r">Gutschrift</th><th class="r">Bezug kWh</th><th class="r">Kosten</th><th class="r">Vorteil ggü. Tarif</th></tr></thead><tbody>
-      ${e.communities.map(c => html`<tr><td>${c.name}</td><td class="small muted">${EG_KIND[c.kind] || c.kind}</td><td class="r">${nf1.format(c.export_kwh)}</td><td class="r">${money(c.received, cur)}</td><td class="r">${nf1.format(c.import_kwh)}</td><td class="r">${money(c.paid, cur)}</td><td class="r"><strong>${money(c.effect, cur)}</strong></td></tr>`)}
+    <div class="scroll"><table><thead><tr><th>Gemeinschaft</th><th>Art</th><th class="r">Einspeisung kWh</th><th class="r">Gutschrift</th><th class="r">Zero-Ertrag</th><th class="r">Bezug kWh</th><th class="r">Kosten</th><th class="r">Vorteil ggü. Tarif</th></tr></thead><tbody>
+      ${e.communities.map(c => html`<tr><td>${c.name}</td><td class="small muted">${EG_KIND[c.kind] || c.kind}</td><td class="r">${nf1.format(c.export_kwh)}</td><td class="r">${money(c.received, cur)}</td><td class="r">${c.zero_income ? money(c.zero_income, cur) : c.zero_kwh ? html`<span class="muted small">${nf1.format(c.zero_kwh)} kWh, kein Tarif</span>` : "–"}</td><td class="r">${nf1.format(c.import_kwh)}</td><td class="r">${money(c.paid, cur)}</td><td class="r"><strong>${money(c.effect, cur)}</strong></td></tr>`)}
     </tbody></table></div>
     ${!rows.length ? html`<p class="muted small">Noch keine Monatswerte erfasst.</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung gemessen</th>${names.map(n => html`<th class="r">→ ${n}</th>`)}<th class="r">Rest über Tarif</th><th class="r">Bezug gemessen</th>${names.map(n => html`<th class="r">← ${n}</th>`)}<th class="r">Rest vom Lieferanten</th></tr></thead><tbody>
       ${rows.slice(0, all ? undefined : 12).map(r => { const by = Object.fromEntries(r.communities.map(c => [c.name, c]));
@@ -1268,48 +1316,36 @@ function printZero(rep, t, cur) {
   b.append(el("h2", "Aufstellung verschenkte Energie (Zero-Tarif)"));
   b.append(el("p", `Energiegemeinschaft: ${t.community}`), el("p", `Empfänger: ${t.recipient || "—"}`), el("p", `Zeitraum: ${rep.year || "gesamt"}`));
   const tb = el("table", null, { borderCollapse: "collapse", width: "100%", marginTop: "12px" });
-  const row = (cells, head = false) => { const tr = d.createElement("tr"); cells.forEach((c, i) => tr.append(el(head ? "th" : "td", c, { border: "1px solid #999", padding: "4px 6px", textAlign: i >= 1 && i <= 5 ? "right" : "left" }))); tb.append(tr); };
-  row(["Monat", "kWh", "Preis ct/kWh", "Netto", "USt.", "Brutto", "Grundlage"], true);
-  rep.rows.filter(r => r.community === t.community).forEach(r => row([monthName(r.month + "-01"), nf3.format(r.kwh), nf2.format(r.ct), money(r.net, cur), money(r.vat, cur), money(r.gross, cur), r.basis === "Beleg" ? `lt. Abrechnung ${r.refs.join(", ")}` : "geschätzt"]));
-  row(["Summe", nf3.format(t.kwh), "", money(t.net, cur), money(t.gross - t.net, cur), money(t.gross, cur), ""], true);
+  const row = (cells, head = false) => { const tr = d.createElement("tr"); cells.forEach((c, i) => tr.append(el(head ? "th" : "td", c, { border: "1px solid #999", padding: "4px 6px", textAlign: i >= 1 && i <= 3 ? "right" : "left" }))); tb.append(tr); };
+  row(["Monat", "kWh", "Preis ct/kWh", "Betrag", "Grundlage"], true);
+  rep.rows.filter(r => r.community === t.community).forEach(r => row([monthName(r.month + "-01"), nf3.format(r.kwh), r.ct != null ? nf2.format(r.ct) : "—", money(r.amount, cur), r.basis === "Beleg" ? `lt. Abrechnung ${r.refs.join(", ")}` : "geschätzt"]));
+  row(["Summe", nf3.format(t.kwh), "", money(t.amount, cur), ""], true);
   b.append(tb);
-  b.append(el("p", `Mengen laut Abrechnung der Energiegemeinschaft (Zeile „Zero“). Preis je kWh: ${t.price_source === "eingetragen" ? "vereinbarter Preis" : "entgangene Einspeisevergütung abzüglich Servicegebühr"}.${t.vat_pct ? "" : " Keine Umsatzsteuer ausgewiesen."}`, { marginTop: "14px", color: "#444" }));
+  b.append(el("p", "Mengen laut Abrechnung der Energiegemeinschaft (Zeile „Zero“). Beträge ohne Umsatzsteuer.", { marginTop: "14px", color: "#444" }));
   if (t.estimated) b.append(el("p", `${t.estimated} Monat(e) noch ohne Abrechnung – Menge geschätzt.`, { color: "#a40" }));
+  if (t.unpriced) b.append(el("p", `${t.unpriced} Monat(e) ohne Zero-Tarif – nicht verrechnet.`, { color: "#a40" }));
   setTimeout(() => w.print(), 300);
 }
 
-function ZeroCard({ admin, s, onSaved, cur = "€" }) {
+function ZeroCard({ s, cur = "€" }) {
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [rep, reload] = usePoll(() => api(`/api/economy/zero${year ? `?year=${year}` : ""}`), 0, [year]);
-  const [edit, setEdit] = useState(null);
   useEffect(() => { reload(); }, [s]);
   useEffect(() => { if (rep && year && rep.years.length && !rep.years.includes(Number(year))) setYear(String(rep.years[0])); }, [rep]);
   if (!rep || (!rep.rows.length && !rep.years.length)) return null;
-  const comms = s?.economy?.communities || [];
-  const save = async () => {
-    try {
-      const list = comms.map(c => c.name === edit.name ? { ...c, zero_recipient: edit.recipient, zero_ct: edit.ct === "" ? null : Number(edit.ct), zero_vat_pct: Number(edit.vat) || 0 } : c);
-      await api("/api/settings/economy", { method: "PUT", body: { ...s.economy, communities: list } });
-      toast("Gespeichert"); setEdit(null); onSaved(); reload();
-    } catch (err) { toast(err.message, true); }
-  };
   return html`<div class="card"><h2>Verschenkte Energie (Zero) – Weiterverrechnung</h2>
-    <p class="muted small">Zero-kWh je Gemeinschaft und Monat, maßgeblich laut Abrechnung (PDF-Zeile „Zero“); fehlt die Abrechnung noch, ist die Menge aus der Gutschrift geschätzt. Preis je kWh: vereinbarter Preis oder – ohne Eintrag – die entgangene Vergütung (Preis − Servicegebühr).</p>
+    <p class="muted small">Zero-kWh je Gemeinschaft und Monat, maßgeblich laut Abrechnung (PDF-Zeile „Zero“); fehlt die Abrechnung noch, ist die Menge aus der Gutschrift geschätzt. Betrag = kWh × Zero-Tarif des Monats, ohne Umsatzsteuer. Zero-Tarife und Empfänger werden unten bei der jeweiligen Energiegemeinschaft eingetragen.</p>
     <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap"><label class="small">Jahr <select aria-label="Zero Jahr" value=${year} onChange=${e => setYear(e.target.value)}>${rep.years.map(y => html`<option value=${y}>${y}</option>`)}<option value="">alle</option></select></label>
       <span style="flex:1"></span><button onClick=${() => { location.href = `/api/economy/zero?format=csv${year ? `&year=${year}` : ""}`; }}>CSV für Excel</button></div>
     ${rep.totals.map(t => html`<div style="margin:10px 0 4px"><strong>${t.community}</strong>
-      <span class="muted small"> · Empfänger: ${t.recipient || "nicht eingetragen"} · ${nf2.format(t.ct)} ct/kWh (${t.price_source})${t.vat_pct ? ` + ${nf1.format(t.vat_pct)} % USt.` : ""}</span>
-      ${admin && html` <button class="ghost small" onClick=${() => { const c = comms.find(x => x.name === t.community) || {}; setEdit({ name: t.community, recipient: c.zero_recipient || "", ct: c.zero_ct ?? "", vat: c.zero_vat_pct || 0 }); }}>Empfänger & Preis</button>`}
+      <span class="muted small"> · Empfänger: ${t.recipient || "nicht eingetragen"} · ${t.prices.length ? t.prices.map(p => `${nf2.format(p.ct)} ct ab ${fmtDate(p.from_date)}${p.to_date ? ` bis ${fmtDate(p.to_date)}` : ""}`).join(", ") : "kein Zero-Tarif"}</span>
       <button class="ghost small" onClick=${() => printZero(rep, t, cur)}>Aufstellung drucken</button></div>
-      ${edit?.name === t.community && html`<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin:6px 0">
-        <label class="small" style="display:flex;flex-direction:column;gap:2px">Empfänger (Name, Anschrift)<input style="min-width:260px" value=${edit.recipient} onInput=${e => setEdit({ ...edit, recipient: e.target.value })} /></label>
-        <label class="small" style="display:flex;flex-direction:column;gap:2px">Preis ct/kWh netto (leer = entgangene Vergütung)<input type="number" step="0.01" min="0" style="width:9em" value=${edit.ct} onInput=${e => setEdit({ ...edit, ct: e.target.value })} /></label>
-        <label class="small" style="display:flex;flex-direction:column;gap:2px">USt. %<input type="number" step="1" min="0" max="30" style="width:6em" value=${edit.vat} onInput=${e => setEdit({ ...edit, vat: e.target.value })} /></label>
-        <button class="primary" onClick=${save}>Speichern</button><button class="ghost" onClick=${() => setEdit(null)}>Abbrechen</button></div>`}
-      <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Zero kWh</th><th class="r">Anteil an Einspeisung</th><th class="r">Netto</th><th class="r">Brutto</th><th class="r">entgangene Vergütung</th><th>Grundlage</th></tr></thead><tbody>
-        ${rep.rows.filter(r => r.community === t.community).map(r => html`<tr><td>${monthName(r.month + "-01")}</td><td class="r">${nf3.format(r.kwh)}</td><td class="r">${r.share_pct != null ? `${nf1.format(r.share_pct)} %` : "–"}</td><td class="r">${money(r.net, cur)}</td><td class="r">${money(r.gross, cur)}</td><td class="r">${money(r.lost, cur)}</td>
+      ${t.unpriced > 0 && html`<div class="alert warn small">${t.unpriced} Monat(e) ohne Zero-Tarif – dort wird nichts verrechnet. Zero-Tarif mit passendem Zeitraum bei „${t.community}“ eintragen.</div>`}
+      <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Zero kWh</th><th class="r">Anteil an Einspeisung</th><th class="r">Zero-Tarif</th><th class="r">Betrag</th><th class="r">entgangene Vergütung</th><th>Grundlage</th></tr></thead><tbody>
+        ${rep.rows.filter(r => r.community === t.community).map(r => html`<tr><td>${monthName(r.month + "-01")}</td><td class="r">${nf3.format(r.kwh)}</td><td class="r">${r.share_pct != null ? `${nf1.format(r.share_pct)} %` : "–"}</td>
+          <td class="r">${r.ct != null ? `${nf2.format(r.ct)} ct` : html`<span class="muted">—</span>`}</td><td class="r">${money(r.amount, cur)}</td><td class="r">${money(r.lost, cur)}</td>
           <td class="small">${r.basis === "Beleg" ? html`<span class="badge"><i class="dot good"></i>lt. Beleg</span> ${r.refs.join(", ")}` : html`<span class="badge"><i class="dot warn"></i>geschätzt</span>`}</td></tr>`)}
-        <tr><th>Summe</th><th class="r">${nf3.format(t.kwh)}</th><th class="r">${t.share_pct != null ? `${nf1.format(t.share_pct)} %` : "–"}</th><th class="r">${money(t.net, cur)}</th><th class="r">${money(t.gross, cur)}</th><th class="r">${money(t.lost, cur)}</th><th></th></tr>
+        <tr><th>Summe</th><th class="r">${nf3.format(t.kwh)}</th><th class="r">${t.share_pct != null ? `${nf1.format(t.share_pct)} %` : "–"}</th><th></th><th class="r">${money(t.amount, cur)}</th><th class="r">${money(t.lost, cur)}</th><th></th></tr>
       </tbody></table></div>`)}
     ${rep.totals.length === 0 && html`<p class="muted small">Im gewählten Jahr keine verschenkte Energie.</p>`}</div>`;
 }
@@ -1349,7 +1385,7 @@ function Economy({ user }) {
       ${e.years.map(y => html`<tr><td>${y.year}${y.future ? html` <span class="muted small">Prognose</span>` : ""}</td><td class="r">${y.invest ? money(y.invest, cur) : "–"}</td><td class="r">${y.benefit ? money(y.benefit, cur) : "–"}</td><td class="r">${y.projected ? money(y.projected, cur) : "–"}</td><td class="r">${y.costs ? money(y.costs, cur) : "–"}</td>
         <td class="r" style=${y.cum >= 0 ? "color:var(--good-text)" : ""}>${money(y.cum, cur)}</td></tr>`)}
     </tbody></table></div></details>`}
-    ${admin && s && html`<${SettingsCard} section="economy" data=${s.economy} onSaved=${onSaved}
+    ${admin && s && html`<${SettingsCard} section="economy" data=${s.economy} onSaved=${onSaved} confirmSave=${tariffChanges}
       extra=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
         <h3 style="margin-top:16px">Einspeisetarife</h3>
         <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen. Mehrere Tarife mit Zeitraum lassen sich mischen, z. B. 4 Monate OeMAG, 2 Monate Börse, 1 Monat Fixpreis.</p>
@@ -1361,7 +1397,7 @@ function Economy({ user }) {
         <h3 style="margin-top:16px">Energiegemeinschaften</h3>
         <${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
     ${admin && s && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
-    <${ZeroCard} admin=${admin} s=${s} onSaved=${onSaved} cur=${cur} />
+    <${ZeroCard} s=${s} cur=${cur} />
       <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen dieser Seite – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
         <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;

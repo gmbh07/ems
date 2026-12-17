@@ -364,6 +364,24 @@ class TariffPlan(BaseModel):
         return self
 
 
+class ZeroPrice(BaseModel):
+    """Preis für verschenkte Energie (Zero), den der Empfänger zahlt – netto, ohne USt. Gültig von – bis
+    (einschließlich; ohne „bis“ unbefristet). Überschneiden sich Zeiträume, gilt der später begonnene."""
+    from_date: str
+    to_date: str | None = None
+    ct: float = Field(0.0, ge=0, le=300)
+    label: str = Field("", max_length=100)
+
+    _from = field_validator("from_date")(TariffPlan._from.__func__)
+    _to = field_validator("to_date")(TariffPlan._to.__func__)
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.to_date and self.to_date < self.from_date:
+            raise ValueError(f"Zero-Tarif „{self.label or self.from_date}“: „bis“ liegt vor „von“")
+        return self
+
+
 class CommunityMonth(BaseModel):
     """Monatswerte einer Energiegemeinschaft laut Portal bzw. Abrechnung."""
     month: str                                              # JJJJ-MM
@@ -398,9 +416,16 @@ class EnergyCommunity(BaseModel):
     eginfo_id: int | None = None                            # Gemeinschaft auf eg.info (energiegemeinschaft.info)
     # Weiterverrechnung der verschenkten Energie (Zero) an den Empfänger
     zero_recipient: str = Field("", max_length=200)          # Name/Anschrift des Empfängers (für die Aufstellung)
-    zero_ct: float | None = Field(None, ge=0, le=300)        # Preis je kWh netto; leer = entgangene Gutschrift je kWh
-    zero_vat_pct: float = Field(0.0, ge=0, le=30)           # USt. auf die Weiterverrechnung (Kleinunternehmer: 0)
+    zero_prices: list[ZeroPrice] = Field(default_factory=list)  # Zero-Tarif je Zeitraum (ohne USt.)
     months: list[CommunityMonth] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_zero(cls, v):
+        # früher ein einzelner Preis (zero_ct) ohne Zeitraum
+        if isinstance(v, dict) and v.get("zero_ct") is not None and not v.get("zero_prices"):
+            v = {**v, "zero_prices": [{"from_date": v.get("from_date") or "2020-01-01", "ct": v["zero_ct"]}]}
+        return v
 
     _from = field_validator("from_date")(TariffPlan._from.__func__)
     _to = field_validator("to_date")(TariffPlan._to.__func__)

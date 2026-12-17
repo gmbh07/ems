@@ -230,28 +230,35 @@ def test_export_vat_on_feed_in():
 
 
 def test_zero_report_for_rebilling():
-    from ems.economy import zero_csv, zero_report
+    from ems.economy import community_effects, zero_csv, zero_report
     cfg = EconomyConfig(communities=[
-        {"name": "BEG A", "from_date": "2026-07-01", "export_ct": 8.95, "export_fee_ct": 1, "vat_pct": 20,
-         "zero_recipient": "Empfänger X", "months": [
+        {"name": "BEG A", "from_date": "2025-07-01", "export_ct": 8.95, "export_fee_ct": 1, "vat_pct": 20,
+         "zero_recipient": "Empfänger X",
+         "zero_prices": [{"from_date": "2026-01-01", "ct": 10, "label": "Zero 2026"},
+                         {"from_date": "2026-09-01", "to_date": "2026-12-31", "ct": 12}],
+         "months": [
              {"month": "2026-08", "export_kwh": 177.101, "export_free_kwh": 54.045, "export_eur": 9.53,
               "refs": ["C0001-7"], "source": "portal"},
              {"month": "2026-09", "export_kwh": 100, "export_free_kwh": 30, "source": "portal"},
              {"month": "2025-12", "export_kwh": 50, "export_free_kwh": 10, "source": "pdf"}]},
-        {"name": "EEG B", "from_date": "2026-01-01", "export_ct": 10, "zero_ct": 5, "zero_vat_pct": 20,
+        {"name": "EEG B", "from_date": "2026-01-01", "export_ct": 10,
          "months": [{"month": "2026-08", "export_kwh": 20, "source": "portal"}]}])
     rep = zero_report(cfg, 2026)
     assert rep["years"] == [2026, 2025]
-    assert [(r["month"], r["basis"]) for r in rep["rows"]] == [("2026-08", "Beleg"), ("2026-09", "geschätzt")]
+    assert [(r["month"], r["basis"], r["ct"]) for r in rep["rows"]] == [("2026-08", "Beleg", 10), ("2026-09", "geschätzt", 12)]
     r = rep["rows"][0]
-    # entgangene Gutschrift je kWh: 8,95 − 1,00 × 1,2 = 7,75 ct
-    assert r["ct"] == pytest.approx(7.75) and r["net"] == pytest.approx(54.045 * 0.0775, abs=0.01)
-    assert r["share_pct"] == pytest.approx(30.5, abs=0.1) and r["gross"] == r["net"]
+    assert r["amount"] == pytest.approx(5.40) and r["tariff"] == "Zero 2026"
+    assert r["lost"] == pytest.approx(54.045 * 0.0775, abs=0.01)                 # 8,95 − 1,00 × 1,2 = 7,75 ct
     t = rep["totals"][0]
-    assert t["recipient"] == "Empfänger X" and t["kwh"] == pytest.approx(84.045) and t["estimated"] == 1
-    assert len(rep["totals"]) == 1                                   # EEG B ohne Zero
-    cfg.communities[1].months[0].export_free_kwh = 4
-    t2 = zero_report(cfg, 2026)["totals"][1]
-    assert (t2["net"], t2["gross"], t2["price_source"]) == (0.2, 0.24, "eingetragen")
+    assert t["recipient"] == "Empfänger X" and t["amount"] == pytest.approx(5.40 + 3.60) and t["estimated"] == 1
+    assert len(rep["totals"]) == 1 and "vat" not in r and "gross" not in r      # keine Umsatzsteuer
+    old = zero_report(cfg, 2025)["rows"][0]                                       # 2025: noch kein Zero-Tarif
+    assert old["amount"] == 0 and old["ct"] is None and zero_report(cfg, 2025)["totals"][0]["unpriced"] == 1
     csv = zero_csv(rep)
-    assert csv.startswith("\ufeffGemeinschaft;Monat") and "54,045" in csv and "lt. Beleg;C0001-7" in csv
+    assert csv.startswith("\ufeffGemeinschaft;Monat") and "54,045" in csv and "5,40;lt. Beleg;C0001-7" in csv
+    # Ertrag fließt in die Wirkung der Gemeinschaft ein
+    _, summary = community_effects(cfg, {}, lambda k, t: 0.0, "Europe/Vienna")
+    assert summary[0]["zero_income"] == pytest.approx(9.0) and summary[0]["zero_kwh"] == pytest.approx(94.045, abs=0.01)
+    # alter Einzelpreis wird übernommen
+    c = EconomyConfig(communities=[{"name": "X", "from_date": "2026-03-01", "zero_ct": 7}]).communities[0]
+    assert [(z.from_date, z.ct) for z in c.zero_prices] == [("2026-03-01", 7)]
