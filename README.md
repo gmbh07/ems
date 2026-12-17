@@ -279,7 +279,11 @@ wenn unter Geräte **„Regelung freigeben“** gedrückt wird (oder Bearbeiten 
 - fester Preis (ct/kWh brutto),
 - **Link zur Tarifseite**, z. B. eines Floater-Tarifs mit monatlichem Preis: Das EMS ruft die Seite alle N Stunden ab
   und nimmt den ersten Preis in ct/kWh bzw. €/kWh, optional nach einem Suchtext (z. B. „Energiepreis“). Für
-  JSON-Adressen `json:pfad.zum.wert`, für Sonderfälle ein regulärer Ausdruck. Faktor (z. B. 1,2 für USt.) und
+  JSON-Adressen `json:pfad.zum.wert`, für Sonderfälle ein regulärer Ausdruck.
+  **Mehrere Tarife auf einer Seite:** „Preise auf der Seite anzeigen und auswählen“ listet alle gefundenen Preise mit
+  Tarifname und Beschriftung; den eigenen Tarif anklicken und speichern. Das EMS merkt sich Tarifname und
+  Beschriftung (nicht nur die Position) und findet den Preis so auch nach dem monatlichen Wechsel wieder.
+  Verschwindet der Tarif von der Seite, meldet es einen Fehler statt einen falschen Preis zu nehmen. Faktor (z. B. 1,2 für USt.) und
   Aufschlag (Netzentgelte, Abgaben) werden dazugerechnet,
 - Börsenpreis je Stunde (aWATTar) mit Faktor und Aufschlag.
 

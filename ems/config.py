@@ -259,6 +259,10 @@ class PriceSource(BaseModel):
     factor: float = 1.0                  # z. B. 1.2 für 20 % USt., wenn die Quelle netto angibt
     add_ct: float = 0.0                  # Aufschlag ct/kWh (z. B. Netzentgelte, Abgaben, Händleraufschlag)
     market: Literal["awattar_at", "awattar_de"] = "awattar_at"   # nur source = spot
+    # Auswahl aus mehreren Preisen auf einer Seite („Preis auswählen“): Tarifname, Umgebungstext, Position
+    pick_heading: str | None = None
+    pick_context: str | None = None
+    pick_index: int | None = None
 
     @field_validator("url")
     @classmethod

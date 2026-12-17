@@ -450,6 +450,25 @@ def create_app(ems: EmsApp) -> FastAPI:
                 return {"ok": False, "error": str(exc)}
         return {k: await ems.prices.check(k) for k in ("grid_import", "grid_export")}
 
+    @app.post("/api/prices/candidates", dependencies=[Depends(admin)])
+    async def price_candidates(body: dict):
+        """Alle Preise auf einer Tarifseite auflisten, damit der Anwender den richtigen Tarif auswählt."""
+        from .prices import candidates
+        url = str(body.get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(422, "Link muss mit http:// oder https:// beginnen")
+        try:
+            async with ems.prices.client_factory() as c:
+                r = await c.get(url)
+                r.raise_for_status()
+        except httpx.HTTPError as exc:
+            return {"ok": False, "error": f"Seite nicht abrufbar: {exc}", "candidates": []}
+        found = candidates(r.text)
+        hint = None if found else ("Keine Preise in ct/kWh oder €/kWh im Seitentext gefunden. Lädt die Seite ihre "
+                                   "Preise erst per JavaScript nach, bitte den Link zur Preis-PDF/-Tabelle oder "
+                                   "die JSON-Adresse verwenden.")
+        return {"ok": True, "candidates": found[:200], "hint": hint}
+
     @app.put("/api/prices/entries", dependencies=[Depends(admin)])
     async def put_price_entry(body: dict):
         """Preis manuell ab einem Tag eintragen (z. B. Rechnung nachtragen)."""

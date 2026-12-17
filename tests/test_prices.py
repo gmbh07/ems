@@ -76,3 +76,28 @@ def test_costs_and_savings():
     assert tot["pv_savings"] == pytest.approx((2000 + 1000) / 1000 * 0.20)
     assert tot["without_pv"] == pytest.approx(5 * 0.20)
     assert tot["benefit"] == pytest.approx(1.0 - (0.40 - 0.16))
+
+
+MULTI = """<main><h2>Unsere Stromtarife</h2>
+<div class="card"><h3>Strom Fix</h3><p>Energiepreis</p><p>19,90 Cent/kWh</p><p>Grundpauschale 4,90 €/Monat</p></div>
+<div class="card"><h3>Strom Flex</h3><p>Energiepreis im Dezember</p><p>14,86 Cent/kWh</p>
+  <small>Vormonat 15,20 Cent/kWh</small></div>
+<div class="card"><h3>Strom Natur</h3><p>Energiepreis</p><p>21,50 Cent/kWh</p></div></main>"""
+
+
+def test_candidates_and_pick_survive_reordering():
+    from ems.prices import candidates
+    cands = candidates(MULTI)
+    assert [c["heading"] for c in cands] == ["Strom Fix", "Strom Flex", "Strom Flex", "Strom Natur"]
+    assert cands[1]["ct"] == pytest.approx(14.86) and "Dezember" in cands[1]["context"]
+    flex = cands[1]
+    src = PriceSource(source="url", url="https://x", pick_heading=flex["heading"], pick_context=flex["context"],
+                      pick_index=flex["index"])
+    assert extract(MULTI, src)[0] == pytest.approx(14.86)
+    # Folgemonat: neuer Preis, andere Reihenfolge der Karten
+    nxt = MULTI.replace("14,86", "16,02").replace("Dezember", "Jänner").replace("15,20", "14,86")
+    nxt = nxt.replace('<div class="card"><h3>Strom Fix</h3>', '<div class="card"><h3>Strom Basis</h3><p>Energiepreis</p><p>18,00 Cent/kWh</p></div><div class="card"><h3>Strom Fix</h3>')
+    assert extract(nxt, src)[0] == pytest.approx(16.02)
+    # Tarif verschwindet -> klare Fehlermeldung statt falschem Preis
+    with pytest.raises(PriceError, match="neu auswählen"):
+        extract(MULTI.replace("Strom Flex", "Strom Spezial").replace("im Dezember", "aktuell"), src)

@@ -374,7 +374,7 @@ const SETTINGS = {
   ] },
 };
 
-function SettingsCard({ section, data, onSaved, children }) {
+function SettingsCard({ section, data, onSaved, children, extra }) {
   const [d, setD] = useState(data);
   const [busy, setBusy] = useState(false);
   useEffect(() => setD(data), [data]);
@@ -386,6 +386,7 @@ function SettingsCard({ section, data, onSaved, children }) {
   };
   return html`<div class="card"><h2>${SETTINGS[section].title}</h2>
     <${Fields} fields=${SETTINGS[section].fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />
+    ${extra && extra(d, setD)}
     <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
       ${dirty && html`<button class="ghost" onClick=${() => setD(data)}>Verwerfen</button>`}${children}</div></div>`;
 }
@@ -862,10 +863,36 @@ function Control() {
   return html`<h1>Regelung</h1>
     <p class="muted">Wallboxen, Heizstäbe und Schalter werden im jeweiligen Gerät eingestellt (Geräte → Bearbeiten). Lastgrenzen legt man am Zähler fest.</p>
     <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>
-    <div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload} /><${PriceCard} /></div>`;
+    <div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload}
+      extra=${(d, setD) => Object.keys(PRICE_NAME).filter(k => d[k]?.source === "url").map(k => html`<${PricePicker} key=${k} name=${PRICE_NAME[k]} src=${d[k]}
+        onPick=${c => setD({ ...d, [k]: { ...d[k], pick_heading: c?.heading ?? null, pick_context: c?.context ?? null, pick_index: c?.index ?? null, ...(c ? { pattern: null, anchor: null } : {}) } })} />`)} /><${PriceCard} /></div>`;
 }
 
 const PRICE_NAME = { grid_import: "Bezug", grid_export: "Einspeisung" };
+
+// Tarifseite mit mehreren Preisen: alle gefundenen Preise anzeigen, der Anwender wählt seinen Tarif
+function PricePicker({ name, src, onPick }) {
+  const [res, setRes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState("");
+  const load = async () => { setBusy(true); try { setRes(await api("/api/prices/candidates", { method: "POST", body: { url: src.url } })); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const picked = src.pick_heading || src.pick_context || src.pick_index != null;
+  const list = (res?.candidates || []).filter(c => !q || `${c.heading} ${c.context}`.toLowerCase().includes(q.toLowerCase()));
+  return html`<div class="pick" style="margin:4px 0 12px">
+    <div class="row" style="gap:8px;flex-wrap:wrap"><strong class="small">${name}:</strong>
+      ${picked ? html`<span class="badge">Tarif: ${src.pick_heading || "–"}${src.pick_context ? ` · „${src.pick_context}“` : ""}</span>
+        <button class="ghost small" onClick=${() => onPick(null)}>Auswahl aufheben</button>` : html`<span class="muted small">kein Preis ausgewählt (es gilt der erste Preis bzw. Suchtext)</span>`}
+      <button class="small" disabled=${!src.url || busy} onClick=${load}>${busy ? "Lade Seite …" : "Preise auf der Seite anzeigen und auswählen"}</button></div>
+    ${res && html`<${Dialog} title=${`Preis für ${name} auswählen`} onClose=${() => setRes(null)}>
+      ${!res.ok ? html`<div class="alert err">${res.error}</div>` : res.hint ? html`<div class="alert warn">${res.hint}</div>` : html`
+        <p class="muted small">Gefundene Preise auf ${src.url}. Den Preis deines Tarifs anklicken – das EMS merkt sich Tarifname und Beschriftung und findet den Preis auch nach einer Änderung im nächsten Monat wieder.</p>
+        <input placeholder="Filter, z. B. Flex" value=${q} onInput=${e => setQ(e.target.value)} style="margin-bottom:8px;width:100%" />
+        <table><thead><tr><th>Tarif / Abschnitt</th><th>Beschriftung</th><th class="r">Preis</th><th></th></tr></thead><tbody>
+          ${list.map(c => html`<tr><td>${c.heading || html`<span class="muted">–</span>`}</td><td class="small">${c.context} <span class="muted">${c.text}</span></td>
+            <td class="r">${nf2.format(c.ct)} ct</td><td class="r"><button class="small primary" onClick=${() => { onPick(c); setRes(null); toast("Ausgewählt – bitte Speichern"); }}>Auswählen</button></td></tr>`)}
+        </tbody></table>`}
+    </${Dialog}>`}</div>`;
+}
 function PriceCard() {
   const [p, reload] = usePoll(() => api("/api/prices"), 60000);
   const [busy, setBusy] = useState(false);

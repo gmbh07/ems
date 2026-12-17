@@ -58,9 +58,86 @@ def _text(body: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(body)).strip()
 
 
+HEADING = re.compile(r"(?is)<(h[1-6]|th|dt|legend|caption)\b[^>]*>(.*?)</\1>")
+TITLE_ATTR = re.compile(r"""(?is)\b(?:data-title|data-product|aria-label)\s*=\s*["']([^"']{3,80})["']""")
+
+
+def _segments(body: str) -> list[tuple[str, str]]:
+    """HTML in (Überschrift, Text)-Abschnitte zerlegen. Überschriften = h1-h6, Tabellenkopf, Begriffe."""
+    body = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", body)
+    body = TITLE_ATTR.sub(lambda m: f"{m.group(0)} >\x00H{m.group(1)}\x00<x ", body)
+    body = HEADING.sub(lambda m: f"\x00H{m.group(2)}\x00", body)
+    out, heading = [], ""
+    for part in re.split(r"\x00", body):
+        if part.startswith("H"):
+            t = _text(part[1:])
+            if t and not AUTO.search(t):
+                heading = t[:120]
+            continue
+        t = _text(part)
+        if t:
+            out.append((heading, t))
+    return out
+
+
+def candidates(body: str) -> list[dict]:
+    """Alle Preise in ct/kWh bzw. €/kWh auf einer Seite, mit Tarifname (Überschrift) und Umgebungstext."""
+    res = []
+    for heading, text in _segments(body):
+        prev_end = 0
+        for m in AUTO.finditer(text):
+            try:
+                raw = _number(m.group(1))
+            except ValueError:
+                continue
+            unit = "ct_kwh" if m.group(2).lower() in ("ct", "cent") else "eur_kwh"
+            # Beschriftung: Text seit dem vorigen Preis im selben Abschnitt, höchstens 70 Zeichen
+            a = max(prev_end, m.start() - 70)
+            before = text[a:m.start()]
+            if a > prev_end and " " in before[:20]:
+                before = before[before.index(" ") + 1:]
+            prev_end = m.end()
+            res.append({"index": len(res), "heading": heading, "context": before.strip(),
+                        "text": m.group(0), "ct": round(raw * UNIT_TO_CT[unit], 4)})
+    return res
+
+
+def _pick(cands: list[dict], src: PriceSource) -> dict:
+    """Gespeicherte Auswahl wiederfinden. Der Tarifname (Überschrift) muss passen; unter mehreren Preisen
+    desselben Tarifs entscheidet der ähnlichste Text vor dem Preis (z. B. „Energiepreis im …“), erst dann die
+    Position. So verschieben Umbauten der Seite oder neue Tarife die Zuordnung nicht."""
+    from difflib import SequenceMatcher
+
+    def sim(a, b):
+        return SequenceMatcher(None, (a or "").lower(), (b or "").lower()).ratio()
+    if not cands:
+        raise PriceError("Keine Preise auf der Seite gefunden")
+    pool = cands
+    if src.pick_heading:
+        pool = [c for c in cands if sim(c["heading"], src.pick_heading) >= 0.85]
+        if not pool:
+            raise PriceError(f"Tarif „{src.pick_heading}“ nicht mehr auf der Seite – bitte Preis neu auswählen")
+
+    def score(c):
+        s = sim(c["context"], src.pick_context) if src.pick_context else 0.0
+        return s + (0.15 if src.pick_index is not None and c["index"] == src.pick_index else 0.0)
+    best = sorted(pool, key=lambda c: (-score(c), c["index"]))
+    if src.pick_context and not src.pick_heading and score(best[0]) < 0.6:
+        raise PriceError("Gewählter Preis nicht mehr eindeutig auf der Seite – bitte Preis neu auswählen")
+    if len(best) > 1 and abs(score(best[0]) - score(best[1])) < 0.02 and best[0]["ct"] != best[1]["ct"]:
+        raise PriceError("Mehrere Preise passen gleich gut – bitte Preis neu auswählen")
+    return best[0]
+
+
 def extract(body: str, src: PriceSource) -> tuple[float, str]:
     """Preis aus der Antwort lesen. Gibt (ct/kWh, gefundene Textstelle) zurück."""
     pattern = (src.pattern or "").strip()
+    if not pattern and (src.pick_heading or src.pick_context or src.pick_index is not None):
+        c = _pick(candidates(body), src)
+        ct = c["ct"] * src.factor + src.add_ct
+        if not PLAUSIBLE_CT[0] <= ct <= PLAUSIBLE_CT[1]:
+            raise PriceError(f"Unplausibler Preis {ct:.2f} ct/kWh")
+        return round(ct, 4), " – ".join(x for x in (c["heading"], f"{c['context']} {c['text']}".strip()) if x)
     if pattern.startswith("json:"):
         try:
             val = json.loads(body)
