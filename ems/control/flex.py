@@ -116,7 +116,8 @@ class FlexController:
         res = FlexResult()
         res.battery_first = self._update_phase(site.get("battery_soc"), site_cfg)
         self._site = site
-        flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.can(CONTROL_OF[d.kind])]
+        flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.cfg.control.active
+                and d.can(CONTROL_OF[d.kind])]
         if not flex:
             res.limits = self._load_management([], devices, now)
             return res

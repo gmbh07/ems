@@ -93,12 +93,19 @@ class Device:
         return control in self.driver.capabilities
 
     @property
+    def controllable(self) -> bool:
+        """Hat das Gerät überhaupt etwas, das das EMS regeln kann?"""
+        return bool(self.driver.capabilities & {"pv_limit", "battery_power", "battery_mode", "charge", "power",
+                                                 "switch", "sg_ready"})
+
+    @property
     def can_limit_pv(self) -> bool:
-        return self.state.online and self.cfg.control.pv_limit and self.can("pv_limit")
+        return self.state.online and self.cfg.control.active and self.cfg.control.pv_limit and self.can("pv_limit")
 
     @property
     def can_control_battery(self) -> bool:
-        return self.state.online and self.cfg.control.battery and self.can("battery_power")
+        return (self.state.online and self.cfg.control.active and self.cfg.control.battery
+                and self.can("battery_power"))
 
     @property
     def battery_mode_only(self) -> bool:
@@ -194,6 +201,11 @@ class Device:
         if not self.can(name):
             return
         sp = self.setpoint(name)
+        if params is not None and not self.cfg.control.active:
+            # Regelung nicht freigegeben: nichts vorgeben, eine noch aktive Vorgabe freigeben
+            if not sp.active:
+                return
+            params = None
         refresh = _min_nonzero(refresh, self.driver.control_refresh_s(name))
         if not self._needs_write(sp, params, deadband, refresh, _MAIN.get(name, "")):
             return
@@ -247,6 +259,8 @@ class Device:
             "kind": self.kind,
             "verified_profile": self.driver.verified,
             "values_confirmed": self.cfg.values_confirmed,
+            "control_active": self.cfg.control.active,
+            "controllable": self.controllable,
             "online": self.state.online,
             "error": self.state.error,
             "last_update": self.state.last_update,

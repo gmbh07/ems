@@ -314,3 +314,45 @@ async def test_short_history_uses_fine_resolution(client, ems, monkeypatch):
     assert r["step"] == 30
     t = r["series"]["site:pv"]["t"]
     assert len(t) >= 19 and all(b - a == 30 for a, b in zip(t, t[1:]))
+
+
+async def test_new_device_reads_only_until_control_enabled(client, ems):
+    await login_admin(client)
+    cfg = {"name": "Neuer WR", "driver": "sunspec", "host": "127.0.0.9", "kind": "hybrid"}
+    dev_id = (await client.post("/api/devices", json={"config": cfg}, headers=H)).json()["id"]
+    row = ems.db.get_device(dev_id)
+    assert row["config"]["control"]["active"] is False
+    rt = next(d for d in ems.devices if d.id == dev_id)
+    assert not rt.cfg.control.active
+    assert (await client.put(f"/api/devices/{dev_id}/control", json={"active": True}, headers=H)).status_code == 200
+    assert ems.db.get_device(dev_id)["config"]["control"]["active"] is True
+    assert next(d for d in ems.devices if d.id == dev_id).cfg.control.active
+
+
+async def test_inactive_device_gets_no_setpoints():
+    from ems.config import DeviceConfig
+    from ems.device import Device
+    from ems.drivers.base import Driver
+
+    class Drv(Driver):
+        def __init__(self):
+            super().__init__({})
+            self.capabilities = {"battery_power"}
+            self.calls = []
+
+        async def read(self):
+            return {}
+
+        async def control(self, name, params):
+            self.calls.append((name, params))
+
+    d = Device(DeviceConfig(id="b", driver="x", host="h", control={"active": False}), Drv())
+    d.state.online = True
+    assert not d.can_control_battery
+    await d.apply_battery(2000, 0, 0)
+    assert d.driver.calls == []
+    d.cfg.control.active = True
+    await d.apply_battery(2000, 0, 0)
+    d.cfg.control.active = False                       # gesperrt: laufende Vorgabe wird freigegeben
+    await d.apply_battery(1500, 0, 0)
+    assert d.driver.calls == [("battery_power", {"watts": 2000}), ("battery_power", None)]

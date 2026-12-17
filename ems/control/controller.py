@@ -209,7 +209,7 @@ class Controller:
         (falls vom Gerät unterstützt), 0 halten.
         """
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
-        devs = [d for d in self.devices if d.cfg.control.battery and d.battery_mode_only]
+        devs = [d for d in self.devices if d.cfg.control.active and d.cfg.control.battery and d.battery_mode_only]
         if not devs:
             return {}
         total: float | None = None

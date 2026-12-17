@@ -16,6 +16,8 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import secrets
+
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -292,6 +294,16 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(404, "Gerät nicht gefunden")
         return {"ok": True}
 
+    @app.put("/api/devices/{dev_id}/control", dependencies=[Depends(admin)])
+    async def device_control(dev_id: str, body: dict):
+        try:
+            await ems.set_device_control(dev_id, bool(body.get("active")))
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        return {"ok": True}
+
     @app.put("/api/devices/{dev_id}/mode", dependencies=[Depends(admin)])
     async def device_mode(dev_id: str, body: ModeIn):
         try:
@@ -406,7 +418,58 @@ def create_app(ems: EmsApp) -> FastAPI:
                      group: Literal["hour", "day", "month", "year"] = "hour"):
         s, e = _range(start, end)
         ems.recorder.flush()
-        return await db.run(energy_report, db, s, e, group, ems.cfg.site.timezone)
+        res = await db.run(energy_report, db, s, e, group, ems.cfg.site.timezone, ems.prices.price)
+        res["currency"] = ems.cfg.prices.currency
+        return res
+
+    # ------------------------------------------------------------------ Strompreise
+    @app.get("/api/prices", dependencies=[Depends(viewer)])
+    async def get_prices():
+        return ems.prices.to_dict()
+
+    @app.post("/api/prices/check", dependencies=[Depends(admin)])
+    async def check_prices(body: dict | None = None):
+        """Quelle jetzt prüfen. Mit body.source: Probelauf mit ungespeicherten Einstellungen (nichts speichern)."""
+        from .config import PriceSource
+        from .prices import PriceError, extract
+        if body and body.get("source"):
+            try:
+                src = PriceSource.model_validate(body["source"])
+            except ValidationError as exc:
+                raise _err(exc)
+            if src.source != "url":
+                return {"ok": True, "ct": src.fixed_ct if src.source == "fixed" else None,
+                        "snippet": "Probe nur für Links"}
+            try:
+                async with ems.prices.client_factory() as c:
+                    r = await c.get(src.url)
+                    r.raise_for_status()
+                ct, snippet = extract(r.text, src)
+                return {"ok": True, "ct": ct, "snippet": snippet}
+            except (PriceError, httpx.HTTPError) as exc:
+                return {"ok": False, "error": str(exc)}
+        return {k: await ems.prices.check(k) for k in ("grid_import", "grid_export")}
+
+    @app.put("/api/prices/entries", dependencies=[Depends(admin)])
+    async def put_price_entry(body: dict):
+        """Preis manuell ab einem Tag eintragen (z. B. Rechnung nachtragen)."""
+        key = body.get("key")
+        if key not in ("grid_import", "grid_export"):
+            raise HTTPException(422, "key muss grid_import oder grid_export sein")
+        try:
+            day = datetime.fromisoformat(str(body["day"])).replace(tzinfo=ZoneInfo(ems.cfg.site.timezone))
+            ct = float(body["ct"])
+        except (KeyError, ValueError, TypeError):
+            raise HTTPException(422, "day (JJJJ-MM-TT) und ct (Zahl) angeben")
+        ems.prices.db.execute("INSERT OR REPLACE INTO prices(key, ts, ct, source) VALUES(?,?,?,?)",
+                              (key, int(day.timestamp()), round(ct, 4), "manuell"))
+        ems.prices._reload()
+        return {"ok": True}
+
+    @app.delete("/api/prices/entries/{key}/{ts}", dependencies=[Depends(admin)])
+    async def delete_price_entry(key: str, ts: int):
+        ems.prices.delete(key, ts)
+        return {"ok": True}
 
     @app.get("/api/history", dependencies=[Depends(viewer)])
     async def get_history(keys: str = Query(..., description="Kommagetrennte Schlüssel"),

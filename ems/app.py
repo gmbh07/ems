@@ -63,6 +63,8 @@ class EmsApp:
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
         self.discovery = Discovery(boot.profile_dirs, self.db)
+        from .prices import PriceService
+        self.prices = PriceService(self.db, lambda: self.cfg.prices, lambda: self.cfg.site.timezone)
         from .updater import Updater
         self.updater = Updater()
         self.started_at = time.time()
@@ -113,6 +115,9 @@ class EmsApp:
             self.recorder.history_days = model.history_days
         if section == "mqtt":
             self._restart_mqtt()
+        if section == "prices":
+            for k in ("grid_import", "grid_export"):     # geänderte Quelle gleich übernehmen
+                self._tasks.append(asyncio.create_task(self.prices.check(k)))
         log.info("Einstellungen '%s' gespeichert", section)
         return model.model_dump()
 
@@ -133,6 +138,7 @@ class EmsApp:
         elif any(r["demo"] for r in self.db.list_devices(include_deleted=True)):
             await self.set_demo(False, save=False)    # z. B. nach "ems demo off"
         self._tasks.append(asyncio.create_task(self.ctrl.run(), name="controller"))
+        self._tasks.append(asyncio.create_task(self.prices.run(), name="prices"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:
@@ -240,6 +246,8 @@ class EmsApp:
         dev_id = self.db.new_id()
         dc = self.validate_device(data, dev_id)
         dc.values_confirmed = False          # neues Gerät: Werte erst prüfen lassen
+        if not (data.get("control") or {}).get("active"):
+            dc.control.active = False        # nur lesen, bis die Regelung ausdrücklich freigegeben wird
         series_id = dev_id
         async with self.ctrl.lock:
             if replace_id:
@@ -278,6 +286,22 @@ class EmsApp:
             else:
                 await self._remove_runtime(dev_id)
                 self._spawn(self.db.get_device(dev_id))
+
+    async def set_device_control(self, dev_id: str, active: bool) -> None:
+        """Regelung eines Geräts freigeben oder sperren (Messwerte laufen in beiden Fällen weiter)."""
+        row = self.db.get_device(dev_id)
+        if not row or row["deleted_at"]:
+            raise KeyError(dev_id)
+        cfg = dict(row["config"])
+        cfg["control"] = {**(cfg.get("control") or {}), "active": bool(active)}
+        await self.update_device(dev_id, cfg)
+        rt = self._runtime(dev_id)
+        if rt and not active:
+            async with self.ctrl.lock:
+                await rt.release_all()       # laufende Vorgaben sofort zurücknehmen
+        name = cfg.get("name") or dev_id
+        self.alerts.event("info", f"Regelung {'freigegeben' if active else 'gesperrt'}: {name}", "", dev_id,
+                          notify=False)
 
     async def delete_device(self, dev_id: str) -> None:
         row = self.db.get_device(dev_id)

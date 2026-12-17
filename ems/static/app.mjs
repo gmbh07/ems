@@ -21,6 +21,8 @@ const nf0 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 });
 const W = (v) => v == null ? "–" : Math.abs(v) >= 10000 ? `${nf1.format(v / 1000)} kW` : `${nf0.format(v)} W`;
 const kWh = (wh) => wh == null ? "–" : Math.abs(wh) >= 100000 ? `${nf0.format(wh / 1000)} kWh` : `${nf1.format(wh / 1000)} kWh`;
+const nf2 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v, cur = "€") => v == null ? "–" : `${nf2.format(v)} ${cur}`;
 const pct = (v) => v == null ? "–" : `${nf0.format(v)} %`;
 const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -315,6 +317,28 @@ const SETTINGS = {
     ["grid_charge_target_soc", "Netzladen bis SOC", "num", { unit: "%", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
     ["grid_charge_power_w", "Ladeleistung aus dem Netz", "num", { unit: "W", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
   ] },
+  prices: { title: "Strompreise (Kosten- und Ersparnisrechnung)", fields: [
+    ["grid_import.source", "Bezug: Quelle", "sel", { options: [["fixed", "Fester Preis"], ["url", "Link zur Tarifseite (wird regelmäßig geprüft)"], ["spot", "Börsenpreis je Stunde (aWATTar)"]] }],
+    ["grid_import.fixed_ct", "Bezug: Preis", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: d => d.grid_import?.source === "fixed" ? "brutto, wie auf der Rechnung" : "Rückfallwert, solange noch kein Preis ermittelt wurde" }],
+    ["grid_import.url", "Bezug: Link", "text", { nullable: true, placeholder: "https://…", help: "Seite oder JSON-Adresse, auf der der aktuelle Preis steht", show: d => d.grid_import?.source === "url" }],
+    ["grid_import.anchor", "Bezug: Suchtext vor dem Preis", "text", { nullable: true, placeholder: "z. B. Energiepreis", help: "Der erste Preis in ct/kWh bzw. €/kWh nach diesem Text wird genommen. Leer = erster Preis auf der Seite", show: d => d.grid_import?.source === "url" }],
+    ["grid_import.pattern", "Bezug: Suchmuster (für Profis)", "text", { nullable: true, placeholder: "leer = automatisch", help: "Regulärer Ausdruck mit einer Klammer um die Zahl, oder json:pfad.zum.wert für JSON-Antworten", show: d => d.grid_import?.source === "url" }],
+    ["grid_import.unit", "Bezug: Einheit der Zahl", "sel", { options: [["ct_kwh", "ct/kWh"], ["eur_kwh", "€/kWh"], ["eur_mwh", "€/MWh"]], show: d => d.grid_import?.source === "url" && d.grid_import?.pattern }],
+    ["grid_import.market", "Bezug: Börse", "sel", { options: [["awattar_at", "Österreich"], ["awattar_de", "Deutschland"]], show: d => d.grid_import?.source === "spot" }],
+    ["grid_import.factor", "Bezug: Faktor", "num", { step: 0.01, nullable: false, help: "z. B. 1,2 wenn die Quelle netto ohne 20 % USt. angibt", show: d => d.grid_import?.source !== "fixed" }],
+    ["grid_import.add_ct", "Bezug: Aufschlag", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: "z. B. Netzentgelte, Abgaben, Händleraufschlag – wird zum ermittelten Preis addiert", show: d => d.grid_import?.source !== "fixed" }],
+    ["grid_export.source", "Einspeisung: Quelle", "sel", { options: [["fixed", "Fester Preis"], ["url", "Link zur Tarifseite (wird regelmäßig geprüft)"], ["spot", "Börsenpreis je Stunde (aWATTar)"]] }],
+    ["grid_export.fixed_ct", "Einspeisung: Preis", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: d => d.grid_export?.source === "fixed" ? "brutto, wie auf der Rechnung" : "Rückfallwert, solange noch kein Preis ermittelt wurde" }],
+    ["grid_export.url", "Einspeisung: Link", "text", { nullable: true, placeholder: "https://…", help: "Seite oder JSON-Adresse, auf der der aktuelle Preis steht", show: d => d.grid_export?.source === "url" }],
+    ["grid_export.anchor", "Einspeisung: Suchtext vor dem Preis", "text", { nullable: true, placeholder: "z. B. Energiepreis", help: "Der erste Preis in ct/kWh bzw. €/kWh nach diesem Text wird genommen. Leer = erster Preis auf der Seite", show: d => d.grid_export?.source === "url" }],
+    ["grid_export.pattern", "Einspeisung: Suchmuster (für Profis)", "text", { nullable: true, placeholder: "leer = automatisch", help: "Regulärer Ausdruck mit einer Klammer um die Zahl, oder json:pfad.zum.wert für JSON-Antworten", show: d => d.grid_export?.source === "url" }],
+    ["grid_export.unit", "Einspeisung: Einheit der Zahl", "sel", { options: [["ct_kwh", "ct/kWh"], ["eur_kwh", "€/kWh"], ["eur_mwh", "€/MWh"]], show: d => d.grid_export?.source === "url" && d.grid_export?.pattern }],
+    ["grid_export.market", "Einspeisung: Börse", "sel", { options: [["awattar_at", "Österreich"], ["awattar_de", "Deutschland"]], show: d => d.grid_export?.source === "spot" }],
+    ["grid_export.factor", "Einspeisung: Faktor", "num", { step: 0.01, nullable: false, help: "z. B. 1,2 wenn die Quelle netto ohne 20 % USt. angibt", show: d => d.grid_export?.source !== "fixed" }],
+    ["grid_export.add_ct", "Einspeisung: Aufschlag", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: "z. B. Netzentgelte, Abgaben, Händleraufschlag – wird zum ermittelten Preis addiert", show: d => d.grid_export?.source !== "fixed" }],
+    ["check_hours", "Links prüfen alle", "num", { unit: "h", help: "Ändert sich der Preis, gilt der neue ab dem Tag der Prüfung; vergangene Tage behalten ihren Preis" }],
+    ["currency", "Währung", "text"],
+  ] },
   external: { title: "Externe Vorgaben", fields: [
     ["timeout_s", "Vorgabe gilt für", "num", { unit: "s", help: "danach greift das Rückfallverhalten" }],
     ["fallback", "Rückfallverhalten", "sel", { options: [["fixed", "Feste Werte verwenden"], ["hold", "Letzten Wert halten"], ["release", "Freigeben"]] }],
@@ -449,7 +473,7 @@ function LoadCard({ d, admin }) {
       ${d.kind === "wallbox" && html`${WB_STATUS[v.status] ?? "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}${v.max_current ? ` · ${nf1.format(v.max_current)} A` : ""}<br/>`}
       ${d.kind === "heater" && v.temperature != null && html`Temperatur ${nf1.format(v.temperature)} °C<br/>`}
       ${d.kind === "heatpump" && v.sg_state != null && html`SG-Ready Zustand ${v.sg_state} – ${SG_NAMES[v.sg_state] || "?"}<br/>`}
-      ${d.flex?.note || ""}</div>
+      ${d.controllable && !d.control_active ? html`<span style="color:var(--warning)">Regelung nicht freigegeben (Geräte → Regelung freigeben)</span>` : d.flex?.note || ""}</div>
     ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${MODES[d.kind].map(([m, l]) => html`<button class=${m === mode ? "on" : ""} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}
   </div>`;
 }
@@ -489,6 +513,12 @@ function Energy() {
       <div class="tile"><div class="label">Autarkie</div><div class="value">${pct(k.self_sufficiency)}</div><div class="sub">Anteil Verbrauch ohne Netz</div></div>
       <div class="tile"><div class="label">Eigenverbrauch</div><div class="value">${pct(k.self_consumption)}</div><div class="sub">Anteil PV selbst genutzt</div></div>
     </div>
+    ${data?.costs && html`<div class="tiles">
+      <div class="tile"><div class="label">Stromkosten (Bezug)</div><div class="value">${money(data.costs.import_cost, data.currency)}</div><div class="sub">abzüglich Einspeisung ${money(data.costs.net, data.currency)}</div></div>
+      <div class="tile"><div class="label">Einspeiseerlös</div><div class="value">${money(data.costs.export_revenue, data.currency)}</div></div>
+      <div class="tile"><div class="label">Ersparnis Eigenverbrauch</div><div class="value">${money(data.costs.pv_savings, data.currency)}</div><div class="sub">selbst genutzter PV-Strom × Bezugspreis</div></div>
+      <div class="tile"><div class="label">Vorteil durch PV + Speicher</div><div class="value">${money(data.costs.benefit, data.currency)}</div><div class="sub">ohne Anlage hätte der Verbrauch ${money(data.costs.without_pv, data.currency)} gekostet</div></div>
+    </div>`}
     <div class="card"><${EnergyBars} buckets=${data?.buckets || []} group=${GROUP[unit]} start=${start} unit=${unit} /></div>
     <div class="grid g2">
       <div class="card"><h2>Anlage</h2><table><tbody>
@@ -554,6 +584,10 @@ function Devices({ user }) {
     if (!confirm(`Stimmen die angezeigten Werte von „${d.name}“ mit dem Gerät überein? Der Hinweis wird danach ausgeblendet.`)) return;
     try { await api(`/api/devices/${d.id}`, { method: "PUT", body: { config: { ...d.config, values_confirmed: true } } }); toast("Bestätigt"); reload(); } catch (e) { toast(e.message, true); }
   };
+  const setControl = async (d, on) => {
+    if (on && !confirm(`Regelung für „${d.name}“ freigeben? Das EMS gibt dem Gerät dann Leistungen bzw. Schaltbefehle vor. Bitte vorher die Messwerte prüfen.`)) return;
+    try { await api(`/api/devices/${d.id}/control`, { method: "PUT", body: { active: on } }); toast(on ? "Regelung freigegeben" : "Regelung gesperrt – Vorgaben zurückgenommen"); reload(); } catch (e) { toast(e.message, true); }
+  };
   const remove = async () => { try { await api(`/api/devices/${del.id}`, { method: "DELETE" }); toast("Gerät entfernt – Messdaten bleiben erhalten"); setDel(null); reload(); } catch (e) { toast(e.message, true); } };
   return html`<div class="topbar"><h1 style="margin:0">Geräte</h1><span class="spacer"></span>
       ${admin && html`<button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
@@ -579,6 +613,11 @@ function Devices({ user }) {
         ${live && !live.verified_profile && !d.config.values_confirmed && html`<div class="alert warn small" style="margin-top:8px">
           ⚠ Profil noch nicht an einem echten Gerät geprüft – bitte die Werte mit der Anzeige am Gerät vergleichen (Leistung, Vorzeichen, Zählerstände).
           ${admin && html`<div class="row" style="margin-top:6px"><button class="small" disabled=${!live.online} title=${live.online ? "" : "Gerät ist offline"} onClick=${() => confirmValues(d)}>Werte stimmen – bestätigen</button></div>`}</div>`}
+        ${live?.controllable && (live.control_active
+          ? html`<div class="row small" style="margin-top:8px;justify-content:space-between"><span class="badge"><i class="dot good"></i>Regelung aktiv</span>
+              ${admin && html`<button class="small" onClick=${() => setControl(d, false)}>Regelung sperren</button>`}</div>`
+          : html`<div class="alert warn small" style="margin-top:8px">Regelung nicht freigegeben – das EMS liest nur die Messwerte und gibt diesem Gerät nichts vor.
+              ${admin && html`<div class="row" style="margin-top:6px"><button class="small primary" onClick=${() => setControl(d, true)}>Regelung freigeben</button></div>`}</div>`)}
         ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([k, v]) => v != null && !BATT_DETAIL.includes(k)).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
         ${live?.online && BATT_DETAIL.some(k => live.values[k] != null) && html`<details class="small"><summary>Speicher (Batterie / BMS)</summary><dl class="kv" style="margin:6px 0 10px">
           ${BATT_DETAIL.filter(k => live.values[k] != null).map(k => html`<dt>${METRIC[k].replace(/^Speicher /, "")}</dt><dd>${fmtMetric(k, live.values[k], undefined, d.kind)}</dd>`)}</dl></details>`}
@@ -663,7 +702,7 @@ function deviceFields(kind, entry, devices, selfId) {
       ["switch.min_on_s", "Mindest-Einschaltzeit", "num", { unit: "s" }], ["switch.min_off_s", "Mindest-Ausschaltzeit", "num", { unit: "s" }],
       ["switch.priority", "Priorität (höher = zuerst)", "num"], parent],
   };
-  return { common, specific: by[kind] || [], extra: [["enabled", "Gerät aktiv", "bool"], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
+  return { common, specific: by[kind] || [], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten nur mit Messwerten. Erst wenn das hier an ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
 }
 
 function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
@@ -822,7 +861,39 @@ function Control() {
   if (!s) return html`<p class="muted">Lade …</p>`;
   return html`<h1>Regelung</h1>
     <p class="muted">Wallboxen, Heizstäbe und Schalter werden im jeweiligen Gerät eingestellt (Geräte → Bearbeiten). Lastgrenzen legt man am Zähler fest.</p>
-    <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>`;
+    <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>
+    <div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload} /><${PriceCard} /></div>`;
+}
+
+const PRICE_NAME = { grid_import: "Bezug", grid_export: "Einspeisung" };
+function PriceCard() {
+  const [p, reload] = usePoll(() => api("/api/prices"), 60000);
+  const [busy, setBusy] = useState(false);
+  const [add, setAdd] = useState({ key: "grid_import", day: new Date().toISOString().slice(0, 10), ct: "" });
+  if (!p) return html`<div class="card"><p class="muted">Lade …</p></div>`;
+  const check = async () => { setBusy(true); try { const r = await api("/api/prices/check", { method: "POST", body: {} });
+    Object.entries(r).forEach(([k, st]) => toast(st.ok ? `${PRICE_NAME[k]}: ${nf2.format(st.ct)} ct/kWh` : `${PRICE_NAME[k]}: ${st.error}`, !st.ok)); reload(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const save = async () => { try { await api("/api/prices/entries", { method: "PUT", body: { ...add, ct: Number(String(add.ct).replace(",", ".")) } }); toast("Preis eingetragen"); reload(); } catch (e) { toast(e.message, true); } };
+  const del = async (k, ts) => { if (!confirm("Preiseintrag löschen?")) return; try { await api(`/api/prices/entries/${k}/${ts}`, { method: "DELETE" }); reload(); } catch (e) { toast(e.message, true); } };
+  return html`<div class="card"><h2>Aktuelle Preise und Verlauf</h2>
+    <table><tbody>${Object.keys(PRICE_NAME).map(k => { const st = p.status[k] || {}; return html`<tr><td>${PRICE_NAME[k]}</td><td class="r"><strong>${p.now[k] != null ? `${nf2.format(p.now[k])} ct/kWh` : "–"}</strong></td>
+      <td class="small">${st.ok === false ? html`<span style="color:var(--critical)">⚠ ${st.error}</span>` : st.snippet ? html`<span class="muted">„${st.snippet}“</span>` : ""}
+      ${st.checked ? html`<div class="muted">geprüft ${fmtTs(st.checked)}</div>` : ""}</td></tr>`; })}</tbody></table>
+    <div class="row" style="margin:8px 0"><button disabled=${busy} onClick=${check}>Jetzt prüfen</button></div>
+    <details><summary>Preisverlauf (gilt jeweils ab Datum)</summary>
+      ${Object.keys(PRICE_NAME).map(k => html`<h3 class="small">${PRICE_NAME[k]}</h3><table><tbody>
+        ${(p.entries[k] || []).filter(e => e.source !== "spot").slice(0, 24).map(e => html`<tr><td>${fmtTs(e.ts)}</td><td class="r">${nf2.format(e.ct)} ct/kWh</td><td class="muted small">${e.source}</td>
+          <td class="r"><button class="ghost small" title="Löschen" onClick=${() => del(k, e.ts)}>✕</button></td></tr>`)}
+        ${(p.entries[k] || []).some(e => e.source === "spot") ? html`<tr><td colspan="4" class="muted small">Börsenpreise je Stunde werden automatisch gespeichert.</td></tr>` : ""}
+      </tbody></table>`)}
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+        <select value=${add.key} onChange=${e => setAdd({ ...add, key: e.target.value })}>${Object.entries(PRICE_NAME).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select>
+        <input type="date" value=${add.day} onInput=${e => setAdd({ ...add, day: e.target.value })} />
+        <input style="width:8em" placeholder="ct/kWh" value=${add.ct} onInput=${e => setAdd({ ...add, ct: e.target.value })} />
+        <button onClick=${save} disabled=${!add.ct}>Preis ab Datum eintragen</button></div>
+      <p class="muted small">Z. B. für Monate vor der Einrichtung oder wenn der Link einmal nicht erreichbar war.</p>
+    </details></div>`;
 }
 
 function Alerts() {

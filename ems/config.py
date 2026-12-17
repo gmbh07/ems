@@ -29,6 +29,7 @@ class BatteryConfig(BaseModel):
 
 
 class DeviceControl(BaseModel):
+    active: bool = True            # Regelung freigegeben? Neue Geräte starten mit False (nur Messwerte)
     pv_limit: bool = True          # darf das EMS die PV-/Wirkleistung begrenzen?
     battery: bool = True           # darf das EMS die Batterie steuern?
 
@@ -246,6 +247,34 @@ class SystemConfig(BaseModel):
     api_key: str | None = None           # Schlüssel für externe Systeme (Header X-API-Key)
 
 
+# ============================================================================ Strompreise
+class PriceSource(BaseModel):
+    """Preisquelle für Bezug oder Einspeisung. Ergebnis immer in ct/kWh (brutto, wie abgerechnet)."""
+    source: Literal["fixed", "url", "spot"] = "fixed"
+    fixed_ct: float = 30.0               # fester Preis bzw. Rückfallwert, ct/kWh
+    url: str | None = None               # Seite oder JSON-API mit dem aktuellen Preis
+    anchor: str | None = None            # Text auf der Seite, hinter dem der Preis steht (z. B. "Energiepreis")
+    pattern: str | None = None           # regulärer Ausdruck (1. Gruppe = Zahl) oder "json:pfad.zum.wert"
+    unit: Literal["ct_kwh", "eur_kwh", "eur_mwh"] = "ct_kwh"
+    factor: float = 1.0                  # z. B. 1.2 für 20 % USt., wenn die Quelle netto angibt
+    add_ct: float = 0.0                  # Aufschlag ct/kWh (z. B. Netzentgelte, Abgaben, Händleraufschlag)
+    market: Literal["awattar_at", "awattar_de"] = "awattar_at"   # nur source = spot
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, v):
+        if v and not v.startswith(("http://", "https://")):
+            raise ValueError("Link muss mit http:// oder https:// beginnen")
+        return v or None
+
+
+class PriceConfig(BaseModel):
+    currency: str = "€"
+    check_hours: float = Field(6.0, ge=0.5, le=168)       # Link alle N Stunden prüfen
+    grid_import: PriceSource = Field(default_factory=PriceSource)
+    grid_export: PriceSource = Field(default_factory=lambda: PriceSource(fixed_ct=8.0))
+
+
 class Config(BaseModel):
     site: SiteConfig = Field(default_factory=SiteConfig)
     pv_control: PvControlConfig = Field(default_factory=PvControlConfig)
@@ -255,6 +284,7 @@ class Config(BaseModel):
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
+    prices: PriceConfig = Field(default_factory=PriceConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -273,6 +303,7 @@ class Config(BaseModel):
 SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
+    "prices": PriceConfig,
 }
 
 

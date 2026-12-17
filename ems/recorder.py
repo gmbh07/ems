@@ -244,17 +244,30 @@ def _local_bucket(ts: int, group: str, tz: ZoneInfo) -> str:
     return dt.strftime("%Y")
 
 
-def energy_report(db: Database, start: float, end: float, group: str, tz_name: str) -> dict:
-    """Energiebilanz im Zeitraum, gruppiert nach Stunde/Tag/Monat/Jahr in lokaler Zeit."""
+def energy_report(db: Database, start: float, end: float, group: str, tz_name: str, price=None) -> dict:
+    """Energiebilanz im Zeitraum, gruppiert nach Stunde/Tag/Monat/Jahr in lokaler Zeit.
+
+    price(key, ts) -> ct/kWh: mit Preisfunktion zusätzlich Kosten, Einspeiseerlös und Ersparnis."""
     tz = ZoneInfo(tz_name)
     rows = db.query("SELECT key, bucket, wh FROM energy WHERE bucket >= ? AND bucket < ?",
                     (int(start // 3600) * 3600, end))
     buckets: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     totals: dict[str, float] = defaultdict(float)
+    hourly: dict[int, dict[str, float]] = defaultdict(dict)
     for r in rows:
         b = _local_bucket(r["bucket"], group, tz)
         buckets[b][r["key"]] += r["wh"]
         totals[r["key"]] += r["wh"]
+        if r["key"].startswith("site:"):
+            hourly[r["bucket"]][r["key"][5:]] = r["wh"]
+    money = None
+    if price is not None:
+        from .prices import costs
+        per_hour, money = costs(hourly, price)
+        for h, c in per_hour.items():
+            b = _local_bucket(h, group, tz)
+            for k, v in c.items():
+                buckets[b][f"site:cost_{k}"] += v
 
     names = db.series_names()
     site = {k: round(totals.get(f"site:{k}", 0.0), 1) for k in SITE_ENERGY}
@@ -281,6 +294,7 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
                                 for k, v in vals.items()}} for b, vals in sorted(buckets.items())],
         "site": site,
         "kpi": kpi,
+        "costs": money,
         "devices": sorted(devices.values(), key=lambda d: (d["deleted"], d["name"] or "")),
     }
 

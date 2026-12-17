@@ -261,6 +261,22 @@ der nächsten 24 h oder unter einer Preisgrenze mit der eingestellten Leistung a
 Mit festen Niedertarifzeiten (z. B. `22:00-06:00`) wird in diesen Zeiten geladen. Der aktuelle Preis erscheint
 als Kachel auf der Übersicht. Die aWATTar-Abfrage ist ohne Live-Test umgesetzt (Format nach öffentlicher API-Doku).
 
+**Neue Geräte nur lesend:** Ein neu hinzugefügtes Gerät liefert sofort Messwerte, das EMS gibt ihm aber erst etwas vor,
+wenn unter Geräte **„Regelung freigeben“** gedrückt wird (oder Bearbeiten → „Regelung durch das EMS freigegeben“).
+„Regelung sperren“ nimmt laufende Vorgaben sofort zurück. Bestehende Geräte bleiben freigegeben.
+
+**Strompreise, Kosten und Ersparnis** (Regelung → Strompreise): Bezugs- und Einspeisepreis je als
+- fester Preis (ct/kWh brutto),
+- **Link zur Tarifseite**, z. B. eines Floater-Tarifs mit monatlichem Preis: Das EMS ruft die Seite alle N Stunden ab
+  und nimmt den ersten Preis in ct/kWh bzw. €/kWh, optional nach einem Suchtext (z. B. „Energiepreis“). Für
+  JSON-Adressen `json:pfad.zum.wert`, für Sonderfälle ein regulärer Ausdruck. Faktor (z. B. 1,2 für USt.) und
+  Aufschlag (Netzentgelte, Abgaben) werden dazugerechnet,
+- Börsenpreis je Stunde (aWATTar) mit Faktor und Aufschlag.
+
+Jeder Preis wird mit dem Tag gespeichert, ab dem er gilt; vergangene Tage behalten ihren Preis, auch wenn der Link
+später nicht erreichbar ist. Fehlende Monate lassen sich unter „Preisverlauf“ nachtragen. Die Energie-Seite zeigt
+für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch und den Vorteil gegenüber „ohne Anlage“.
+
 **Lastmanagement:** Am Zähler (Netzanschluss oder Unterverteilung) eine Grenze in W bzw. A je Phase eintragen und
 die Verbraucher über „Hängt hinter Zähler“ zuordnen. Bei Überlast werden Verbraucher mit der niedrigsten Priorität
 zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; abschaltbare Schalter aus
