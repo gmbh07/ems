@@ -5,6 +5,8 @@ name: SMA (nativ, inkl. Speicher)
 vendor: SMA
 kind: hybrid
 verified: false
+source: "SMA Modbus-Schnittstelle (Registerliste)"
+hint: "Modbus-Server im Gerät aktivieren. Alternativ SunSpec (Unit 126)."
 defaults:
   unit_id: 3
   word_order: big
@@ -40,3 +42,5 @@ controls:
     release:
       - {addr: 40151, type: u32, value: 803}
     refresh_s: 20
+discovery:
+  - {port: 502, unit_ids: [3], read: {addr: 30051, type: u32}, match: "value == 8001 or value == 8007"}

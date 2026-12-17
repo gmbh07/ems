@@ -1,5 +1,11 @@
 # ============================================================================
-#  EMS – Beispielkonfiguration (nach /etc/ems/config.yaml kopieren und anpassen)
+#  EMS – Beispielkonfiguration
+#
+#  Ab Version 0.2 werden Geräte und Einstellungen in der Weboberfläche gepflegt
+#  und in der Datenbank gespeichert. /etc/ems/config.yaml braucht nur noch
+#  "api" und "database". Steht beim ALLERERSTEN Start mehr in der Datei (wie
+#  hier), wird es einmalig in die Datenbank übernommen – praktisch für
+#  automatisierte Installationen. Spätere Änderungen hier wirken nicht mehr.
 #
 #  Vorzeichen im ganzen System:
 #    Netz:     + Bezug      / - Einspeisung

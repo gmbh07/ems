@@ -1,0 +1,41 @@
+# Phoenix Contact EM-CP-PP-ETH Ladecontroller (u. a. Wallbe Eco/Pro, ESL Walli, viele OEM-Wallboxen)
+name: Phoenix Contact EM-CP-PP-ETH (Wallbe u. a.)
+vendor: Phoenix Contact
+kind: wallbox
+verified: false
+source: "evcc charger/phoenix-em-eth.go"
+hint: "Modbus TCP, Unit 180."
+defaults: {unit_id: 180, port: 502, word_order: little}
+points:
+  state: {addr: 100, type: u16, fc: input}
+  u1: {addr: 108, type: i32, fc: input, scale: 0.01}
+  u2: {addr: 110, type: i32, fc: input, scale: 0.01}
+  u3: {addr: 112, type: i32, fc: input, scale: 0.01}
+  i1: {addr: 114, type: i32, fc: input, scale: 0.001}
+  i2: {addr: 116, type: i32, fc: input, scale: 0.001}
+  i3: {addr: 118, type: i32, fc: input, scale: 0.001}
+  p:  {addr: 120, type: i32, fc: input, scale: 10}
+  e:  {addr: 128, type: u32, fc: input, scale: 10}
+  amps: {addr: 300, type: u16}
+  en: {addr: 400, type: bool, fc: coil}
+values:
+  status: "iec(state & 0xFF)"
+  power: p
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  energy_total_wh: e
+  max_current: amps
+  enabled: en
+controls:
+  charge:
+    write:
+      - {addr: 300, type: u16, value: "max(6, amps)", fc: 6, when: "enabled"}
+      - {addr: 400, value: "enabled", fc: coil}
+    release:
+      - {addr: 400, value: 1, fc: coil}
+discovery:
+  - {port: 502, unit_ids: [180], read: {addr: 100, type: u16, fc: input}, match: "iec(value & 0xFF, -1) >= 0"}

@@ -1,0 +1,26 @@
+# Heizstab mit bis zu 3 Leistungsstufen über Modbus-Relais (Coils base, base+1, base+2)
+name: Heizstab über Modbus-Relais (bis 3 Stufen)
+vendor: Generisch
+kind: heater
+verified: true
+source: "Modbus-Standard (Funktionscodes 1/5)"
+hint: "Stufenleistungen unter Heizstab-Einstellungen eintragen, z. B. 1000/1000/1000 W."
+defaults: {unit_id: 1, port: 502}
+params:
+  coil: {label: "Erste Coil-Adresse", default: 0, type: int}
+points:
+  s1: {addr: "coil", type: bool, fc: coil}
+  s2: {addr: "coil + 1", type: bool, fc: coil}
+  s3: {addr: "coil + 2", type: bool, fc: coil}
+values:
+  enabled: "1 if s1 or s2 or s3 else 0"
+controls:
+  power:
+    write:
+      - {addr: "coil", value: "stage >= 1", fc: coil}
+      - {addr: "coil + 1", value: "stage >= 2", fc: coil}
+      - {addr: "coil + 2", value: "stage >= 3", fc: coil}
+    release:
+      - {addr: "coil", value: 0, fc: coil}
+      - {addr: "coil + 1", value: 0, fc: coil}
+      - {addr: "coil + 2", value: 0, fc: coil}

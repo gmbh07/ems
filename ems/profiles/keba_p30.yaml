@@ -1,0 +1,42 @@
+# KEBA KeContact P30 c-/x-series und P40 (Modbus TCP, Unit 255)
+name: KEBA KeContact P30/P40 (Modbus TCP)
+vendor: KEBA
+kind: wallbox
+verified: false
+source: "evcc charger/keba-modbus.go"
+hint: "Modbus TCP in der Wallbox aktivieren (DIP-Schalter bzw. Web-Oberfläche). P40: Energie-Faktor prüfen."
+defaults: {unit_id: 255, port: 502, word_order: big}
+params:
+  energy_scale: {label: "Energie-Faktor (P30: 0.1, P40: 1)", default: 0.1, type: float}
+points:
+  charging: {addr: 1000, type: u32}
+  cable:    {addr: 1004, type: u32}
+  i1:       {addr: 1008, type: u32, scale: 0.001}
+  i2:       {addr: 1010, type: u32, scale: 0.001}
+  i3:       {addr: 1012, type: u32, scale: 0.001}
+  p_mw:     {addr: 1020, type: u32, separate: true}
+  e_raw:    {addr: 1036, type: u32}
+  u1:       {addr: 1040, type: u32}
+  u2:       {addr: 1042, type: u32}
+  u3:       {addr: 1044, type: u32}
+  amps_ma:  {addr: 1100, type: u32, separate: true}
+values:
+  status: "0 if not bit(cable, 2) else (2 if charging == 3 else 1)"
+  power: "p_mw / 1000"
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  energy_total_wh: "e_raw * energy_scale"
+  max_current: "amps_ma / 1000"
+controls:
+  charge:
+    write:
+      - {addr: 5004, type: u16, value: "amps * 1000", fc: 6, when: "enabled"}
+      - {addr: 5014, type: u16, value: "1 if enabled else 0", fc: 6}
+    release:
+      - {addr: 5014, type: u16, value: 1, fc: 6}
+discovery:
+  - {port: 502, unit_ids: [255], read: {addr: 1004, type: u32}, match: "value <= 7"}

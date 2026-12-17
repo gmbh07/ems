@@ -1,0 +1,26 @@
+# my-PV AC•THOR / AC•THOR 9s / AC ELWA 2 / AC ELWA-E – stufenlose Heizstab-Leistung über Modbus TCP
+name: my-PV AC•THOR / AC ELWA
+vendor: my-PV
+kind: heater
+verified: false
+source: "evcc charger/mypv.go, my-PV Modbus-Dokumentation"
+hint: "Im Gerät Ansteuerung 'Modbus TCP' wählen. Ohne neue Vorgabe schaltet das Gerät nach Timeout ab."
+defaults: {unit_id: 1, port: 502, word_order: big}
+params:
+  temp_register: {label: "Temperatur-Register (1001 = Sensor 1)", default: 1001, type: int}
+points:
+  p:     {addr: 1000, type: u16}
+  temp:  {addr: "temp_register", type: u16, scale: 0.1, separate: true}
+  tmax:  {addr: 1002, type: u16, scale: 0.1}
+values:
+  power: p
+  temperature: temp
+controls:
+  power:
+    write:
+      - {addr: 1000, type: u16, value: "max(0, watts)"}
+    release:
+      - {addr: 1000, type: u16, value: 0}
+    refresh_s: 20
+discovery:
+  - {port: 502, unit_ids: [1], read: {addr: 1002, type: u16}, match: "value >= 200 and value <= 950"}

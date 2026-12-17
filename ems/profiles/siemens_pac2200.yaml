@@ -1,0 +1,38 @@
+# Siemens SENTRON PAC2200 (Modbus TCP-Variante, oder RTU über Gateway)
+# Input-Register, Float32 (Messwerte) bzw. Float64 (Zählerstände in Wh)
+name: Siemens SENTRON PAC2200
+vendor: Siemens
+kind: meter
+verified: false
+source: "Registerkarte aus mbmd/evcc (pac2200), Siemens PAC2200 Handbuch"
+hint: "Als Netzanschluss- oder Unterzähler. Modbus TCP am Gerät aktivieren."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u1:  {addr: 1,  type: f32, fc: input}
+  u2:  {addr: 3,  type: f32, fc: input}
+  u3:  {addr: 5,  type: f32, fc: input}
+  i1:  {addr: 13, type: f32, fc: input}
+  i2:  {addr: 15, type: f32, fc: input}
+  i3:  {addr: 17, type: f32, fc: input}
+  p1:  {addr: 25, type: f32, fc: input}
+  p2:  {addr: 27, type: f32, fc: input}
+  p3:  {addr: 29, type: f32, fc: input}
+  p:   {addr: 65, type: f32, fc: input}
+  e_import: {addr: 801, type: f64, fc: input}
+  e_export: {addr: 809, type: f64, fc: input}
+values:
+  power: p
+  grid_power: p
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  energy_import_wh: e_import
+  energy_export_wh: e_export
+discovery:
+  - {port: 502, unit_ids: [1], read: {addr: 1, type: f32, fc: input}, match: "value > 180 and value < 270"}

@@ -1,0 +1,37 @@
+# Profil für die Demo-Wallbox des eingebauten Simulators
+name: Simulator Wallbox
+vendor: EMS-Sim
+kind: wallbox
+verified: true
+hidden: true
+phase_switch: true
+defaults: {unit_id: 4, port: 5020}
+points:
+  status:  {addr: 0, type: u16}
+  p:       {addr: 1, type: u16}
+  ph:      {addr: 2, type: u16}
+  amps:    {addr: 3, type: u16, scale: 0.1}
+  en:      {addr: 4, type: u16}
+  e:       {addr: 6, type: u32}
+  i1:      {addr: 8, type: u16, scale: 0.1}
+  i2:      {addr: 9, type: u16, scale: 0.1}
+  i3:      {addr: 10, type: u16, scale: 0.1}
+values:
+  status: status
+  power: p
+  phases: ph
+  max_current: amps
+  enabled: en
+  energy_total_wh: e
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+controls:
+  charge:
+    write:
+      - {addr: 5, type: u16, value: "phases", fc: 6, when: "phases > 0"}
+      - {addr: 3, type: u16, value: "amps * 10", fc: 6}
+      - {addr: 4, type: u16, value: "enabled", fc: 6}
+    release:
+      - {addr: 4, type: u16, value: 1, fc: 6}
+      - {addr: 3, type: u16, value: 160, fc: 6}

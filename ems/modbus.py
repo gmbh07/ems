@@ -57,6 +57,12 @@ def decode(regs: list[int], dtype: str, word_order: str = "big", nan_check: bool
     return value
 
 
+def decode_str(regs: list[int]) -> str:
+    """ASCII-Zeichenkette aus Registern (2 Zeichen je Register, Big-Endian)."""
+    b = b"".join(int(r & 0xFFFF).to_bytes(2, "big") for r in regs)
+    return b.split(b"\x00", 1)[0].decode("ascii", "ignore").strip()
+
+
 def encode(value, dtype: str, word_order: str = "big") -> list[int]:
     """Kodiert einen Wert in Register. Ganzzahlen werden gerundet und auf den Wertebereich begrenzt."""
     if dtype.startswith("f"):
@@ -140,6 +146,14 @@ class ModbusConnection:
         fn = "read_input_registers" if fc == "input" else "read_holding_registers"
         rr = await self._call(fn, address, count=count, unit=unit)
         return list(rr.registers)
+
+    async def read_bits(self, address: int, count: int, unit: int, fc: str = "coil") -> list[bool]:
+        fn = "read_coils" if fc == "coil" else "read_discrete_inputs"
+        rr = await self._call(fn, address, count=count, unit=unit)
+        return [bool(b) for b in rr.bits[:count]]
+
+    async def write_coil(self, address: int, value: bool, unit: int) -> None:
+        await self._call("write_coil", address, bool(value), unit=unit)
 
     async def write(self, address: int, values: list[int], unit: int, fc: int = 16) -> None:
         if fc == 6:

@@ -1,15 +1,22 @@
-"""Startpunkt: python -m ems --config /etc/ems/config.yaml"""
+"""Startpunkt und Verwaltungsbefehle.
+
+  ems [-c /etc/ems/config.yaml]           Dienst starten
+  ems create-admin USER                  Administrator anlegen bzw. Passwort zurücksetzen
+  ems demo on|off|status                 Demo-Modus (wirkt nach Neustart des Dienstes)
+"""
 from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import signal
+import sys
 
 import uvicorn
 
-from .api import create_app
-from .config import load_config
+from .app import EmsApp, load_boot
+from .config import Config
 from .control.controller import Controller
 from .device import Device
 from .drivers import create_driver
@@ -18,57 +25,88 @@ from .modbus import ConnectionPool
 log = logging.getLogger("ems")
 
 
-def build(cfg):
+def build(cfg: Config):
+    """Regelung direkt aus einer Konfiguration aufbauen (ohne Datenbank, für Tests und Skripte)."""
     pool = ConnectionPool()
     devices = [Device(dc, create_driver(dc, pool, cfg.profile_dirs)) for dc in cfg.devices if dc.enabled]
     return pool, devices, Controller(cfg, devices)
 
 
 async def amain(config_path: str) -> None:
-    cfg = load_config(config_path)
-    pool, devices, ctrl = build(cfg)
-    for d in devices:
-        if not d.driver.verified:
-            log.warning("Gerät %s nutzt Profil '%s', das noch nicht an einem echten Gerät verifiziert ist. "
-                        "Registeradressen vor dem Aktivieren der Steuerung prüfen!", d.id, d.cfg.driver)
-
-    app = create_app(ctrl, cfg.api.api_key, cfg.profile_dirs)
-    server = uvicorn.Server(uvicorn.Config(app, host=cfg.api.host, port=cfg.api.port,
+    from .api import create_app
+    boot, raw = load_boot(config_path)
+    ems = EmsApp(boot, raw)
+    await ems.start()
+    app = create_app(ems)
+    server = uvicorn.Server(uvicorn.Config(app, host=boot.api.host, port=boot.api.port,
                                            log_level="warning", lifespan="off"))
     server.install_signal_handlers = lambda: None  # Signale selbst behandeln
-
-    tasks = [asyncio.create_task(ctrl.run(), name="controller"),
-             asyncio.create_task(server.serve(), name="api")]
-    if cfg.mqtt.enabled:
-        from .mqtt import run_mqtt
-        tasks.append(asyncio.create_task(run_mqtt(cfg.mqtt, ctrl), name="mqtt"))
+    api_task = asyncio.create_task(server.serve(), name="api")
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    log.info("EMS läuft – Dashboard: http://%s:%s/", cfg.api.host, cfg.api.port)
+    log.info("EMS läuft – Oberfläche: http://%s:%s/", boot.api.host, boot.api.port)
+    if ems.db.count_users() == 0:
+        log.warning("Noch kein Benutzer angelegt – beim ersten Aufruf der Oberfläche wird ein Administrator erstellt")
 
     done_wait = asyncio.create_task(stop.wait())
-    await asyncio.wait([done_wait, *tasks], return_when=asyncio.FIRST_COMPLETED)
+    await asyncio.wait([done_wait, api_task], return_when=asyncio.FIRST_COMPLETED)
     log.info("Beende EMS ...")
-    await ctrl.stop()          # Vorgaben freigeben -> Geräte zurück in Eigenregelung
     server.should_exit = True
-    for t in tasks:
-        if t.get_name() != "api":
-            t.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await pool.close_all()
+    await ems.stop()          # Vorgaben freigeben -> Geräte zurück in Eigenregelung
+    await asyncio.gather(api_task, return_exceptions=True)
+
+
+def _cli(args) -> int:
+    from .auth import Auth
+    from .db import Database
+    boot, _ = load_boot(args.config)
+    db = Database(boot.database)
+    if args.cmd == "create-admin":
+        pw = args.password or getpass.getpass("Passwort (mind. 8 Zeichen): ")
+        auth = Auth(db)
+        row = db.one("SELECT id FROM users WHERE lower(username)=lower(?)", (args.username,))
+        try:
+            if row:
+                auth.update_user(row["id"], password=pw, role="admin")
+                print(f"Passwort von '{args.username}' gesetzt (Rolle: admin).")
+            else:
+                auth.create_user(args.username, pw, "admin")
+                print(f"Administrator '{args.username}' angelegt.")
+        except ValueError as exc:
+            print(f"Fehler: {exc}", file=sys.stderr)
+            return 1
+    elif args.cmd == "demo" and args.state == "status":
+        print("ein" if db.get_settings().get("system", {}).get("demo") else "aus")
+    elif args.cmd == "demo":
+        on = args.state == "on"
+        sysset = db.get_settings().get("system", {})
+        sysset["demo"] = on
+        db.set_setting("system", sysset)
+        print(f"Demo-Modus {'ein' if on else 'aus'} – wirksam nach: systemctl restart ems")
+    db.close()
+    return 0
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Energie-Management-System")
     ap.add_argument("-c", "--config", default="/etc/ems/config.yaml")
     ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
+    ca = sub.add_parser("create-admin", help="Administrator anlegen oder Passwort zurücksetzen")
+    ca.add_argument("username")
+    ca.add_argument("--password", help="ohne Angabe wird nachgefragt")
+    dm = sub.add_parser("demo", help="Demo-Modus ein-/ausschalten")
+    dm.add_argument("state", choices=["on", "off", "status"])
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     logging.getLogger("pymodbus").setLevel(logging.CRITICAL)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.cmd:
+        sys.exit(_cli(args))
     asyncio.run(amain(args.config))
 
 

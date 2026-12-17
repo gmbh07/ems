@@ -1,17 +1,36 @@
-"""REST-API, Web-Dashboard und Prometheus-Metriken."""
+"""REST-API, Weboberfläche und Prometheus-Metriken.
+
+Anmeldung:
+  * Weboberfläche: Sitzungs-Cookie (Rollen: admin = alles, viewer = nur lesen)
+  * Externe Systeme: Header X-API-Key (lesen + Vorgaben/Betriebsarten setzen)
+Schreibende Anfragen mit Cookie brauchen zusätzlich den Header X-Requested-With (CSRF-Schutz).
+"""
 from __future__ import annotations
 
+import os
+import tempfile
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+import secrets
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+from starlette.background import BackgroundTask
 
-from .control.controller import Controller
-from .drivers.profile_driver import list_profiles
+from . import __version__
+from .app import EmsApp
+from .drivers import catalog
+from .drivers.base import CANONICAL
+from .notify import SITE_METRICS
+from .recorder import energy_report, history
 
 STATIC = Path(__file__).resolve().parent / "static"
+COOKIE = "ems_session"
 
 
 class SetpointsIn(BaseModel):
@@ -32,73 +51,464 @@ class ModesIn(BaseModel):
     max_import_w: float | None = Field(None, ge=0)
 
 
-def create_app(ctrl: Controller, api_key: str | None = None, profile_dirs: list[str] | None = None) -> FastAPI:
-    app = FastAPI(title="EMS", version="0.1.0", description="Energie-Management-System")
+class LoginIn(BaseModel):
+    username: str
+    password: str
 
-    def auth(x_api_key: str | None = Header(default=None)):
-        if api_key and x_api_key != api_key:
-            raise HTTPException(401, "ungültiger API-Key")
 
+class UserIn(BaseModel):
+    username: str
+    password: str
+    role: Literal["admin", "viewer"] = "viewer"
+
+
+class UserUpdate(BaseModel):
+    password: str | None = None
+    role: Literal["admin", "viewer"] | None = None
+
+
+class PasswordIn(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class DeviceIn(BaseModel):
+    config: dict
+    replace_id: str | None = None
+
+
+class ModeIn(BaseModel):
+    mode: str
+
+
+class DiscoveryIn(BaseModel):
+    target: str
+    ports: list[int] = Field(default_factory=list)
+
+
+class AlertIn(BaseModel):
+    name: str = ""
+    device_id: str | None = None
+    metric: str
+    op: Literal[">", "<"] = ">"
+    threshold: float
+    hysteresis: float = 0.0
+    delay_s: float = 0.0
+    enabled: bool = True
+
+
+def _err(exc: Exception) -> HTTPException:
+    if isinstance(exc, ValidationError):
+        e = exc.errors()[0]
+        loc = ".".join(str(x) for x in e.get("loc", ()))
+        return HTTPException(422, f"{loc}: {e['msg']}" if loc else e["msg"])
+    return HTTPException(400, str(exc))
+
+
+def create_app(ems: EmsApp) -> FastAPI:
+    app = FastAPI(title="EMS", version=__version__, description="Energie-Management-System",
+                  docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
+    db, auth = ems.db, ems.auth
+
+    # ------------------------------------------------------------------ Berechtigungen
+    def principal(request: Request) -> dict | None:
+        key = request.headers.get("x-api-key")
+        if key:
+            if ems.api_key and secrets.compare_digest(key, ems.api_key):
+                return {"username": "api", "role": "api", "via": "key"}
+            raise HTTPException(401, "Ungültiger API-Key")
+        user = auth.user_for_token(request.cookies.get(COOKIE))
+        if user:
+            user = {**user, "via": "cookie"}
+            if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "ems":
+                raise HTTPException(403, "CSRF-Schutz: Header X-Requested-With fehlt")
+        return user
+
+    def viewer(request: Request) -> dict:
+        p = principal(request)
+        if not p:
+            raise HTTPException(401, "Bitte anmelden")
+        return p
+
+    def admin(request: Request) -> dict:
+        p = viewer(request)
+        if p["role"] != "admin":
+            raise HTTPException(403, "Nur für Administratoren")
+        return p
+
+    def operator(request: Request) -> dict:
+        """Admin oder externes System mit API-Key (Vorgaben, Betriebsarten)."""
+        p = viewer(request)
+        if p["role"] not in ("admin", "api"):
+            raise HTTPException(403, "Keine Berechtigung")
+        return p
+
+    def set_cookie(resp: Response, token: str, request: Request) -> None:
+        resp.set_cookie(COOKIE, token, max_age=30 * 86400, httponly=True, samesite="lax",
+                        secure=request.url.scheme == "https")
+
+    # ------------------------------------------------------------------ Oberfläche
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    @app.get("/api/status")
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    # ------------------------------------------------------------------ Anmeldung
+    @app.get("/api/auth/state")
+    def auth_state(request: Request):
+        try:
+            user = principal(request)
+        except HTTPException:
+            user = None
+        return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name,
+                "demo": ems.cfg.system.demo, "version": __version__}
+
+    @app.post("/api/auth/setup")
+    def auth_setup(body: UserIn, request: Request, response: Response):
+        if db.count_users() > 0:
+            raise HTTPException(409, "Es gibt bereits einen Administrator")
+        try:
+            auth.create_user(body.username, body.password, "admin")
+        except ValueError as exc:
+            raise _err(exc)
+        set_cookie(response, auth.login(body.username, body.password), request)
+        return {"ok": True}
+
+    @app.post("/api/auth/login")
+    def login(body: LoginIn, request: Request, response: Response):
+        token = auth.login(body.username, body.password)
+        if not token:
+            time.sleep(1)    # Brute-Force bremsen
+            raise HTTPException(401, "Benutzername oder Passwort falsch")
+        set_cookie(response, token, request)
+        return {"ok": True}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, response: Response):
+        tok = request.cookies.get(COOKIE)
+        if tok:
+            auth.logout(tok)
+        response.delete_cookie(COOKIE)
+        return {"ok": True}
+
+    @app.put("/api/auth/password")
+    def change_password(body: PasswordIn, user=Depends(viewer)):
+        if user.get("via") != "cookie":
+            raise HTTPException(400, "Nur für angemeldete Benutzer")
+        row = db.one("SELECT pw_hash FROM users WHERE id=?", (user["id"],))
+        from .auth import verify_password
+        if not row or not verify_password(body.old_password, row["pw_hash"]):
+            raise HTTPException(400, "Bisheriges Passwort ist falsch")
+        try:
+            auth.update_user(user["id"], password=body.new_password)
+        except ValueError as exc:
+            raise _err(exc)
+        return {"ok": True, "relogin": True}
+
+    # ------------------------------------------------------------------ Benutzer
+    @app.get("/api/users", dependencies=[Depends(admin)])
+    def users():
+        return auth.list_users()
+
+    @app.post("/api/users", dependencies=[Depends(admin)])
+    def add_user(body: UserIn):
+        try:
+            return {"id": auth.create_user(body.username, body.password, body.role)}
+        except ValueError as exc:
+            raise _err(exc)
+
+    @app.put("/api/users/{uid}", dependencies=[Depends(admin)])
+    def update_user(uid: int, body: UserUpdate):
+        try:
+            auth.update_user(uid, password=body.password or None, role=body.role)
+        except ValueError as exc:
+            raise _err(exc)
+        return {"ok": True}
+
+    @app.delete("/api/users/{uid}", dependencies=[Depends(admin)])
+    def delete_user(uid: int):
+        try:
+            auth.delete_user(uid)
+        except ValueError as exc:
+            raise _err(exc)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ Status
+    @app.get("/api/status", dependencies=[Depends(viewer)])
     def status():
-        return ctrl.status()
+        st = ems.ctrl.status()
+        st["site_name"] = ems.cfg.site.name
+        st["demo"] = ems.cfg.system.demo
+        st["alerts_active"] = [r for r in ems.alerts.rules if r["active"]]
+        return st
 
-    @app.get("/api/devices")
-    def devices():
-        return [d.to_dict() for d in ctrl.devices]
+    # ------------------------------------------------------------------ Geräte
+    @app.get("/api/catalog", dependencies=[Depends(viewer)])
+    def get_catalog():
+        return catalog(ems.profile_dirs)
 
-    @app.get("/api/devices/{dev_id}")
+    @app.get("/api/devices", dependencies=[Depends(viewer)])
+    def devices(include_deleted: bool = False):
+        return ems.devices_view(include_deleted)
+
+    @app.get("/api/devices/{dev_id}", dependencies=[Depends(viewer)])
     def device(dev_id: str):
-        for d in ctrl.devices:
-            if d.id == dev_id:
-                return {**d.to_dict(), "raw": d.driver.last}
+        for d in ems.devices_view(True):
+            if d["id"] == dev_id:
+                rt = ems._runtime(dev_id)
+                if rt:
+                    d["raw"] = {k: v for k, v in rt.driver.last.items() if isinstance(v, (int, float, str))}
+                return d
         raise HTTPException(404, "Gerät nicht gefunden")
 
-    @app.get("/api/profiles")
-    def profiles():
-        return list_profiles(profile_dirs)
+    @app.post("/api/devices", dependencies=[Depends(admin)])
+    async def add_device(body: DeviceIn):
+        try:
+            return {"id": await ems.add_device(body.config, body.replace_id)}
+        except (ValueError, ValidationError, FileNotFoundError) as exc:
+            raise _err(exc)
 
-    @app.get("/api/setpoints")
+    @app.put("/api/devices/{dev_id}", dependencies=[Depends(admin)])
+    async def update_device(dev_id: str, body: DeviceIn):
+        try:
+            await ems.update_device(dev_id, body.config)
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+        except (ValueError, ValidationError, FileNotFoundError) as exc:
+            raise _err(exc)
+        return {"ok": True}
+
+    @app.delete("/api/devices/{dev_id}", dependencies=[Depends(admin)])
+    async def delete_device(dev_id: str):
+        try:
+            await ems.delete_device(dev_id)
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+        return {"ok": True}
+
+    @app.put("/api/devices/{dev_id}/mode", dependencies=[Depends(admin)])
+    async def device_mode(dev_id: str, body: ModeIn):
+        try:
+            await ems.set_device_mode(dev_id, body.mode)
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        return {"ok": True}
+
+    @app.post("/api/devices/test", dependencies=[Depends(admin)])
+    async def test_device(body: DeviceIn):
+        """Verbindung prüfen: Gerät einmal lesen, ohne es anzulegen."""
+        from .device import Device
+        from .drivers import create_driver
+        from .modbus import ConnectionPool
+        pool = ConnectionPool()
+        try:
+            dc = ems.validate_device(body.config, "test")
+            dev = Device(dc, create_driver(dc, pool, ems.profile_dirs))
+            await dev.poll()
+            if not dev.state.online:
+                await dev.poll()
+            await dev.close()
+            return {"ok": dev.state.online, "error": dev.state.error, "values": dev.state.values,
+                    "vendor": dev.driver.vendor, "model": dev.driver.model, "kind": dev.kind,
+                    "capabilities": sorted(dev.driver.capabilities)}
+        except (ValueError, ValidationError, FileNotFoundError) as exc:
+            raise _err(exc)
+        finally:
+            await pool.close_all()
+
+    # ------------------------------------------------------------------ Discovery
+    @app.get("/api/discovery", dependencies=[Depends(admin)])
+    def discovery_status():
+        return ems.discovery.status()
+
+    @app.post("/api/discovery", dependencies=[Depends(admin)])
+    def discovery_start(body: DiscoveryIn):
+        try:
+            ems.discovery.start(body.target, body.ports)
+        except (ValueError, RuntimeError) as exc:
+            raise _err(exc)
+        return ems.discovery.status()
+
+    # ------------------------------------------------------------------ Einstellungen
+    @app.get("/api/settings", dependencies=[Depends(admin)])
+    def get_settings():
+        return ems.settings()
+
+    @app.put("/api/settings/{section}", dependencies=[Depends(admin)])
+    async def put_settings(section: str, body: dict):
+        try:
+            return await ems.set_settings(section, body)
+        except KeyError:
+            raise HTTPException(404, "Unbekannter Abschnitt")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+
+    # ------------------------------------------------------------------ Statistik
+    def _range(start: str | None, end: str | None, default_days: int = 1) -> tuple[float, float]:
+        tz = ZoneInfo(ems.cfg.site.timezone)
+        now = datetime.now(tz)
+
+        def parse(s):
+            d = datetime.fromisoformat(s)
+            return d if d.tzinfo else d.replace(tzinfo=tz)
+
+        e = parse(end) if end else now
+        s = parse(start) if start else (now.replace(hour=0, minute=0, second=0, microsecond=0)
+                                         - timedelta(days=default_days - 1))
+        return s.timestamp(), e.timestamp()
+
+    @app.get("/api/energy", dependencies=[Depends(viewer)])
+    async def energy(start: str | None = None, end: str | None = None,
+                     group: Literal["hour", "day", "month", "year"] = "hour"):
+        s, e = _range(start, end)
+        ems.recorder.flush()
+        return await db.run(energy_report, db, s, e, group, ems.cfg.site.timezone)
+
+    @app.get("/api/history", dependencies=[Depends(viewer)])
+    async def get_history(keys: str = Query(..., description="Kommagetrennte Schlüssel"),
+                          start: str | None = None, end: str | None = None):
+        s, e = _range(start, end)
+        klist = [k for k in keys.split(",") if k][:20]
+        res = await db.run(history, db, klist, s, e)
+        if res["step"] == 300:     # laufendes 5-Minuten-Intervall ergänzen
+            for k, (ts, avg, mn, mx) in ems.recorder.current(klist).items():
+                ser = res["series"][k]
+                if s <= ts < e and (not ser["t"] or ser["t"][-1] < ts):
+                    ser["t"].append(ts); ser["avg"].append(avg); ser["min"].append(mn); ser["max"].append(mx)
+        return res
+
+    @app.get("/api/series", dependencies=[Depends(viewer)])
+    def series_keys():
+        """Verfügbare Verläufe mit Beschriftung (auch von gelöschten Geräten)."""
+        names = db.series_names()
+        rows = db.query("SELECT DISTINCT key FROM series")
+        out = []
+        for r in rows:
+            k = r["key"]
+            if k.startswith("dev:"):
+                _, sid, rest = k.split(":", 2)
+                info = names.get(sid, {"name": sid, "deleted": True})
+                metric = rest[2:] if rest.startswith("m:") else rest
+                out.append({"key": k, "device": info["name"], "deleted": info.get("deleted", False),
+                            "metric": metric})
+            else:
+                out.append({"key": k, "device": "Anlage", "deleted": False, "metric": k[5:]})
+        return sorted(out, key=lambda x: (x["device"] != "Anlage", x["deleted"], x["device"], x["metric"]))
+
+    # ------------------------------------------------------------------ Alarme & Ereignisse
+    @app.get("/api/alerts", dependencies=[Depends(viewer)])
+    def get_alerts():
+        return {"rules": ems.alerts.rules, "site_metrics": SITE_METRICS, "metrics": CANONICAL}
+
+    @app.post("/api/alerts", dependencies=[Depends(admin)])
+    def add_alert(body: AlertIn):
+        db.execute("INSERT INTO alerts(name,device_id,metric,op,threshold,hysteresis,delay_s,enabled) "
+                   "VALUES(?,?,?,?,?,?,?,?)", (body.name, body.device_id, body.metric, body.op, body.threshold,
+                                                body.hysteresis, body.delay_s, int(body.enabled)))
+        ems.alerts.reload()
+        return {"ok": True}
+
+    @app.put("/api/alerts/{aid}", dependencies=[Depends(admin)])
+    def update_alert(aid: int, body: AlertIn):
+        db.execute("UPDATE alerts SET name=?, device_id=?, metric=?, op=?, threshold=?, hysteresis=?, delay_s=?, "
+                   "enabled=?, active=0 WHERE id=?", (body.name, body.device_id, body.metric, body.op,
+                                                       body.threshold, body.hysteresis, body.delay_s,
+                                                       int(body.enabled), aid))
+        ems.alerts.reload()
+        return {"ok": True}
+
+    @app.delete("/api/alerts/{aid}", dependencies=[Depends(admin)])
+    def delete_alert(aid: int):
+        db.execute("DELETE FROM alerts WHERE id=?", (aid,))
+        ems.alerts.reload()
+        return {"ok": True}
+
+    @app.get("/api/events", dependencies=[Depends(viewer)])
+    def events(limit: int = Query(100, le=1000)):
+        return db.query("SELECT * FROM events ORDER BY ts DESC LIMIT ?", (limit,))
+
+    @app.post("/api/notify/test", dependencies=[Depends(admin)])
+    async def notify_test():
+        res = await ems.notifier.send_now("Testnachricht", "Die Benachrichtigung funktioniert.", "info")
+        if not res:
+            raise HTTPException(400, "Kein Benachrichtigungskanal aktiviert")
+        return res
+
+    # ------------------------------------------------------------------ System
+    @app.get("/api/system", dependencies=[Depends(admin)])
+    def system():
+        size = 0
+        try:
+            size = os.path.getsize(ems.boot.database)
+        except OSError:
+            pass
+        return {"version": __version__, "uptime_s": round(time.time() - ems.started_at),
+                "database": ems.boot.database, "database_size": size, "demo": ems.cfg.system.demo,
+                "api_key": ems.api_key, "devices": len(ems.devices),
+                "cycle_ms": round(ems.ctrl.last_cycle_ms, 1)}
+
+    @app.post("/api/system/api_key", dependencies=[Depends(admin)])
+    async def new_api_key():
+        data = ems.cfg.system.model_dump()
+        data["api_key"] = secrets.token_urlsafe(24)
+        await ems.set_settings("system", data)
+        return {"api_key": data["api_key"]}
+
+    @app.get("/api/system/backup", dependencies=[Depends(admin)])
+    async def backup():
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        await db.run(db.backup, path)
+        name = f"ems-backup-{datetime.now().strftime('%Y%m%d-%H%M')}.db"
+        return FileResponse(path, filename=name, media_type="application/octet-stream",
+                            background=BackgroundTask(os.unlink, path))
+
+    # ------------------------------------------------------------------ Vorgaben (externe Systeme)
+    @app.get("/api/setpoints", dependencies=[Depends(viewer)])
     def get_setpoints():
-        return ctrl.external.to_dict(ctrl.cfg.external.timeout_s)
+        return ems.ctrl.external.to_dict(ems.cfg.external.timeout_s)
 
-    @app.post("/api/setpoints", dependencies=[Depends(auth)])
+    @app.post("/api/setpoints", dependencies=[Depends(operator)])
     def set_setpoints(sp: SetpointsIn):
         """Externe Vorgaben setzen. Nur übergebene Felder werden geändert. Sie verfallen nach external.timeout_s
         und müssen deshalb regelmäßig erneut gesendet werden."""
         for k, v in sp.model_dump(exclude_unset=True).items():
-            ctrl.external.set(k, v, "rest")
-        return ctrl.external.to_dict(ctrl.cfg.external.timeout_s)
+            ems.ctrl.external.set(k, v, "rest")
+        return ems.ctrl.external.to_dict(ems.cfg.external.timeout_s)
 
-    @app.delete("/api/setpoints", dependencies=[Depends(auth)])
+    @app.delete("/api/setpoints", dependencies=[Depends(operator)])
     def clear_setpoints():
-        ctrl.external.clear()
+        ems.ctrl.external.clear()
         return {}
 
-    @app.put("/api/modes", dependencies=[Depends(auth)])
+    @app.put("/api/modes", dependencies=[Depends(operator)])
     def set_modes(m: ModesIn):
-        """Betriebsarten zur Laufzeit ändern (nicht persistent – dauerhaft in config.yaml eintragen)."""
-        ctrl.update_modes(**m.model_dump(exclude_unset=True))
-        return ctrl.status()["modes"]
+        """Betriebsarten ändern (werden gespeichert)."""
+        ems.ctrl.update_modes(**m.model_dump(exclude_unset=True))
+        ems.persist_modes()
+        return ems.ctrl.status()["modes"]
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def metrics():
+    def metrics(request: Request):
+        if not ems.cfg.system.public_metrics:
+            viewer(request)
         lines = []
 
         def g(name, value, labels=""):
-            if value is not None:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
                 lines.append(f"ems_{name}{{{labels}}} {float(value)}")
 
-        for k in ("grid_power", "pv_power", "battery_power", "battery_soc", "load_power", "inverter_ac_power"):
+        ctrl = ems.ctrl
+        for k in ("grid_power", "pv_power", "battery_power", "battery_soc", "load_power", "inverter_ac_power",
+                  "ev_power", "heater_power"):
             g(f"site_{k}", ctrl.site.get(k))
         g("target_pv_limit_total_w", ctrl.targets.get("pv_limit_total_w"))
         g("target_battery_total_w", ctrl.targets.get("battery_total_w"))
         for d in ctrl.devices:
-            lab = f'device="{d.id}"'
+            lab = f'device="{d.id}",name="{d.name.replace(chr(34), "")}"'
             g("device_online", 1 if d.state.online else 0, lab)
             for k, v in d.state.values.items():
                 g(f"device_{k}", v, lab)

@@ -9,6 +9,10 @@ Ablauf pro Zyklus:
      Batterieänderung wird berücksichtigt, damit Batterie und PV-Regelung nicht gegeneinander arbeiten.
      Dann Aufteilung auf alle steuerbaren Wechselrichter
   5. Schreiben (mit Totband und zyklischem Auffrischen)
+
+Steuerbare Verbraucher (Wallboxen, Heizstäbe, Schalter) und das Lastmanagement je Zähler werden in
+control/flex.py berechnet, bevor Batterie und PV geregelt werden. Ihre erwartete Leistungsänderung
+fließt in beide Regelkreise ein.
 """
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ import time
 from ..config import Config
 from ..device import Device
 from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv
+from .flex import FlexController, FlexResult
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +75,11 @@ class Controller:
         self._last_batt_total: float | None = None
         self._batt_charge_reserve = 0.0   # freie Ladeleistung der Speicher (für die PV-Regelung)
         self._stop = asyncio.Event()
+        self.lock = asyncio.Lock()        # Geräteliste nur zwischen zwei Zyklen ändern
+        self.flex_ctl = FlexController()
+        self.flex = FlexResult()
+        self.hooks: list = []             # Aufrufe nach jedem Zyklus: hook(ctrl, dt)
+        self._last_cycle_ts: float | None = None
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -78,7 +88,8 @@ class Controller:
         while not self._stop.is_set():
             t0 = time.monotonic()
             try:
-                await self.cycle()
+                async with self.lock:
+                    await self.cycle()
             except Exception:
                 log.exception("Fehler im Regelzyklus")
             self.last_cycle_ms = (time.monotonic() - t0) * 1000
@@ -91,13 +102,15 @@ class Controller:
     async def stop(self) -> None:
         self._stop.set()
         log.info("Gebe alle Vorgaben frei ...")
-        await asyncio.gather(*(d.release_all() for d in self.devices), return_exceptions=True)
+        async with self.lock:
+            await asyncio.gather(*(d.release_all() for d in self.devices), return_exceptions=True)
 
     async def cycle(self) -> None:
         await asyncio.gather(*(d.poll() for d in self.devices))
         self.site = self._site_values()
-        batt_targets, batt_delta = self._battery_targets()
-        pv_targets = self._pv_targets(batt_delta)
+        self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed())
+        batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
+        pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
         pc, bc = self.cfg.pv_control, self.cfg.battery_control
         jobs = []
         for d in self.devices:
@@ -105,20 +118,45 @@ class Controller:
                 jobs.append(d.apply_pv_limit(pv_targets[d.id], pc.deadband_w, pc.refresh_s))
             if d.id in batt_targets:
                 jobs.append(d.apply_battery(batt_targets[d.id], bc.deadband_w, bc.refresh_s))
+        for p in self.flex.plans:
+            if p.params is not None:
+                main = p.params.get("watts", 0)
+                jobs.append(p.device.apply(p.control, p.params, 50.0 if isinstance(main, (int, float)) else 0.0))
         await asyncio.gather(*jobs)
         self.cycle_count += 1
+        now = time.monotonic()
+        dt = 0.0 if self._last_cycle_ts is None else now - self._last_cycle_ts
+        self._last_cycle_ts = now
+        for hook in list(self.hooks):
+            try:
+                hook(self, dt)
+            except Exception:
+                log.exception("Fehler in %s", getattr(hook, "__qualname__", hook))
+
+    def _curtailed(self) -> float:
+        """Geschätzte abgeregelte PV-Leistung (Wechselrichter, die an ihrer Vorgabe anliegen)."""
+        total = 0.0
+        for d in self.devices:
+            lim = d.pv_sp.value if d.can_limit_pv else None
+            rated = d.rated_power
+            if lim is None or not rated or lim >= rated * 0.98:
+                continue
+            if d.pv_basis >= lim * 0.9 - 100:
+                total += max(0.0, rated - d.pv_basis)
+        return total
 
     # ------------------------------------------------------------------ Anlagenwerte
     def _site_values(self) -> dict:
         online = [d for d in self.devices if d.state.online]
-        meters = [d for d in online if d.cfg.grid_meter and d.v("grid_power") is not None]
+        meters = [d for d in online if d.cfg.grid_meter and d.meter_power is not None]
         configured_meters = [d for d in self.devices if d.cfg.grid_meter]
-        grid = sum(d.v("grid_power") for d in meters) if meters and len(meters) == len(configured_meters) else None
+        grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
         gens = [d for d in online if d.kind in ("inverter", "hybrid")]
+        loads = {k: sum(d.load_power for d in online if d.kind == k) for k in ("wallbox", "heater", "switch")}
         pv = sum(d.v("pv_power") if d.v("pv_power") is not None
                  else (d.v("ac_power") or 0) if d.kind == "inverter" else 0 for d in gens)
         ac = sum(d.v("ac_power") or 0 for d in gens)
-        batts = [d for d in online if d.v("battery_power") is not None]
+        batts = [d for d in online if d.v("battery_power") is not None and d.kind != "meter"]
         batt = sum(d.v("battery_power") for d in batts)
         socs = [(d.v("battery_soc"), d.cfg.battery.capacity_wh or d.max_charge or 1)
                 for d in online if d.v("battery_soc") is not None]
@@ -130,13 +168,17 @@ class Controller:
             "battery_power": batt if batts else None,
             "battery_soc": soc,
             "load_power": (grid + ac) if grid is not None else None,
+            "ev_power": loads["wallbox"],
+            "heater_power": loads["heater"],
+            "switch_power": loads["switch"],
             "devices_online": len(online),
             "devices_total": len(self.devices),
             "timestamp": time.time(),
         }
 
     # ------------------------------------------------------------------ Batterie
-    def _battery_targets(self) -> tuple[dict[str, float | None], float]:
+    def _battery_targets(self, flex_delta: float = 0.0, block_discharge: bool = False
+                         ) -> tuple[dict[str, float | None], float]:
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
         ctrl = [d for d in self.devices if d.can_control_battery]
         all_batt = [d for d in self.devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
@@ -149,6 +191,8 @@ class Controller:
 
         actual = sum(d.v("battery_power") or 0 for d in ctrl)
         grid = self.site.get("grid_power")
+        if grid is not None:
+            grid += flex_delta          # erwartete Änderung durch Wallboxen/Heizstäbe/Schalter
         total: float | None
 
         if bc.mode == "fixed":
@@ -190,6 +234,9 @@ class Controller:
             over = -(grid + (total - actual)) - self.cfg.site.max_export_w
             if over > 0:
                 total += over
+
+        if block_discharge and total < 0:
+            total = 0.0                 # Hausspeicher nicht in das Elektroauto entladen (buffer_soc)
 
         units = [BatteryUnit(d.id, d.v("battery_soc"), d.cfg.battery.min_soc, d.cfg.battery.max_soc,
                              d.max_charge, d.max_discharge) for d in ctrl]
@@ -252,6 +299,10 @@ class Controller:
                 # Freie Ladeleistung der Speicher als Zusatz-Spielraum (in Schritten), sonst blockieren sich
                 # Batterie (hält Netz auf 0) und PV-Regelung (sieht keinen Spielraum) gegenseitig
                 headroom += min(self._batt_charge_reserve, pc.ramp_up_w)
+                # Entlädt der Speicher, während PV abgeregelt ist, soll PV die Entladung ersetzen
+                batt_now = self.site.get("battery_power") or 0.0
+                headroom += max(0.0, -(batt_now + batt_delta))
+                # Verbraucher bekommen abgeregelte PV über die Überschussschätzung (flex.py, _curtailed)
                 limits.append(actual + pc.gain * headroom)
 
         if not limits:
@@ -297,6 +348,8 @@ class Controller:
                 "max_import_w": self.cfg.site.max_import_w,
             },
             "external": self.external.to_dict(self.cfg.external.timeout_s),
+            "flex": {"surplus_w": self.flex.surplus_w, "delta_w": round(self.flex.delta_w),
+                     "reserve_w": round(self.flex.reserve_w), "limits": self.flex.limits},
             "cycle": {"count": self.cycle_count, "duration_ms": round(self.last_cycle_ms, 1)},
             "devices": [d.to_dict() for d in self.devices],
         }

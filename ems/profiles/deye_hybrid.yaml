@@ -3,6 +3,7 @@ name: Deye/Sunsynk 3P Hybrid
 vendor: Deye
 kind: hybrid
 verified: false
+source: "Deye/Sunsynk Community-Registerlisten"
 defaults:
   unit_id: 1
   word_order: big

@@ -1,0 +1,36 @@
+# Webasto Unite / Vestel EVC04 / Hyundai u. a. (Vestel-Plattform), Modbus TCP Unit 255
+name: Webasto Unite / Vestel EVC04
+vendor: Vestel
+kind: wallbox
+verified: false
+source: "evcc charger/vestel.go"
+hint: "Lastmanagement im Gerät auf 'Modbus TCP' stellen. Die Box benötigt ein regelmäßiges Lebenszeichen."
+phase_switch: true
+defaults: {unit_id: 255, port: 502, word_order: big}
+points:
+  phases_n:   {addr: 404, type: u16, fc: input}
+  charge_st:  {addr: 1001, type: u16, fc: input}
+  cable_st:   {addr: 1004, type: u16, fc: input}
+  p:          {addr: 1020, type: u32, fc: input}
+  e:          {addr: 1036, type: u32, fc: input, scale: 100}
+  e_session:  {addr: 1502, type: u32, fc: input}
+  amps:       {addr: 5004, type: u16}
+values:
+  status: "2 if cable_st >= 2 and charge_st == 1 else 1 if cable_st >= 2 else 0"
+  power: p
+  energy_total_wh: e
+  session_energy_wh: e_session
+  max_current: amps
+  enabled: "1 if amps > 0 else 0"
+  phases: "1 if phases_n == 0 else 3"
+controls:
+  charge:
+    write:
+      - {addr: 6000, type: u16, value: 1, fc: 6}
+      - {addr: 405, type: u16, value: "0 if phases == 1 else 1", fc: 6, when: "phases > 0"}
+      - {addr: 5004, type: u16, value: "amps if enabled else 0", fc: 6}
+    release:
+      - {addr: 6000, type: u16, value: 1, fc: 6}
+    refresh_s: 10
+discovery:
+  - {port: 502, unit_ids: [255], read: {addr: 1004, type: u16, fc: input}, match: "value <= 3"}

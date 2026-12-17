@@ -329,7 +329,7 @@ create_vm() {
   run qm create "$VMID" --name "$HN" --machine "$MACHINE" --cpu "$CPU_TYPE" --cores "$CORES" \
     --memory "$RAM" --ostype l26 --scsihw virtio-scsi-single --agent enabled=1 \
     --net0 "$net0" --serial0 socket --vga serial0 --onboot 1 --tags ems \
-    --description "<b>EMS – Energie-Management-System</b><br>Dashboard: Port ${EMS_PORT}<br>Einstellungen in der VM: <code>sudo ems-setup</code><br>Quelle: ${REPO_URL}"
+    --description "<b>EMS – Energie-Management-System</b><br>Oberfläche: Port ${EMS_PORT}<br>Wartung in der VM: <code>sudo ems-setup</code><br>Quelle: ${REPO_URL}"
   VM_CREATED=1
   run qm set "$VMID" --scsi0 "${STORAGE}:0,import-from=${IMG},${disk_opts}" >/dev/null
   run qm resize "$VMID" scsi0 "${DISK}G" >/dev/null
@@ -418,7 +418,7 @@ else
   header_info; msg_ok "Erweiterte Einstellungen"
   advanced_settings
 fi
-if ask_yesno "Demo-Modus" "Demo-Modus aktivieren?\n\nDann läuft zusätzlich ein Anlagensimulator (PV-WR, Hybrid-WR mit Batterie, Netzzähler), damit du das EMS ohne echte Geräte ausprobieren kannst. Lässt sich später mit 'sudo ems-setup' abschalten." no; then
+if ask_yesno "Demo-Modus" "Demo-Modus aktivieren?\n\nDann stellt ein eingebauter Simulator eine Beispielanlage bereit (PV, Speicher, Wallbox, Heizstab, Unterzähler), damit du das EMS ohne echte Geräte ausprobieren kannst. Lässt sich später in der Weboberfläche unter System abschalten." no; then
   DEMO=yes
 fi
 [[ -z "$CIPASS" ]] && { CIPASS="$(random_password)"; PASS_GENERATED=1; }
@@ -438,11 +438,11 @@ echo
 printf ' %s🎉 Fertig!%s\n\n' "$GN" "$CL"
 setting "VM:" "$VMID ($HN)"
 if [[ -n "${VM_IP:-}" ]]; then
-  setting "Dashboard:" "http://${VM_IP}:${EMS_PORT}/"
-  setting "API-Doku:" "http://${VM_IP}:${EMS_PORT}/docs"
+  setting "Oberfläche:" "http://${VM_IP}:${EMS_PORT}/   (beim ersten Aufruf Admin-Konto anlegen)"
+  setting "API-Doku:" "http://${VM_IP}:${EMS_PORT}/api/docs"
   setting "SSH:" "ssh ${CIUSER}@${VM_IP}"
 elif [[ "$START" == yes ]]; then
-  setting "Dashboard:" "http://<IP der VM>:${EMS_PORT}/"
+  setting "Oberfläche:" "http://<IP der VM>:${EMS_PORT}/"
 else
   setting "Start:" "qm start $VMID   (EMS wird beim ersten Start installiert)"
 fi
@@ -450,6 +450,6 @@ setting "Benutzer:" "$CIUSER"
 if [[ "$PASS_GENERATED" == 1 ]]; then
   setting "Passwort:" "$CIPASS   (bitte notieren! Änderbar unter VM → Cloud-Init)"
 fi
-setting "Einstellungen:" "in der VM: sudo ems-setup"
-setting "Konfiguration:" "in der VM: /etc/ems/config.yaml"
+setting "Einstellungen:" "in der Weboberfläche (Geräte, Regelung, Benutzer)"
+setting "Wartung:" "in der VM: sudo ems-setup (Update, Port, Passwort zurücksetzen)"
 echo

@@ -1,0 +1,40 @@
+# Janitza UMG 604/605/96RM/96-PA/509/512 und B-Serie (Modbus TCP Port 502)
+# Holding-Register ab 19000, Float32; Zählerstände in Wh
+name: Janitza UMG / B-Serie
+vendor: Janitza
+kind: meter
+verified: false
+source: "Registerkarte aus mbmd/evcc (janitza), Janitza Modbus-Adressliste 19000ff"
+hint: "Als Netzanschluss- oder Unterzähler."
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u1: {addr: 19000, type: f32}
+  u2: {addr: 19002, type: f32}
+  u3: {addr: 19004, type: f32}
+  i1: {addr: 19012, type: f32}
+  i2: {addr: 19014, type: f32}
+  i3: {addr: 19016, type: f32}
+  p1: {addr: 19020, type: f32}
+  p2: {addr: 19022, type: f32}
+  p3: {addr: 19024, type: f32}
+  p:  {addr: 19026, type: f32}
+  f:  {addr: 19050, type: f32}
+  e_import: {addr: 19068, type: f32}
+  e_export: {addr: 19076, type: f32}
+values:
+  power: p
+  grid_power: p
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  power_l1: p1
+  power_l2: p2
+  power_l3: p3
+  frequency: f
+  energy_import_wh: e_import
+  energy_export_wh: e_export
+discovery:
+  - {port: 502, unit_ids: [1], read: {addr: 19000, type: f32}, match: "value > 180 and value < 270"}

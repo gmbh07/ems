@@ -1,4 +1,6 @@
-# Konfiguration für den Simulator: python -m sim.simulator  &  python -m ems -c config/sim.yaml
+# Externer Simulator: python -m sim.simulator  &  python -m ems -c config/sim.yaml
+# (Einfacher: Demo-Modus in der Oberfläche unter System – der Simulator läuft dann im EMS.)
+database: ./sim.db
 site:
   control_interval_s: 1
   max_export_w: 0            # Nulleinspeisung

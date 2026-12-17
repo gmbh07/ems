@@ -3,6 +3,8 @@ name: Eastron SDM630 Zähler
 vendor: Eastron
 kind: meter
 verified: false
+source: "Eastron SDM630 Modbus-Protokoll"
+hint: "RS485 über Modbus-TCP-Gateway."
 defaults:
   unit_id: 1
   word_order: big

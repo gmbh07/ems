@@ -1,0 +1,133 @@
+"""Wallbox-, Heizstab- und Schalter-Logik sowie Lastmanagement (ohne Hardware)."""
+from ems.config import DeviceConfig, SiteConfig
+from ems.control.flex import FlexController
+from ems.device import Device
+from ems.drivers.base import Driver
+
+
+class FakeDriver(Driver):
+    def __init__(self, kind, caps, phase_switch=False):
+        super().__init__({})
+        self.kind = kind
+        self.capabilities = set(caps)
+        self.supports_phase_switch = phase_switch
+
+    async def read(self):
+        return {}
+
+
+def dev(id_, kind, values, **cfg):
+    caps = {"wallbox": ["charge"], "heater": ["power"], "switch": ["switch"], "meter": []}[kind]
+    d = Device(DeviceConfig(id=id_, driver="x", host="h", kind=kind, **cfg),
+               FakeDriver(kind, caps, phase_switch=cfg.get("loadpoint", {}).get("phase_switching", False)))
+    d.state.online = True
+    d.state.values = values
+    return d
+
+
+SITE = SiteConfig()
+
+
+def plan_of(res, dev_id):
+    return next(p for p in res.plans if p.device.id == dev_id)
+
+
+def test_wallbox_pv_starts_after_delay_and_stops():
+    wb = dev("wb", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "pv", "enable_delay_s": 60,
+                                                                     "disable_delay_s": 120})
+    fc = FlexController()
+    site = {"grid_power": -6000, "battery_power": 0, "battery_soc": 50}
+    assert plan_of(fc.compute([wb], site, SITE, now=0), "wb").params["enabled"] is False
+    assert plan_of(fc.compute([wb], site, SITE, now=30), "wb").params["enabled"] is False
+    p = plan_of(fc.compute([wb], site, SITE, now=61), "wb")
+    assert p.params["enabled"] is True and p.params["amps"] == 8      # 6000 W / 690 V = 8,7 A
+    # Überschuss bricht ein -> erst nach disable_delay aus
+    wb.state.values = {"status": 2, "power": 5520}
+    site = {"grid_power": 4000, "battery_power": 0, "battery_soc": 50}
+    assert plan_of(fc.compute([wb], site, SITE, now=100), "wb").params["enabled"] is True
+    assert plan_of(fc.compute([wb], site, SITE, now=221), "wb").params["enabled"] is False
+
+
+def test_wallbox_modes_now_minpv_and_no_car():
+    fc = FlexController()
+    site = {"grid_power": 500, "battery_power": 0, "battery_soc": 50}
+    now = dev("a", "wallbox", {"status": 1}, loadpoint={"mode": "now", "max_current": 16})
+    minpv = dev("b", "wallbox", {"status": 1}, loadpoint={"mode": "minpv", "min_current": 6})
+    nocar = dev("c", "wallbox", {"status": 0}, loadpoint={"mode": "now"})
+    res = fc.compute([now, minpv, nocar], site, SITE, now=0)
+    assert plan_of(res, "a").params == {"enabled": True, "amps": 16, "phases": 0}
+    assert plan_of(res, "b").params["amps"] == 6 and plan_of(res, "b").params["enabled"]
+    assert plan_of(res, "c").params["enabled"] is False
+    assert res.block_battery_discharge     # buffer_soc 100: Hausspeicher nicht ins Auto entladen
+
+
+def test_phase_switching_to_one_phase_with_small_surplus():
+    wb = dev("wb", "wallbox", {"status": 1, "power": 0},
+             loadpoint={"mode": "pv", "phase_switching": True, "enable_delay_s": 0})
+    fc = FlexController()
+    site = {"grid_power": -2000, "battery_power": 0, "battery_soc": 50}   # 2 kW < 3 x 6 A, aber > 1 x 6 A
+    p = None
+    for t in (0, 1, 2):
+        p = plan_of(fc.compute([wb], site, SITE, now=t), "wb")
+    assert p.params["phases"] == 1 and p.params["enabled"]
+    assert 8 <= p.params["amps"] <= 9
+
+
+def test_priority_and_battery_priority_soc():
+    wb = dev("wb", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "pv", "priority": 5, "enable_delay_s": 0})
+    heat = dev("h", "heater", {"power": 0, "temperature": 50}, heater={"mode": "pv", "max_power_w": 3000, "priority": 3})
+    fc = FlexController()
+    # 2 kW Einspeisung + Speicher lädt 3 kW: ab priority_soc darf die Ladeleistung umgeleitet werden
+    site = {"grid_power": -2000, "battery_power": 3000, "battery_soc": 60}
+    res = fc.compute([wb, heat], site, SiteConfig(priority_soc=50), now=0)
+    assert res.surplus_w == 5000
+    assert plan_of(res, "wb").params["enabled"]
+    # unter priority_soc bekommt der Speicher Vorrang: nur die Einspeisung ist Überschuss
+    res = FlexController().compute([wb, heat], {**site, "battery_soc": 40}, SiteConfig(priority_soc=50), now=0)
+    assert res.surplus_w == 2000
+    assert plan_of(res, "h").params["watts"] == 2000
+
+
+def test_heater_temperature_limit_and_stages():
+    heat = dev("h", "heater", {"power": 0, "temperature": 80}, heater={"mode": "on", "max_temp_c": 75})
+    fc = FlexController()
+    assert plan_of(fc.compute([heat], {"grid_power": 0}, SITE, now=0), "h").params["watts"] == 0
+    heat.state.values = {"power": 0, "temperature": 74}       # Hysterese 2 K
+    assert plan_of(fc.compute([heat], {"grid_power": 0}, SITE, now=1), "h").params["watts"] == 0
+    heat.state.values = {"power": 0, "temperature": 70}
+    assert plan_of(fc.compute([heat], {"grid_power": 0}, SITE, now=2), "h").params["watts"] == 3000
+
+    relay = dev("r", "heater", {"power": 0}, heater={"mode": "pv", "stages_w": [1000, 1000, 1000],
+                                                     "enable_delay_s": 0, "disable_delay_s": 0})
+    fc = FlexController()
+    p = plan_of(fc.compute([relay], {"grid_power": -2500}, SITE, now=0), "r")
+    assert p.params == {"watts": 2000, "stage": 2}
+
+
+def test_load_management_sheds_lowest_priority_first():
+    meter = dev("m", "meter", {"power": 20000, "current_l1": 30, "current_l2": 28, "current_l3": 28},
+                meter={"role": "sub", "limit_a": 32})
+    wb = dev("wb", "wallbox", {"status": 2, "power": 11040}, parent_meter="m",
+             loadpoint={"mode": "now", "priority": 5})
+    heat = dev("h", "heater", {"power": 0}, parent_meter="m", heater={"mode": "on", "max_power_w": 3000, "priority": 3})
+    sw = dev("s", "switch", {"enabled": 1}, parent_meter="m", switch={"mode": "on", "power_w": 2000, "priority": 1})
+    fc = FlexController()
+    res = fc.compute([meter, wb, heat, sw], {"grid_power": 15000}, SITE, now=0)
+    # Heizstab würde L1 um 13 A erhöhen -> zuerst der Schalter (Prio 1) aus, dann der Heizstab gedrosselt
+    assert plan_of(res, "s").params == {"on": False}
+    assert plan_of(res, "h").planned_w < 3000
+    assert plan_of(res, "wb").params["amps"] == 16
+    assert res.limits["m"]["limiting"] is True
+    # abgeschalteter Schalter bleibt für min_off_s gesperrt
+    res = fc.compute([meter, wb, heat, sw], {"grid_power": 0}, SITE, now=10)
+    assert plan_of(res, "s").params == {"on": False}
+
+
+def test_grid_limit_throttles_wallbox_to_minimum():
+    grid = dev("g", "meter", {"power": 20000}, meter={"role": "grid", "limit_w": 22000})
+    wb = dev("wb", "wallbox", {"status": 2, "power": 4140, "current_l1": 6, "current_l2": 6, "current_l3": 6},
+             loadpoint={"mode": "now", "max_current": 16})
+    fc = FlexController()
+    p = plan_of(fc.compute([grid, wb], {"grid_power": 20000}, SITE, now=0), "wb")
+    # 2 kW Reserve bis zur Grenze -> 4140 + 2000 W = 8,9 A
+    assert p.params["enabled"] and p.params["amps"] == 8

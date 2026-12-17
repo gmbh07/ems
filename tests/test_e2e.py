@@ -43,7 +43,7 @@ async def run_for(cfg, plant, seconds):
 
 async def test_zero_export_with_full_battery():
     # Batterie voll -> PV muss abgeregelt werden, damit nicht eingespeist wird
-    plant = Plant(soc=96)
+    plant = Plant(soc=96, car=False)
     ctrl, devices = await run_for(make_cfg(), plant, 8)
     assert all(d.state.online for d in devices)
     assert "pv_limit" in devices[0].driver.capabilities
@@ -53,7 +53,7 @@ async def test_zero_export_with_full_battery():
 
 async def test_self_consumption_charges_battery():
     # Überschuss (~2-3 kW) kleiner als max. Ladeleistung -> Batterie nimmt alles auf, Netz ~ 0
-    plant = Plant(soc=40, pv1_peak=3000, pv2_peak=2500)
+    plant = Plant(soc=40, pv1_peak=3000, pv2_peak=2500, car=False)
     ctrl, devices = await run_for(make_cfg(pv_control={"mode": "off"}), plant, 8)
     assert plant.hyb_batt > 1000, "Batterie sollte PV-Überschuss laden"
     assert abs(plant.grid) < 600, f"Netzleistung sollte ~0 sein: {plant.grid:.0f} W"
@@ -61,14 +61,14 @@ async def test_self_consumption_charges_battery():
 
 async def test_zero_export_and_self_consumption_combined():
     # PV-Überschuss > Ladeleistung: Batterie lädt mit Maximum, Rest wird abgeregelt, Netz ~ 0
-    plant = Plant(soc=50)
+    plant = Plant(soc=50, car=False)
     ctrl, devices = await run_for(make_cfg(pv_control={"ramp_up_w": 800}), plant, 12)
     assert plant.hyb_batt > 4000, f"Batterie sollte voll laden: {plant.hyb_batt:.0f} W"
     assert -400 < plant.grid < 600, f"Netz: {plant.grid:.0f} W"
 
 
 async def test_external_setpoints_and_release():
-    plant = Plant(soc=50)
+    plant = Plant(soc=50, car=False)
     cfg = make_cfg(site={"max_export_w": None}, pv_control={"mode": "external"},
                    battery_control={"mode": "external"})
     srv, phys = await serve(PORT, plant, "127.0.0.1")

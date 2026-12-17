@@ -1,0 +1,819 @@
+// EMS-Weboberfläche (Preact + htm, ohne Build-Schritt)
+import { html, render, useState, useEffect, useRef, useMemo, useCallback } from "./vendor/preact-htm.mjs";
+import uPlot from "./vendor/uplot.mjs";
+
+// ====================================================================== Hilfen
+const api = async (path, opts = {}) => {
+  const o = { method: opts.method || "GET", headers: { "X-Requested-With": "ems" }, credentials: "same-origin" };
+  if (opts.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
+  const r = await fetch(path, o);
+  if (r.status === 401 && !path.startsWith("/api/auth")) { location.hash = "#/"; window.dispatchEvent(new Event("ems-auth")); }
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : `Fehler ${r.status}`);
+  return data;
+};
+
+let toastSet = null;
+const toast = (msg, err = false) => toastSet && toastSet({ msg, err, id: Date.now() });
+
+const nf0 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 });
+const W = (v) => v == null ? "–" : Math.abs(v) >= 10000 ? `${nf1.format(v / 1000)} kW` : `${nf0.format(v)} W`;
+const kWh = (wh) => wh == null ? "–" : Math.abs(wh) >= 100000 ? `${nf0.format(wh / 1000)} kWh` : `${nf1.format(wh / 1000)} kWh`;
+const pct = (v) => v == null ? "–" : `${nf0.format(v)} %`;
+const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString("de-DE") : "–";
+const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const get = (o, p) => p.split(".").reduce((a, k) => (a == null ? undefined : a[k]), o);
+const set = (o, p, v) => { const ks = p.split("."); const c = structuredClone(o); let t = c; ks.slice(0, -1).forEach(k => { t[k] = t[k] && typeof t[k] === "object" ? t[k] : {}; t = t[k]; }); t[ks.at(-1)] = v; return c; };
+
+const KIND = { inverter: "Wechselrichter", hybrid: "Hybrid-Wechselrichter", meter: "Zähler", wallbox: "Wallbox", heater: "Heizstab", switch: "Schalter / Relais" };
+const ROLE = { grid: "Netzanschlusspunkt", sub: "Unterverteilung / Teilbereich", pv: "Erzeugungszähler", consumer: "Einzelverbraucher" };
+const METRIC = {
+  pv_power: "PV-Leistung", ac_power: "AC-Leistung", grid_power: "Netzleistung", power: "Leistung", battery_power: "Speicherleistung",
+  battery_soc: "Ladezustand", rated_power: "Nennleistung", temperature: "Temperatur", energy_total_wh: "Zählerstand",
+  energy_import_wh: "Zählerstand Bezug", energy_export_wh: "Zählerstand Einspeisung", current_l1: "Strom L1", current_l2: "Strom L2",
+  current_l3: "Strom L3", voltage_l1: "Spannung L1", voltage_l2: "Spannung L2", voltage_l3: "Spannung L3", power_l1: "Leistung L1",
+  power_l2: "Leistung L2", power_l3: "Leistung L3", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
+  max_current: "Ladestrom", session_energy_wh: "Ladung (Sitzung)", max_charge_w: "max. Ladeleistung", max_discharge_w: "max. Entladeleistung",
+  soc: "Ladezustand", grid: "Netz", pv: "PV", battery: "Speicher", home: "Hausverbrauch", ev: "Wallboxen", heater: "Heizstäbe",
+};
+const UNIT = { temperature: "°C", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", phases: "", status: "", enabled: "" };
+const fmtMetric = (k, v, unit, kind) => {
+  if (v == null) return "–";
+  if (typeof v !== "number") return String(v);
+  if (k === "status" && kind === "wallbox") return WB_STATUS[v] ?? String(v);
+  if (k === "enabled") return v ? "ja" : "nein";
+  const u = unit ?? UNIT[k] ?? (k.startsWith("current") ? "A" : k.startsWith("voltage") ? "V" : k.includes("wh") ? "Wh" : k.includes("power") || k === "power" ? "W" : "");
+  if (u === "Wh") return kWh(v);
+  if (u === "W") return W(v);
+  return `${nf1.format(v)}${u ? " " + u : ""}`;
+};
+// Farben folgen dem Objekt, nie der Reihenfolge
+const COLOR = { grid: "--s1", grid_import: "--s1", pv: "--s2", pv_direct: "--s2", battery: "--s3", battery_charge: "--s3", battery_discharge: "--s3", grid_export: "--s4", home: "--s5", ev: "--s6", heater: "--s7", soc: "--s3" };
+const color = (k, i = 0) => cssVar(COLOR[k] || `--s${(i % 8) + 1}`);
+
+// ====================================================================== Zeitbereiche
+const pad = (n) => String(n).padStart(2, "0");
+const isoLocal = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+const startOf = (d, unit) => {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  if (unit === "week") x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  if (unit === "month") x.setDate(1);
+  if (unit === "year") { x.setMonth(0); x.setDate(1); }
+  return x;
+};
+const addUnit = (d, unit, n) => {
+  const x = new Date(d);
+  if (unit === "day") x.setDate(x.getDate() + n);
+  if (unit === "week") x.setDate(x.getDate() + 7 * n);
+  if (unit === "month") x.setMonth(x.getMonth() + n);
+  if (unit === "year") x.setFullYear(x.getFullYear() + n);
+  return x;
+};
+const RANGE_LABEL = { day: "Tag", week: "Woche", month: "Monat", year: "Jahr" };
+const GROUP = { day: "hour", week: "day", month: "day", year: "month" };
+const rangeTitle = (unit, start) => {
+  if (unit === "day") return start.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
+  if (unit === "week") { const e = addUnit(start, "day", 6); return `${start.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} – ${e.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" })}`; }
+  if (unit === "month") return start.toLocaleDateString("de-DE", { month: "long", year: "numeric" });
+  return String(start.getFullYear());
+};
+
+function RangePicker({ unit, start, onChange }) {
+  const today = startOf(new Date(), unit);
+  return html`<div class="row" style="margin-bottom:16px">
+    <div class="seg" role="group" aria-label="Zeitraum">
+      ${Object.keys(RANGE_LABEL).map(u => html`<button class=${u === unit ? "on" : ""} onClick=${() => onChange(u, startOf(new Date(), u))}>${RANGE_LABEL[u]}</button>`)}
+    </div>
+    <button class="ghost" aria-label="zurück" onClick=${() => onChange(unit, addUnit(start, unit, -1))}>‹</button>
+    <strong style="min-width:180px;text-align:center">${rangeTitle(unit, start)}</strong>
+    <button class="ghost" aria-label="vor" disabled=${start >= today} onClick=${() => onChange(unit, addUnit(start, unit, 1))}>›</button>
+    ${start < today && html`<button class="ghost" onClick=${() => onChange(unit, today)}>Heute</button>`}
+    <input type="date" style="width:auto" aria-label="Datum wählen" value=${`${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`}
+      onChange=${e => e.target.value && onChange(unit, startOf(new Date(e.target.value + "T00:00"), unit))} />
+  </div>`;
+}
+
+// ====================================================================== Diagramme
+function useWidth(ref) {
+  const [w, setW] = useState(600);
+  useEffect(() => {
+    if (!ref.current) return;
+    const ro = new ResizeObserver(e => setW(Math.max(280, Math.floor(e[0].contentRect.width))));
+    ro.observe(ref.current);
+    return () => ro.disconnect();
+  }, []);
+  return w;
+}
+
+// Linien-Diagramm (uPlot) mit Fadenkreuz und Werteanzeige für alle Reihen
+function LineChart({ series, height = 260, unit = "W", range }) {
+  const ref = useRef(), plot = useRef();
+  const width = useWidth(ref);
+  useEffect(() => {
+    if (!ref.current) return;
+    const ts = [...new Set(series.flatMap(s => s.t))].sort((a, b) => a - b);
+    const idx = new Map(ts.map((t, i) => [t, i]));
+    const cols = series.map(s => { const a = new Array(ts.length).fill(null); s.t.forEach((t, i) => { a[idx.get(t)] = s.v[i]; }); return a; });
+    const fmt = (v) => v == null ? "–" : unit === "W" ? W(v) : `${nf1.format(v)} ${unit}`;
+    const axis = { stroke: cssVar("--text-2"), grid: { stroke: cssVar("--grid"), width: 1 }, ticks: { stroke: cssVar("--grid"), width: 1 } };
+    const opts = {
+      width, height,
+      cursor: { points: { size: 8 }, drag: { x: true, y: false } },
+      legend: { live: true },
+      scales: { x: { time: true, ...(range ? { range: () => [range[0] / 1000, range[1] / 1000] } : {}) } },
+      axes: [{ ...axis, values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min) || 1;
+        return vals.map(v => { const d = new Date(v * 1000); return span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : `${nf1.format(v)} ${unit}`) }],
+      series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
+        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: 2, spanGaps: false, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
+    };
+    plot.current?.destroy();
+    plot.current = new uPlot(opts, [ts, ...cols], ref.current);
+    return () => { plot.current?.destroy(); plot.current = null; };
+  }, [series, width, height, range?.[0]]);
+  if (!series.length || !series.some(s => s.t.length)) return html`<div class="muted" style="padding:40px 0;text-align:center">Noch keine Daten für diesen Zeitraum.</div>`;
+  return html`<div class="chart" ref=${ref}></div>`;
+}
+
+// Gestapelte Säulen (Energie): oben Herkunft des Verbrauchs, unten Einspeisung/Speicherladung
+// Alle Zeitabschnitte des Bereichs anzeigen, auch ohne Daten (gleiches Format wie der Server)
+function fillBuckets(buckets, group, start, unit) {
+  if (!start) return buckets;
+  const have = Object.fromEntries(buckets.map(b => [b.t, b]));
+  const out = [], end = addUnit(start, unit, 1);
+  for (let d = new Date(start); d < end;) {
+    const t = group === "hour" ? `${isoLocal(d).slice(0, 13)}:00` : group === "day" ? isoLocal(d).slice(0, 10) : isoLocal(d).slice(0, 7);
+    out.push(have[t] || { t });
+    if (group === "hour") d.setHours(d.getHours() + 1); else if (group === "day") d.setDate(d.getDate() + 1); else d.setMonth(d.getMonth() + 1);
+  }
+  return out;
+}
+
+function EnergyBars({ buckets, group, start, unit, height = 300 }) {
+  const ref = useRef();
+  const width = useWidth(ref);
+  const [hover, setHover] = useState(null);
+  const pos = [["grid_import", "Netzbezug"], ["pv_direct", "PV direkt"], ["battery_discharge", "Speicher-Entladung"]];
+  const neg = [["grid_export", "Einspeisung"], ["battery_charge", "Speicher-Ladung"]];
+  const rows = fillBuckets(buckets, group, start, unit).map(b => {
+    const pv = b.pv || 0, exp = b.grid_export || 0, ch = b.battery_charge || 0;
+    return { t: b.t, grid_import: b.grid_import || 0, pv_direct: Math.max(0, pv - exp - ch), battery_discharge: b.battery_discharge || 0, grid_export: exp, battery_charge: ch, pv, home: b.home || 0 };
+  });
+  if (!buckets.length) return html`<div ref=${ref} class="muted" style="padding:40px 0;text-align:center">Noch keine Daten für diesen Zeitraum.</div>`;
+  const maxP = Math.max(1, ...rows.map(r => pos.reduce((s, [k]) => s + r[k], 0)));
+  const maxN = Math.max(0, ...rows.map(r => neg.reduce((s, [k]) => s + r[k], 0)));
+  const nice = (v) => { const e = Math.pow(10, Math.floor(Math.log10(v || 1))); return Math.ceil(v / e) * e; };
+  const top = nice(maxP), step = top / 2, bot = maxN > maxP * 0.02 ? Math.ceil(maxN / step) * step : 0;
+  const dec = step >= 10000 ? 0 : step >= 1000 ? 1 : step >= 100 ? 2 : 3;
+  const tickLabel = (wh) => `${(wh / 1000).toLocaleString("de-DE", { maximumFractionDigits: dec })} kWh`;
+  const L = 56, R = 8, T = 8, B = 24, ph = height - T - B, pw = width - L - R;
+  const y = (v) => T + ph * (top - v) / (top + bot);
+  const band = pw / rows.length, bw = Math.min(24, Math.max(3, band * 0.7));
+  const label = (t) => group === "hour" ? t.slice(11, 13) : group === "day" ? `${t.slice(8, 10)}.` : group === "month" ? new Date(t + "-01T00:00").toLocaleDateString("de-DE", { month: "short" }) : t;
+  const every = Math.ceil(rows.length / Math.max(1, Math.floor(pw / 34)));
+  const ticks = [top, step, 0]; for (let v = step; v <= bot + 1e-9; v += step) ticks.push(-v);
+  const seg = (x, y0, y1, k, roundTop, roundBot) => {
+    const h = Math.abs(y1 - y0); if (h < 1.5) return null;
+    const yy = Math.min(y0, y1), r = Math.min(4, h / 2, bw / 2);
+    const rt = roundTop ? r : 0, rb = roundBot ? r : 0;
+    const d = `M${x},${yy + rt} q0,-${rt} ${rt},-${rt} h${bw - 2 * rt} q${rt},0 ${rt},${rt} v${h - rt - rb} q0,${rb} -${rb},${rb} h-${bw - 2 * rb} q-${rb},0 -${rb},-${rb} z`;
+    return html`<path d=${d} fill=${color(k)} />`;
+  };
+  const kw = (wh) => Math.abs(wh) >= 10000 ? `${nf0.format(wh / 1000)} kWh` : `${nf1.format(wh / 1000)} kWh`;
+  return html`<div class="chart" ref=${ref} onMouseLeave=${() => setHover(null)}>
+    <div class="legend">${[...pos, ...neg].map(([k, n]) => html`<span><i class="key" style=${`background:${color(k)}`}></i>${n}</span>`)}</div>
+    <svg width=${width} height=${height} role="img" aria-label="Energie je Zeitabschnitt">
+      ${ticks.map(v => html`<g><line x1=${L} x2=${width - R} y1=${y(v)} y2=${y(v)} stroke=${v === 0 ? cssVar("--axis") : cssVar("--grid")} stroke-width="1" />
+        <text x=${L - 6} y=${y(v) + 4} text-anchor="end">${tickLabel(Math.abs(v))}</text></g>`)}
+      ${rows.map((r, i) => {
+        const x = L + band * i + (band - bw) / 2;
+        let acc = 0; const out = [];
+        pos.forEach(([k], j) => { const v = r[k]; if (v <= 0) return; const last = !pos.slice(j + 1).some(([kk]) => r[kk] > 0);
+          out.push(seg(x, y(acc), y(acc + v), k, last, false)); acc += v + (top + bot) * 2 / ph; });
+        let nacc = 0;
+        neg.forEach(([k], j) => { const v = r[k]; if (v <= 0 || !bot) return; const last = !neg.slice(j + 1).some(([kk]) => r[kk] > 0);
+          out.push(seg(x, y(-nacc), y(-(nacc + v)), k, false, last)); nacc += v + (top + bot) * 2 / ph; });
+        return html`<g>${out}
+          ${i % every === 0 && html`<text x=${x + bw / 2} y=${height - 6} text-anchor="middle">${label(r.t)}</text>`}
+          <rect x=${L + band * i} y=${T} width=${band} height=${ph} fill="transparent" tabindex="0"
+            onMouseEnter=${() => setHover(i)} onFocus=${() => setHover(i)} onBlur=${() => setHover(null)} /></g>`;
+      })}
+    </svg>
+    ${hover != null && html`<div class="tip" style=${`left:${Math.min(width - 190, L + band * hover + band)}px;top:10px`}>
+      <div class="t">${rows[hover].t.replace("T", " ")}</div>
+      <div class="r"><i class="key line" style=${`background:${color("home")}`}></i>Verbrauch<b>${kw(rows[hover].home)}</b></div>
+      <div class="r"><i class="key line" style=${`background:${color("pv")}`}></i>PV-Erzeugung<b>${kw(rows[hover].pv)}</b></div>
+      ${[...pos, ...neg].filter(([k]) => k !== "pv_direct").map(([k, n]) => html`<div class="r"><i class="key line" style=${`background:${color(k)}`}></i>${n}<b>${kw(rows[hover][k])}</b></div>`)}
+    </div>`}
+  </div>`;
+}
+
+// Energiefluss (live)
+function Flow({ site }) {
+  const g = site.grid_power, pv = site.pv_power, b = site.battery_power, home = site.load_power;
+  const ev = site.ev_power || 0, heat = site.heater_power || 0;
+  const node = (x, y, k, name, v, sub) => html`<g class="node" transform=${`translate(${x},${y})`}>
+    <circle r="40" stroke=${color(k)} /><text class="v" text-anchor="middle" y="2">${v}</text>
+    <text class="n" text-anchor="middle" y="18">${name}</text>${sub && html`<text class="n" text-anchor="middle" y="58">${sub}</text>`}</g>`;
+  const line = (d, active, rev) => html`<path d=${d} class=${active ? "on" : ""} style=${rev ? "animation-direction:reverse" : ""} />`;
+  return html`<div class="flow"><svg viewBox="0 0 520 300" role="img" aria-label="Energiefluss">
+    ${line("M120,70 L220,130", pv > 20)}
+    ${line("M120,230 L220,170", g != null && Math.abs(g) > 20, g < 0)}
+    ${line("M260,190 L260,240", b != null && Math.abs(b) > 20, b > 0)}
+    ${line("M300,130 L400,70", ev > 20)}
+    ${line("M300,170 L400,230", heat > 20)}
+    ${node(80, 60, "pv", "PV", W(pv))}
+    ${node(80, 240, "grid", g != null && g < 0 ? "Einspeisung" : "Netz", W(g == null ? null : Math.abs(g)))}
+    ${node(260, 150, "home", "Haus", W(home))}
+    ${b != null && node(260, 255, "battery", b > 0 ? "Speicher lädt" : "Speicher", W(Math.abs(b)), site.battery_soc != null ? pct(site.battery_soc) : null)}
+    ${node(440, 60, "ev", "Wallboxen", W(ev))}
+    ${node(440, 240, "heater", "Heizstäbe", W(heat))}
+  </svg></div>`;
+}
+
+// ====================================================================== Formulare
+function Field({ f, value, onChange }) {
+  const [path, label, type, o = {}] = f;
+  const id = "f_" + path.replace(/\./g, "_");
+  if (type === "bool") return html`<label class="check"><input id=${id} type="checkbox" checked=${!!value} onChange=${e => onChange(path, e.target.checked)} /><span>${label}${o.help && html` <span class="muted small">– ${o.help}</span>`}</span></label>`;
+  let input;
+  if (type === "sel") input = html`<select id=${id} value=${value ?? ""} onChange=${e => { const v = e.target.value; onChange(path, o.num ? Number(v) : v === "" && o.nullable ? null : v); }}>
+    ${o.nullable && html`<option value="">– keine –</option>`}
+    ${o.options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>`;
+  else if (type === "num") input = html`<input id=${id} type="number" step=${o.step || "any"} value=${value ?? ""} placeholder=${o.placeholder || ""}
+    onInput=${e => onChange(path, e.target.value === "" ? (o.nullable === false ? 0 : null) : Number(e.target.value))} />`;
+  else if (type === "list") input = html`<input id=${id} value=${(value || []).join(", ")} placeholder=${o.placeholder || ""}
+    onChange=${e => onChange(path, e.target.value.split(/[;, ]+/).filter(Boolean).map(Number).filter(n => !isNaN(n)))} />`;
+  else input = html`<input id=${id} type=${type === "pw" ? "password" : "text"} value=${value ?? ""} autocomplete="off" placeholder=${o.placeholder || ""}
+    onInput=${e => onChange(path, e.target.value === "" && o.nullable ? null : e.target.value)} />`;
+  return html`<label class="f" for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
+}
+const Fields = ({ fields, data, onChange }) => html`<div class="fields">${fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => html`<${Field} key=${f[0]} f=${f} value=${get(data, f[0])} onChange=${onChange} />`)}</div>`;
+
+const SETTINGS = {
+  site: { title: "Anlage", fields: [
+    ["name", "Name der Anlage", "text"],
+    ["timezone", "Zeitzone", "text", { help: "z. B. Europe/Berlin oder Europe/Vienna – für Tages- und Monatswerte" }],
+    ["max_export_w", "Einspeisegrenze", "num", { unit: "W", help: "leer = keine Grenze, 0 = Nulleinspeisung" }],
+    ["max_import_w", "Bezugsgrenze (Peak Shaving)", "num", { unit: "W", help: "leer = keine Grenze; der Speicher entlädt bei höherem Bezug" }],
+    ["priority_soc", "Speicher-Vorrang bis SOC", "num", { unit: "%", help: "Bis zu diesem Ladestand bekommt der Hausspeicher den Überschuss vor Wallboxen und Heizstäben" }],
+    ["buffer_soc", "Speicher darf Wallbox stützen ab SOC", "num", { unit: "%", help: "Darunter entlädt der Speicher nicht ins Auto" }],
+    ["control_interval_s", "Regelintervall", "num", { unit: "s" }],
+  ] },
+  pv_control: { title: "PV-Regelung", fields: [
+    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung (Netzanschluss)"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT)"]] }],
+    ["fixed_limit_w", "Feste Gesamtgrenze", "num", { unit: "W", help: "für die Betriebsart „Feste Grenze“ und als Rückfallwert" }],
+    ["failsafe_limit_w", "Grenze bei Ausfall des Netzzählers", "num", { unit: "W", help: "leer = Einspeisegrenze" }],
+    ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
+    ["ramp_up_w", "Max. Anstieg je Zyklus für Speicher", "num", { unit: "W" }],
+    ["deadband_w", "Totband", "num", { unit: "W" }],
+    ["refresh_s", "Vorgabe auffrischen alle", "num", { unit: "s" }],
+  ] },
+  battery_control: { title: "Speicher-Regelung", fields: [
+    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT)"]] }],
+    ["grid_target_w", "Ziel-Netzleistung", "num", { unit: "W", help: "Eigenverbrauch: kleine positive Werte vermeiden Einspeisung" }],
+    ["fixed_power_w", "Feste Leistung (+ laden / − entladen)", "num", { unit: "W" }],
+    ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
+    ["balance_soc", "Ladezustände mehrerer Speicher angleichen", "bool"],
+    ["deadband_w", "Totband", "num", { unit: "W" }],
+    ["refresh_s", "Vorgabe auffrischen alle", "num", { unit: "s" }],
+  ] },
+  external: { title: "Externe Vorgaben", fields: [
+    ["timeout_s", "Vorgabe gilt für", "num", { unit: "s", help: "danach greift das Rückfallverhalten" }],
+    ["fallback", "Rückfallverhalten", "sel", { options: [["fixed", "Feste Werte verwenden"], ["hold", "Letzten Wert halten"], ["release", "Freigeben"]] }],
+  ] },
+  mqtt: { title: "MQTT", fields: [
+    ["enabled", "MQTT aktivieren", "bool"],
+    ["host", "Broker", "text"], ["port", "Port", "num", { nullable: false }],
+    ["username", "Benutzer", "text", { nullable: true }], ["password", "Passwort", "pw", { nullable: true }],
+    ["topic_prefix", "Topic-Präfix", "text"], ["publish_interval_s", "Sendeintervall", "num", { unit: "s" }],
+  ] },
+  notify: { title: "Benachrichtigungen", fields: [
+    ["notify_offline", "Melden, wenn ein Gerät offline ist", "bool"],
+    ["offline_after_s", "… nach", "num", { unit: "s" }],
+    ["ntfy_enabled", "ntfy (Push aufs Handy)", "bool"],
+    ["ntfy_url", "ntfy-Server", "text", { show: d => d.ntfy_enabled }], ["ntfy_topic", "Topic", "text", { show: d => d.ntfy_enabled }],
+    ["ntfy_token", "Token (optional)", "pw", { nullable: true, show: d => d.ntfy_enabled }],
+    ["telegram_enabled", "Telegram", "bool"],
+    ["telegram_token", "Bot-Token", "pw", { show: d => d.telegram_enabled }], ["telegram_chat_id", "Chat-ID", "text", { show: d => d.telegram_enabled }],
+    ["email_enabled", "E-Mail", "bool"],
+    ["smtp_host", "SMTP-Server", "text", { show: d => d.email_enabled }], ["smtp_port", "Port", "num", { nullable: false, show: d => d.email_enabled }],
+    ["smtp_starttls", "STARTTLS", "bool", { show: d => d.email_enabled }],
+    ["smtp_user", "Benutzer", "text", { show: d => d.email_enabled }], ["smtp_password", "Passwort", "pw", { show: d => d.email_enabled }],
+    ["email_from", "Absender", "text", { show: d => d.email_enabled }], ["email_to", "Empfänger", "text", { show: d => d.email_enabled }],
+    ["webhook_enabled", "Webhook (JSON-POST)", "bool"], ["webhook_url", "URL", "text", { show: d => d.webhook_enabled }],
+  ] },
+  system: { title: "System", fields: [
+    ["history_days", "Verläufe aufbewahren", "num", { unit: "Tage", help: "Energiewerte (kWh) werden unbegrenzt aufbewahrt" }],
+    ["public_metrics", "Prometheus-Metriken (/metrics) ohne Anmeldung", "bool"],
+  ] },
+};
+
+function SettingsCard({ section, data, onSaved, children }) {
+  const [d, setD] = useState(data);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setD(data), [data]);
+  const dirty = JSON.stringify(d) !== JSON.stringify(data);
+  const save = async () => {
+    setBusy(true);
+    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); onSaved && onSaved(section, r); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  return html`<div class="card"><h2>${SETTINGS[section].title}</h2>
+    <${Fields} fields=${SETTINGS[section].fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />
+    <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
+      ${dirty && html`<button class="ghost" onClick=${() => setD(data)}>Verwerfen</button>`}${children}</div></div>`;
+}
+
+function Dialog({ title, onClose, children, footer }) {
+  const ref = useRef();
+  useEffect(() => { ref.current.showModal(); }, []);
+  return html`<dialog ref=${ref} onCancel=${e => { e.preventDefault(); onClose(); }}>
+    <div class="dlg-h"><h2>${title}</h2><button class="ghost" aria-label="Schließen" onClick=${onClose}>✕</button></div>
+    <div class="dlg-b">${children}</div>${footer && html`<div class="dlg-f">${footer}</div>`}</dialog>`;
+}
+
+function usePoll(fn, ms, deps = []) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const load = useCallback(async () => { try { setData(await fn()); setErr(null); } catch (e) { setErr(e.message); } }, deps);
+  useEffect(() => { load(); if (!ms) return; const t = setInterval(load, ms); return () => clearInterval(t); }, [load]);
+  return [data, load, err];
+}
+
+// ====================================================================== Seiten
+function Overview({ user }) {
+  const [st] = usePoll(() => api("/api/status"), 2000);
+  const [today] = usePoll(() => api("/api/energy?group=hour"), 60000);
+  const [hist] = usePoll(() => api(`/api/history?keys=site:pv,site:grid,site:battery,site:home&start=${isoLocal(startOf(new Date(), "day"))}`), 60000);
+  if (!st) return html`<p class="muted">Lade …</p>`;
+  const s = st.site, admin = user.role === "admin";
+  const devs = st.devices;
+  const loads = devs.filter(d => ["wallbox", "heater", "switch"].includes(d.kind));
+  const limits = Object.entries(st.flex?.limits || {});
+  const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
+  const series = hist ? Object.entries(hist.series).map(([k, v]) => ({ key: k.slice(5), label: METRIC[k.slice(5)], t: v.t, v: v.avg })) : [];
+  return html`
+    ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
+    ${s.grid_power == null && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid") ? "der Netzzähler antwortet nicht." : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
+    <div class="tiles">
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
+        <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("grid")}`}></i>${s.grid_power != null && s.grid_power < 0 ? "Einspeisung" : "Netzbezug"}</div>
+        <div class="value">${W(s.grid_power == null ? null : Math.abs(s.grid_power))}</div><div class="sub">${st.modes.max_export_w != null ? `Einspeisegrenze ${W(st.modes.max_export_w)}` : ""}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("battery")}`}></i>Speicher</div><div class="value">${pct(s.battery_soc)}</div>
+        <div class="sub">${s.battery_power == null ? "kein Speicher" : s.battery_power > 20 ? `lädt ${W(s.battery_power)}` : s.battery_power < -20 ? `entlädt ${W(-s.battery_power)}` : "Ruhe"}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</div><div class="value">${W(s.load_power)}</div>
+        <div class="sub">davon Wallbox ${W(s.ev_power)}, Heizstab ${W(s.heater_power)}</div></div>
+      ${today && html`<div class="tile"><div class="label">Autarkie heute</div><div class="value">${pct(today.kpi.self_sufficiency)}</div>
+        <div class="sub">PV ${kWh(today.site.pv)} · Bezug ${kWh(today.site.grid_import)}</div></div>`}
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Energiefluss</h2><${Flow} site=${s} /></div>
+      <div class="card"><h2>Leistung heute</h2><${LineChart} series=${series} height=${250} range=${[+startOf(new Date(), "day"), +addUnit(startOf(new Date(), "day"), "day", 1)]} /></div>
+    </div>
+    ${loads.length > 0 && html`<h2 style="margin-top:8px">Steuerbare Verbraucher</h2><div class="grid g3" style="margin-bottom:16px">${loads.map(d => html`<${LoadCard} key=${d.id} d=${d} admin=${admin} />`)}</div>`}
+    ${limits.length > 0 && html`<div class="card"><h2>Lastmanagement</h2>${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${devs.find(d => d.id === id)} />`)}</div>`}
+    ${sensors.length > 0 && html`<div class="tiles">${sensors.map(({ d, m, c }) => html`<div class="tile"><div class="label">${c.label || METRIC[m] || m}</div>
+      <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
+    <div class="card"><h2>Geräte</h2><div class="scroll"><table><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
+      ${devs.map(d => html`<tr><td>${d.name}<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div></td><td>${KIND[d.kind] || d.kind}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
+        <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
+          ${d.values.battery_soc != null && html`<div class="muted small">SOC ${pct(d.values.battery_soc)}</div>`}</td>
+        <td class="small">${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
+        <td>${d.online ? html`<span class="badge"><i class="dot good"></i>online</span>` : html`<span class="badge" title=${d.error || ""}><i class="dot bad"></i>offline</span>`}</td></tr>`)}
+    </tbody></table></div></div>`;
+}
+
+const MODES = {
+  wallbox: [["off", "Aus"], ["pv", "PV"], ["minpv", "Min+PV"], ["now", "Sofort"]],
+  heater: [["off", "Aus"], ["pv", "PV"], ["on", "Ein"]],
+  switch: [["off", "Aus"], ["pv", "PV"], ["on", "Ein"], ["manual", "Manuell"]],
+};
+const WB_STATUS = ["kein Fahrzeug", "verbunden", "lädt", "Fehler"];
+
+function LoadCard({ d, admin }) {
+  const [busy, setBusy] = useState(false);
+  const mode = d.flex?.mode;
+  const setMode = async (m) => { setBusy(true); try { await api(`/api/devices/${d.id}/mode`, { method: "PUT", body: { mode: m } }); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const v = d.values;
+  return html`<div class="card" style="margin:0">
+    <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>${d.online ? html`<span class="badge"><i class="dot good"></i>${KIND[d.kind]}</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
+    <div style="font-size:1.6rem;font-weight:600;margin:6px 0">${W(v.power ?? 0)}</div>
+    <div class="muted small" style="min-height:2.6em">
+      ${d.kind === "wallbox" && html`${WB_STATUS[v.status] ?? "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}${v.max_current ? ` · ${nf1.format(v.max_current)} A` : ""}<br/>`}
+      ${d.kind === "heater" && v.temperature != null && html`Temperatur ${nf1.format(v.temperature)} °C<br/>`}
+      ${d.flex?.note || ""}</div>
+    ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${MODES[d.kind].map(([m, l]) => html`<button class=${m === mode ? "on" : ""} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}
+  </div>`;
+}
+
+function LimitRow({ l, dev }) {
+  if (l.state === "offline") return html`<p>${l.name}: <span class="muted">Zähler offline – keine Lastbegrenzung möglich</span></p>`;
+  const rows = [];
+  if (l.limit_w) rows.push(["Leistung", l.power, l.limit_w, W]);
+  if (l.limit_a && dev) { const i = Math.max(...[1, 2, 3].map(k => dev.values[`current_l${k}`] ?? 0)); rows.push(["Strom (höchste Phase)", i, l.limit_a, (x) => `${nf1.format(x)} A`]); }
+  return html`<div style="margin-bottom:12px"><div class="row" style="justify-content:space-between"><strong>${l.name}</strong>
+    ${l.limiting ? html`<span class="badge"><i class="dot warn"></i>begrenzt Verbraucher</span>` : html`<span class="badge"><i class="dot good"></i>innerhalb der Grenze</span>`}</div>
+    ${rows.map(([n, v, lim, f]) => html`<div class="small muted" style="margin-top:6px">${n}: ${f(v)} von ${f(lim)}</div>
+      <div class=${`meter ${v > lim ? "over" : ""}`} role="meter" aria-valuenow=${v} aria-valuemax=${lim}><div style=${`width:${Math.min(100, Math.max(0, 100 * v / lim))}%`}></div></div>`)}</div>`;
+}
+
+function Energy() {
+  const [unit, setUnit] = useState("day");
+  const [start, setStart] = useState(startOf(new Date(), "day"));
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true; setBusy(true);
+    api(`/api/energy?start=${isoLocal(start)}&end=${isoLocal(addUnit(start, unit, 1))}&group=${GROUP[unit]}`)
+      .then(d => live && setData(d)).catch(e => toast(e.message, true)).finally(() => live && setBusy(false));
+    return () => { live = false; };
+  }, [unit, start]);
+  const s = data?.site || {}, k = data?.kpi || {};
+  const DEV_E = { pv: "Erzeugung", import: "Bezug", export: "Einspeisung", charge: "Ladung", discharge: "Entladung", in: "Verbrauch" };
+  return html`<h1>Energie</h1>
+    <${RangePicker} unit=${unit} start=${start} onChange=${(u, d) => { setUnit(u); setStart(d); }} />
+    <div style=${busy ? "opacity:.5" : ""}>
+    <div class="tiles">
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${kWh(s.pv)}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</div><div class="value">${kWh(s.home)}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("grid_import")}`}></i>Netzbezug</div><div class="value">${kWh(s.grid_import)}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("grid_export")}`}></i>Einspeisung</div><div class="value">${kWh(s.grid_export)}</div></div>
+      <div class="tile"><div class="label">Autarkie</div><div class="value">${pct(k.self_sufficiency)}</div><div class="sub">Anteil Verbrauch ohne Netz</div></div>
+      <div class="tile"><div class="label">Eigenverbrauch</div><div class="value">${pct(k.self_consumption)}</div><div class="sub">Anteil PV selbst genutzt</div></div>
+    </div>
+    <div class="card"><${EnergyBars} buckets=${data?.buckets || []} group=${GROUP[unit]} start=${start} unit=${unit} /></div>
+    <div class="grid g2">
+      <div class="card"><h2>Anlage</h2><table><tbody>
+        ${[["PV-Erzeugung", s.pv], ["Netzbezug", s.grid_import], ["Einspeisung", s.grid_export], ["Speicher geladen", s.battery_charge], ["Speicher entladen", s.battery_discharge],
+           ["Verbrauch gesamt", s.home], ["davon Wallboxen", s.ev], ["davon Heizstäbe", s.heater], ["davon Schalter", s.switch]].map(([n, v]) => html`<tr><td>${n}</td><td class="r">${kWh(v)}</td></tr>`)}
+      </tbody></table></div>
+      <div class="card"><h2>Geräte</h2>${!data?.devices?.length ? html`<p class="muted">Keine Gerätewerte im Zeitraum.</p>` : html`<table><thead><tr><th>Gerät</th><th>Wert</th><th class="r">Energie</th></tr></thead><tbody>
+        ${data.devices.flatMap(d => Object.entries(d.energy).map(([kk, v], i) => html`<tr><td>${i === 0 ? html`${d.name}${d.deleted ? html` <span class="badge">archiviert</span>` : ""}` : ""}</td><td>${DEV_E[kk] || kk}</td><td class="r">${kWh(v)}</td></tr>`))}
+      </tbody></table>`}<p class="muted small">Ersetzte und entfernte Geräte bleiben in der Statistik erhalten.</p></div>
+    </div>
+    <details class="card"><summary>Tabelle (${data?.buckets?.length || 0} Zeilen)</summary><div class="scroll"><table><thead><tr><th>Zeit</th><th class="r">PV</th><th class="r">Bezug</th><th class="r">Einspeisung</th><th class="r">Speicher +</th><th class="r">Speicher −</th><th class="r">Verbrauch</th></tr></thead><tbody>
+      ${(data?.buckets || []).map(b => html`<tr><td>${b.t.replace("T", " ")}</td>${["pv", "grid_import", "grid_export", "battery_charge", "battery_discharge", "home"].map(k => html`<td class="r">${kWh(b[k] || 0)}</td>`)}</tr>`)}
+    </tbody></table></div></details>
+    </div>`;
+}
+
+function History() {
+  const [keys, setKeys] = useState(["site:pv", "site:grid", "site:battery", "site:home"]);
+  const [unit, setUnit] = useState("day");
+  const [start, setStart] = useState(startOf(new Date(), "day"));
+  const [avail] = usePoll(() => api("/api/series"), 0);
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (!keys.length) { setData(null); return; }
+    api(`/api/history?keys=${encodeURIComponent(keys.join(","))}&start=${isoLocal(start)}&end=${isoLocal(addUnit(start, unit, 1))}`).then(setData).catch(e => toast(e.message, true));
+  }, [keys, unit, start]);
+  const info = Object.fromEntries((avail || []).map(a => [a.key, a]));
+  const lbl = (k) => { const a = info[k]; if (!a) return k; const m = METRIC[a.metric] || a.metric; return a.device === "Anlage" ? m : `${a.device}: ${m}`; };
+  const unitOf = (k) => { const m = info[k]?.metric || ""; return m === "temperature" ? "°C" : m.endsWith("soc") ? "%" : m.startsWith("current") ? "A" : m.startsWith("voltage") ? "V" : "W"; };
+  const groups = {};
+  (data ? Object.entries(data.series) : []).forEach(([k, v], i) => { const u = unitOf(k); (groups[u] ||= []).push({ key: k.startsWith("site:") ? k.slice(5) : k, label: lbl(k), t: v.t, v: v.avg, color: k.startsWith("site:") ? undefined : cssVar(`--s${(keys.indexOf(k) % 8) + 1}`) }); });
+  const byDev = {};
+  (avail || []).forEach(a => (byDev[a.device + (a.deleted ? " (archiviert)" : "")] ||= []).push(a));
+  return html`<h1>Verlauf</h1>
+    <${RangePicker} unit=${unit} start=${start} onChange=${(u, d) => { setUnit(u); setStart(d); }} />
+    <div class="grid" style="grid-template-columns:minmax(220px,280px) 1fr;align-items:start">
+      <div class="card"><h2>Messwerte</h2><p class="muted small">Bis zu 8 Werte gleichzeitig. Je Einheit ein eigenes Diagramm.</p>
+        ${Object.entries(byDev).map(([dev, items]) => html`<h3>${dev}</h3>${items.map(a => html`<label class="check small"><input type="checkbox" checked=${keys.includes(a.key)}
+          disabled=${!keys.includes(a.key) && keys.length >= 8} onChange=${e => setKeys(e.target.checked ? [...keys, a.key] : keys.filter(x => x !== a.key))} />${METRIC[a.metric] || a.metric}</label>`)}`)}
+      </div>
+      <div>${Object.entries(groups).map(([u, s]) => html`<div class="card"><h2>${u === "W" ? "Leistung" : u === "°C" ? "Temperatur" : u === "%" ? "Ladezustand" : u}</h2><${LineChart} series=${s} unit=${u} height=${280} range=${[+start, +addUnit(start, unit, 1)]} /></div>`)}
+        ${!keys.length && html`<div class="card muted">Links Messwerte auswählen.</div>`}</div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------- Geräte
+function Devices({ user }) {
+  const admin = user.role === "admin";
+  const [list, reload] = usePoll(() => api("/api/devices?include_deleted=true"), 3000);
+  const [cat] = usePoll(() => api("/api/catalog"), 0);
+  const [edit, setEdit] = useState(null);    // {mode: add|edit|replace, dev}
+  const [del, setDel] = useState(null);
+  if (!list || !cat) return html`<p class="muted">Lade …</p>`;
+  const active = list.filter(d => !d.deleted_at), archived = list.filter(d => d.deleted_at);
+  const remove = async () => { try { await api(`/api/devices/${del.id}`, { method: "DELETE" }); toast("Gerät entfernt – Messdaten bleiben erhalten"); setDel(null); reload(); } catch (e) { toast(e.message, true); } };
+  return html`<div class="topbar"><h1 style="margin:0">Geräte</h1><span class="spacer"></span>
+      ${admin && html`<button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
+    ${!active.length && html`<div class="card"><p>Noch keine Geräte eingerichtet.</p>${admin && html`<p>Mit <strong>Gerät hinzufügen</strong> das Netzwerk automatisch durchsuchen oder ein Gerät aus der Liste wählen.</p>`}</div>`}
+    <div class="grid g3">${active.map(d => {
+      const live = d.live;
+      return html`<div class="card" style="margin:0">
+        <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>
+          ${d.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : !d.enabled ? html`<span class="badge"><i class="dot off"></i>deaktiviert</span>` : live?.online ? html`<span class="badge"><i class="dot good"></i>online</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
+        <div class="muted small">${KIND[d.kind] || d.kind} · ${cat.find(c => c.id === d.driver)?.name || d.driver}${d.demo ? " · Demo" : ""}</div>
+        <div class="muted small">${d.config.host}${d.config.port ? `:${d.config.port}` : ""}${d.config.unit_id != null ? ` · Unit ${d.config.unit_id}` : ""}</div>
+        ${d.error && html`<div class="alert err small" style="margin-top:8px">${d.error}</div>`}
+        ${live && !live.online && live.error && html`<div class="small muted" style="margin-top:6px">${live.error}</div>`}
+        ${live && !live.verified_profile && html`<div class="small muted" style="margin-top:6px">⚠ Registerkarte noch nicht an einem echten Gerät bestätigt</div>`}
+        ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([, v]) => v != null).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
+        ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
+          <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
+          <button class="danger" onClick=${() => setDel(d)}>Entfernen</button></div>`}
+      </div>`; })}</div>
+    ${archived.length > 0 && html`<div class="card" style="margin-top:16px"><h2>Archiv</h2><p class="muted small">Entfernte oder ersetzte Geräte. Ihre Messdaten bleiben in Statistik und Verlauf erhalten.</p>
+      <table><thead><tr><th>Gerät</th><th>Typ</th><th>Entfernt am</th></tr></thead><tbody>${archived.map(d => html`<tr><td>${d.name}</td><td>${KIND[d.kind] || d.kind || "–"}</td><td>${fmtTs(d.deleted_at)}</td></tr>`)}</tbody></table></div>`}
+    ${edit && html`<${DeviceWizard} ...${edit} catalog=${cat} devices=${active} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); reload(); }} />`}
+    ${del && html`<${Dialog} title="Gerät entfernen" onClose=${() => setDel(null)} footer=${html`<button onClick=${() => setDel(null)}>Abbrechen</button><button class="danger" onClick=${remove}>Entfernen</button>`}>
+      <p><strong>${del.name}</strong> wird aus der Regelung genommen.</p><p>${del.demo ? "Demo-Gerät: seine Demo-Daten werden ebenfalls gelöscht." : "Die bisher aufgezeichneten Messdaten bleiben im Archiv und in der Gesamtstatistik erhalten."}</p>
+      <p class="muted small">Soll ein defektes Gerät getauscht werden, besser „Ersetzen“ verwenden – dann läuft die Statistik nahtlos weiter.</p></${Dialog}>`}`;
+}
+
+const kindDefaults = (kind) => ({ wallbox: { loadpoint: { mode: "pv" } }, heater: { heater: { mode: "pv" } }, switch: { switch: { mode: "manual" } }, meter: { meter: { role: "sub" } } }[kind] || {});
+
+function deviceFields(kind, entry, devices, selfId) {
+  const meters = devices.filter(d => d.kind === "meter" && d.id !== selfId).map(d => [d.id, d.name]);
+  const parent = ["parent_meter", "Hängt hinter Zähler", "sel", { options: meters, nullable: true, help: "für Lastmanagement und Teilbereichs-Auswertung" }];
+  const modbus = entry?.protocol !== "http";
+  const common = [
+    ["name", "Name", "text", { placeholder: "z. B. Wallbox Garage" }],
+    ["host", "IP-Adresse / Hostname", "text", { placeholder: "192.168.1.50" }],
+    ["port", "Port", "num", { placeholder: String(entry?.port || "") }],
+    ...(modbus ? [["unit_id", "Modbus Unit-ID", "num", { placeholder: String(entry?.unit_id ?? 1) }]] : []),
+    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help }]),
+  ];
+  const by = {
+    inverter: [["rated_power_w", "Nennleistung überschreiben", "num", { unit: "W" }], ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
+      ["control.pv_limit", "EMS darf die Leistung begrenzen", "bool"], parent],
+    hybrid: [["rated_power_w", "Nennleistung überschreiben", "num", { unit: "W" }], ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
+      ["control.pv_limit", "EMS darf die PV-Leistung begrenzen", "bool"], ["control.battery", "EMS darf den Speicher steuern", "bool"],
+      ["battery.min_soc", "Speicher nicht entladen unter", "num", { unit: "%" }], ["battery.max_soc", "Speicher nicht laden über", "num", { unit: "%" }],
+      ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W" }],
+      ["battery.max_discharge_w", "Max. Entladeleistung", "num", { unit: "W" }]],
+    meter: [["meter.role", "Einbauort", "sel", { options: Object.entries(ROLE) }], ["invert_grid", "Vorzeichen umdrehen (Zähler falsch herum eingebaut)", "bool"],
+      ["meter.limit_w", "Lastgrenze Leistung", "num", { unit: "W", help: "Lastmanagement: Verbraucher dahinter werden gedrosselt bzw. abgeschaltet" }],
+      ["meter.limit_a", "Lastgrenze Strom je Phase", "num", { unit: "A", help: "z. B. Absicherung der Unterverteilung" }],
+      ["meter.hysteresis_w", "Hysterese", "num", { unit: "W", show: d => d.meter?.limit_w || d.meter?.limit_a }],
+      [...parent.slice(0, 3), { ...parent[3], show: d => d.meter?.role !== "grid" }]],
+    wallbox: [["loadpoint.mode", "Lademodus", "sel", { options: [["off", "Aus"], ["pv", "PV – nur Überschuss"], ["minpv", "Min+PV – Mindeststrom + Überschuss"], ["now", "Sofort – volle Leistung"]] }],
+      ["loadpoint.min_current", "Mindeststrom", "num", { unit: "A" }], ["loadpoint.max_current", "Maximalstrom", "num", { unit: "A" }],
+      ["loadpoint.phases", "Angeschlossene Phasen", "sel", { num: true, options: [[3, "3-phasig"], [1, "1-phasig"]] }],
+      ...(entry?.phase_switch ? [["loadpoint.phase_switching", "Automatische 1p/3p-Umschaltung", "bool"]] : []),
+      ["loadpoint.priority", "Priorität (höher = zuerst)", "num"],
+      ["loadpoint.enable_threshold_w", "Zusätzlicher Überschuss zum Starten", "num", { unit: "W" }], ["loadpoint.disable_threshold_w", "Erlaubter Netzbezug vor Stopp", "num", { unit: "W" }],
+      ["loadpoint.enable_delay_s", "Startverzögerung", "num", { unit: "s" }], ["loadpoint.disable_delay_s", "Stoppverzögerung", "num", { unit: "s" }], parent],
+    heater: [["heater.mode", "Betriebsart", "sel", { options: [["off", "Aus"], ["pv", "PV – nur Überschuss"], ["on", "Ein – volle Leistung"]] }],
+      ["heater.max_power_w", "Maximale Leistung", "num", { unit: "W" }], ["heater.min_power_w", "Mindestleistung (stufenlos)", "num", { unit: "W" }],
+      ["heater.stages_w", "Leistungsstufen (Relais)", "list", { placeholder: "z. B. 1000, 1000, 1000", help: "nur für Relais-Heizstäbe; leer = stufenlos" }],
+      ["heater.max_temp_c", "Abschalten ab Temperatur", "num", { unit: "°C" }], ["heater.priority", "Priorität (höher = zuerst)", "num"], parent],
+    switch: [["switch.mode", "Betriebsart", "sel", { options: [["manual", "Manuell – EMS schaltet nur bei Lastabschaltung"], ["pv", "PV – einschalten bei Überschuss"], ["on", "Immer ein"], ["off", "Aus"]] }],
+      ["switch.power_w", "Leistung im eingeschalteten Zustand", "num", { unit: "W" }], ["switch.sheddable", "Darf bei Überlast abgeschaltet werden", "bool"],
+      ["switch.min_on_s", "Mindest-Einschaltzeit", "num", { unit: "s" }], ["switch.min_off_s", "Mindest-Ausschaltzeit", "num", { unit: "s" }],
+      ["switch.priority", "Priorität (höher = zuerst)", "num"], parent],
+  };
+  return { common, specific: by[kind] || [], extra: [["enabled", "Gerät aktiv", "bool"], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
+}
+
+function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
+  const editing = mode === "edit";
+  const [step, setStep] = useState(editing ? 2 : 0);
+  const [kind, setKind] = useState(editing || mode === "replace" ? dev.kind : null);
+  const [cfg, setCfg] = useState(editing ? structuredClone(dev.config)
+    : mode === "replace" ? { ...structuredClone(dev.config), name: dev.name, driver: undefined, enabled: true } : { enabled: true });
+  const [test, setTest] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const entry = catalog.find(c => c.id === cfg.driver);
+  const choose = (e, extra = {}) => { setKind(e.kind); setCfg({ ...kindDefaults(e.kind), ...cfg, driver: e.id, port: extra.port ?? null, unit_id: extra.unit_id ?? null, host: extra.host ?? cfg.host ?? "", name: cfg.name || extra.name || e.name, ...extra.cfg }); setTest(null); setStep(2); };
+  const doTest = async () => { setBusy(true); try { setTest(await api("/api/devices/test", { method: "POST", body: { config: cfg } })); } catch (e) { setTest({ ok: false, error: e.message }); } finally { setBusy(false); } };
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (editing) await api(`/api/devices/${dev.id}`, { method: "PUT", body: { config: cfg } });
+      else await api("/api/devices", { method: "POST", body: { config: { ...cfg, kind }, replace_id: mode === "replace" ? dev.id : null } });
+      toast(editing ? "Gespeichert" : mode === "replace" ? "Gerät ersetzt – Statistik läuft weiter" : "Gerät hinzugefügt"); onSaved();
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const fields = kind && deviceFields(kind, entry, devices, dev?.id);
+  const title = editing ? `${dev.name} bearbeiten` : mode === "replace" ? `${dev.name} ersetzen` : "Gerät hinzufügen";
+  const onField = (p, v) => setCfg(c => set(c, p, v));
+  const values = test?.values || dev?.live?.values || {};
+  const raw = dev?.live?.raw || {};
+  return html`<${Dialog} title=${title} onClose=${onClose} footer=${step === 2 && html`
+      <button onClick=${doTest} disabled=${busy || !cfg.host}>Verbindung testen</button><span style="flex:1"></span>
+      ${!editing && html`<button onClick=${() => setStep(mode === "replace" ? 1 : 0)}>Zurück</button>`}
+      <button class="primary" onClick=${save} disabled=${busy || !cfg.host || !cfg.driver}>${editing ? "Speichern" : mode === "replace" ? "Ersetzen" : "Hinzufügen"}</button>`}>
+    ${!editing && html`<div class="steps"><span class=${step === 0 ? "on" : ""}>1 · Suchen</span><span class=${step === 1 ? "on" : ""}>2 · Modell wählen</span><span class=${step === 2 ? "on" : ""}>3 · Einstellungen</span></div>`}
+    ${mode === "replace" && step < 2 && html`<div class="alert">Das neue Gerät übernimmt die Messreihe von <strong>${dev.name}</strong>. Das alte Gerät wird archiviert.</div>`}
+    ${step === 0 && html`<${DiscoveryStep} catalog=${catalog} onPick=${(r) => { const e = catalog.find(c => c.id === r.driver); if (e) choose(e, { host: r.host, port: r.port, unit_id: r.unit_id, name: r.name }); else { setCfg({ ...cfg, host: r.host, port: r.port }); setStep(1); } }} onManual=${() => setStep(1)} />`}
+    ${step === 1 && html`<${CatalogStep} catalog=${catalog} kind=${kind} setKind=${setKind} onPick=${(e) => choose(e, { host: cfg.host, port: cfg.port })} />`}
+    ${step === 2 && fields && html`
+      <div class="row" style="margin-bottom:12px"><span class="badge">${KIND[kind]}</span><strong>${entry?.name || cfg.driver}</strong>
+        ${entry && !entry.verified && html`<span class="badge"><i class="dot warn"></i>Profil noch nicht am Gerät bestätigt</span>`}
+        ${!editing && html`<button class="ghost small" onClick=${() => setStep(1)}>ändern</button>`}</div>
+      ${entry?.hint && html`<div class="alert small">${entry.hint}</div>`}
+      <${Fields} fields=${fields.common} data=${cfg} onChange=${onField} />
+      <h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />
+      <details><summary class="muted">Erweitert</summary><div style="margin-top:12px"><${Fields} fields=${fields.extra} data=${cfg} onChange=${onField} /></div></details>
+      ${test && html`<div class=${`alert ${test.ok ? "" : "err"}`} style="margin-top:12px">${test.ok ? html`<strong>✓ Verbindung erfolgreich</strong> – ${test.vendor} ${test.model}` : html`<strong>Keine Verbindung:</strong> ${test.error}`}</div>`}
+      ${Object.keys(values).length > 0 && html`<h3>Messwerte & Anzeige</h3><p class="muted small">„Übersicht“ zeigt den Wert als Kachel auf der Startseite. Alle Werte stehen für Alarme zur Verfügung.</p>
+        <table><thead><tr><th>Wert</th><th class="r">Aktuell</th><th>Bezeichnung</th><th>Übersicht</th><th>Aufzeichnen</th></tr></thead><tbody>
+        ${Object.entries({ ...raw, ...values }).filter(([, v]) => typeof v === "number").map(([k, v]) => { const sc = cfg.sensors?.[k] || {};
+          return html`<tr><td>${METRIC[k] || k}</td><td class="r">${fmtMetric(k, v)}</td>
+            <td><input value=${sc.label || ""} placeholder=${METRIC[k] || k} onInput=${e => onField(`sensors.${k}`, { record: true, ...sc, label: e.target.value || null })} /></td>
+            <td><input type="checkbox" aria-label="auf Übersicht" checked=${!!sc.dashboard} onChange=${e => onField(`sensors.${k}`, { record: true, ...sc, dashboard: e.target.checked })} /></td>
+            <td><input type="checkbox" aria-label="aufzeichnen" checked=${sc.record ?? ["temperature", "battery_soc"].includes(k)} onChange=${e => onField(`sensors.${k}`, { ...sc, record: e.target.checked })} /></td></tr>`; })}
+        </tbody></table>`}`}
+  </${Dialog}>`;
+}
+
+function DiscoveryStep({ catalog, onPick, onManual }) {
+  const [st, setSt] = useState(null);
+  const [target, setTarget] = useState("");
+  useEffect(() => { api("/api/discovery").then(s => { setSt(s); setTarget(t => t || s.target || s.subnets[0] || ""); }).catch(() => {}); }, []);
+  useEffect(() => { if (!st?.running) return; const t = setTimeout(() => api("/api/discovery").then(setSt), 1000); return () => clearTimeout(t); }, [st]);
+  const start = async () => { try { setSt(await api("/api/discovery", { method: "POST", body: { target } })); } catch (e) { toast(e.message, true); } };
+  return html`<p>Das EMS durchsucht das lokale Netz nach Wechselrichtern, Zählern, Wallboxen und Heizstäben (Modbus TCP, SunSpec, Shelly, go-e).</p>
+    <div class="row"><input style="max-width:260px" value=${target} onInput=${e => setTarget(e.target.value)} placeholder="192.168.1.0/24" aria-label="Netzbereich" />
+      <button class="primary" disabled=${st?.running || !target} onClick=${start}>${st?.running ? `Suche … ${Math.round(st.progress * 100)} %` : "Netzwerk durchsuchen"}</button>
+      <button onClick=${onManual}>Manuell aus Liste wählen</button></div>
+    ${st?.running && html`<div class="meter" style="margin-top:10px"><div style=${`width:${st.progress * 100}%`}></div></div>`}
+    ${st?.error && html`<div class="alert err" style="margin-top:10px">${st.error}</div>`}
+    ${st && !st.running && st.started > 0 && html`<h3>${st.results.length} Geräte gefunden</h3>
+      ${st.results.length === 0 && html`<p class="muted">Nichts gefunden. Prüfen, ob Modbus TCP am Gerät aktiviert ist, oder manuell wählen.</p>`}
+      <table><tbody>${st.results.map(r => html`<tr><td><strong>${r.name}</strong><div class="muted small">${r.host}:${r.port}${r.unit_id != null ? ` · Unit ${r.unit_id}` : ""} · ${r.detail || ""}</div></td>
+        <td>${KIND[r.kind] || "?"}</td><td class="r"><button onClick=${() => onPick(r)}>Übernehmen</button></td></tr>`)}</tbody></table>`}`;
+}
+
+function CatalogStep({ catalog, kind, setKind, onPick }) {
+  const [q, setQ] = useState("");
+  const [vendor, setVendor] = useState("");
+  const list = catalog.filter(c => (!kind || c.kind === kind) && (!vendor || c.vendor === vendor) && (!q || `${c.vendor} ${c.name} ${c.hint}`.toLowerCase().includes(q.toLowerCase())));
+  const vendors = [...new Set(catalog.filter(c => !kind || c.kind === kind).map(c => c.vendor))].sort();
+  return html`<p class="muted">Gerätetyp wählen:</p>
+    <div class="pick" style="margin-bottom:14px">${Object.entries(KIND).map(([k, n]) => html`<button class=${k === kind ? "on" : ""} onClick=${() => { setKind(k); setVendor(""); }}><strong>${n}</strong><span class="muted small">${catalog.filter(c => c.kind === k).length} Modelle</span></button>`)}</div>
+    <div class="row" style="margin-bottom:10px"><select style="max-width:220px" value=${vendor} onChange=${e => setVendor(e.target.value)} aria-label="Hersteller"><option value="">Alle Hersteller</option>${vendors.map(v => html`<option>${v}</option>`)}</select>
+      <input style="max-width:260px" placeholder="Suchen …" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Suchen" /></div>
+    <table><tbody>${list.map(c => html`<tr><td><strong>${c.vendor} – ${c.name}</strong>${!c.verified && html` <span class="badge"><i class="dot warn"></i>unbestätigt</span>`}<div class="muted small">${c.hint}</div></td>
+      <td class="muted small">${c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`}</td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;
+}
+
+// ---------------------------------------------------------------------- Regelung / Einstellungen
+function Control() {
+  const [s, reload] = usePoll(() => api("/api/settings"), 0);
+  if (!s) return html`<p class="muted">Lade …</p>`;
+  return html`<h1>Regelung</h1>
+    <p class="muted">Wallboxen, Heizstäbe und Schalter werden im jeweiligen Gerät eingestellt (Geräte → Bearbeiten). Lastgrenzen legt man am Zähler fest.</p>
+    <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>`;
+}
+
+function Alerts() {
+  const [a, reload] = usePoll(() => api("/api/alerts"), 5000);
+  const [devs] = usePoll(() => api("/api/devices"), 0);
+  const [s, reloadS] = usePoll(() => api("/api/settings"), 0);
+  const [form, setForm] = useState(null);
+  if (!a || !devs || !s) return html`<p class="muted">Lade …</p>`;
+  const dev = (id) => devs.find(d => d.id === id);
+  const metricsOf = (id) => { if (!id) return Object.entries(a.site_metrics); const d = dev(id); const vals = { ...(d?.live?.raw || {}), ...(d?.live?.values || {}) };
+    return Object.keys(vals).filter(k => typeof vals[k] === "number").map(k => [k, d.config.sensors?.[k]?.label || METRIC[k] || k]); };
+  const save = async () => { try { await api(form.id ? `/api/alerts/${form.id}` : "/api/alerts", { method: form.id ? "PUT" : "POST", body: form }); setForm(null); reload(); toast("Gespeichert"); } catch (e) { toast(e.message, true); } };
+  const delA = async (r) => { if (!confirm(`Alarm „${r.name || r.metric}“ löschen?`)) return; await api(`/api/alerts/${r.id}`, { method: "DELETE" }); reload(); };
+  const test = async () => { try { const r = await api("/api/notify/test", { method: "POST" }); toast(Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(", ")); } catch (e) { toast(e.message, true); } };
+  return html`<div class="topbar"><h1 style="margin:0">Alarme & Benachrichtigungen</h1><span class="spacer"></span>
+      <button class="primary" onClick=${() => setForm({ name: "", device_id: null, metric: "grid_power", op: ">", threshold: 0, hysteresis: 0, delay_s: 60, enabled: true })}>+ Alarm</button></div>
+    <div class="card"><h2>Grenzwert-Alarme</h2>
+      ${!a.rules.length ? html`<p class="muted">Noch keine Alarme. Beispiel: Wechselrichter-Temperatur über 70 °C länger als 5 Minuten.</p>` : html`<table><thead><tr><th>Name</th><th>Quelle</th><th>Bedingung</th><th class="r">Letzter Wert</th><th>Zustand</th><th></th></tr></thead><tbody>
+        ${a.rules.map(r => html`<tr><td>${r.name || "–"}</td><td>${r.device_id ? dev(r.device_id)?.name || r.device_id : "Anlage"}</td>
+          <td>${METRIC[r.metric] || r.metric} ${r.op} ${nf1.format(r.threshold)}${r.delay_s ? html`<div class="muted small">für ${r.delay_s} s</div>` : ""}</td>
+          <td class="r">${r.last_value != null ? nf1.format(r.last_value) : "–"}</td>
+          <td>${!r.enabled ? html`<span class="badge"><i class="dot off"></i>aus</span>` : r.active ? html`<span class="badge"><i class="dot bad"></i>ausgelöst</span>` : html`<span class="badge"><i class="dot good"></i>ok</span>`}</td>
+          <td class="r"><button class="ghost" onClick=${() => setForm({ ...r, enabled: !!r.enabled })}>Bearbeiten</button><button class="ghost" onClick=${() => delA(r)}>Löschen</button></td></tr>`)}</tbody></table>`}</div>
+    <${SettingsCard} section="notify" data=${s.notify} onSaved=${reloadS}><button onClick=${test}>Testnachricht senden</button></${SettingsCard}>
+    ${form && html`<${Dialog} title=${form.id ? "Alarm bearbeiten" : "Neuer Alarm"} onClose=${() => setForm(null)} footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${save}>Speichern</button>`}>
+      <${Fields} data=${form} onChange=${(p, v) => setForm(f => { const n = set(f, p, v); if (p === "device_id") n.metric = metricsOf(v)[0]?.[0] || ""; return n; })} fields=${[
+        ["name", "Name", "text", { placeholder: "z. B. WR zu heiß" }],
+        ["device_id", "Quelle", "sel", { options: [["", "Anlage"], ...devs.map(d => [d.id, d.name])] }],
+        ["metric", "Messwert", "sel", { options: metricsOf(form.device_id) }],
+        ["op", "Auslösen wenn Wert", "sel", { options: [[">", "größer als"], ["<", "kleiner als"]] }],
+        ["threshold", "Grenzwert", "num", { nullable: false }], ["hysteresis", "Hysterese (Aufheben erst bei Abstand)", "num", { nullable: false }],
+        ["delay_s", "Verzögerung", "num", { unit: "s", nullable: false }], ["enabled", "Aktiv", "bool"]]} /></${Dialog}>`}`;
+}
+
+function Events() {
+  const [ev] = usePoll(() => api("/api/events?limit=300"), 10000);
+  const LV = { info: "good", warning: "warn", alarm: "bad", error: "bad" };
+  return html`<h1>Ereignisse</h1><div class="card scroll">${!ev ? "Lade …" : html`<table><thead><tr><th>Zeit</th><th>Ereignis</th><th>Details</th></tr></thead><tbody>
+    ${ev.map(e => html`<tr><td class="small num" style="white-space:nowrap">${fmtTs(e.ts)}</td><td><i class=${`dot ${LV[e.level] || "off"}`}></i> ${e.title}</td><td class="muted small">${e.message}</td></tr>`)}</tbody></table>`}</div>`;
+}
+
+function Users({ user }) {
+  const [list, reload] = usePoll(() => api("/api/users"), 0);
+  const [form, setForm] = useState(null);
+  const save = async () => { try { if (form.id) await api(`/api/users/${form.id}`, { method: "PUT", body: { role: form.role, password: form.password || null } }); else await api("/api/users", { method: "POST", body: form }); setForm(null); reload(); toast("Gespeichert"); } catch (e) { toast(e.message, true); } };
+  const del = async (u) => { if (!confirm(`Benutzer „${u.username}“ löschen?`)) return; try { await api(`/api/users/${u.id}`, { method: "DELETE" }); reload(); } catch (e) { toast(e.message, true); } };
+  return html`<div class="topbar"><h1 style="margin:0">Benutzer</h1><span class="spacer"></span><button class="primary" onClick=${() => setForm({ username: "", password: "", role: "viewer" })}>+ Benutzer</button></div>
+    <div class="card"><p class="muted small"><strong>Administrator</strong>: alle Einstellungen. <strong>Betrachter</strong>: sieht Übersicht, Energie, Verlauf, Geräte und Ereignisse, kann nichts ändern.</p>
+    ${list && html`<table><thead><tr><th>Benutzer</th><th>Rolle</th><th>Letzte Anmeldung</th><th></th></tr></thead><tbody>${list.map(u => html`<tr><td>${u.username}${u.id === user.id ? " (Sie)" : ""}</td>
+      <td>${u.role === "admin" ? "Administrator" : "Betrachter"}</td><td class="small">${fmtTs(u.last_login)}</td>
+      <td class="r"><button class="ghost" onClick=${() => setForm({ ...u, password: "" })}>Bearbeiten</button>${u.id !== user.id && html`<button class="ghost" onClick=${() => del(u)}>Löschen</button>`}</td></tr>`)}</tbody></table>`}</div>
+    ${form && html`<${Dialog} title=${form.id ? `${form.username} bearbeiten` : "Neuer Benutzer"} onClose=${() => setForm(null)} footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${save}>Speichern</button>`}>
+      <${Fields} data=${form} onChange=${(p, v) => setForm(f => set(f, p, v))} fields=${[...(form.id ? [] : [["username", "Benutzername", "text"]]),
+        ["password", form.id ? "Neues Passwort (leer = unverändert)" : "Passwort", "pw", { help: "mindestens 8 Zeichen" }],
+        ["role", "Rolle", "sel", { options: [["viewer", "Betrachter (nur lesen)"], ["admin", "Administrator"]] }]]} /></${Dialog}>`}`;
+}
+
+function System({ onDemo }) {
+  const [sys, reloadSys] = usePoll(() => api("/api/system"), 0);
+  const [s, reload] = usePoll(() => api("/api/settings"), 0);
+  const [showKey, setShowKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!sys || !s) return html`<p class="muted">Lade …</p>`;
+  const demo = async (on) => {
+    if (!on && !confirm("Demo-Modus beenden? Demo-Geräte und die im Demo-Modus aufgezeichneten Werte werden gelöscht.")) return;
+    setBusy(true);
+    try { await api("/api/settings/system", { method: "PUT", body: { ...s.system, demo: on } }); toast(on ? "Demo-Modus eingeschaltet" : "Demo-Modus beendet"); reload(); reloadSys(); onDemo(); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const newKey = async () => { if (sys.api_key && !confirm("Neuen API-Key erzeugen? Der alte wird ungültig.")) return; await api("/api/system/api_key", { method: "POST" }); setShowKey(true); reloadSys(); reload(); };
+  const days = Math.floor(sys.uptime_s / 86400), hrs = Math.floor(sys.uptime_s % 86400 / 3600);
+  return html`<h1>System</h1>
+    <div class="grid g2">
+      <div class="card"><h2>Status</h2><dl class="kv"><dt>Version</dt><dd>${sys.version}</dd><dt>Laufzeit</dt><dd>${days} Tage, ${hrs} Std.</dd>
+        <dt>Geräte aktiv</dt><dd>${sys.devices}</dd><dt>Regelzyklus</dt><dd>${nf1.format(sys.cycle_ms)} ms</dd><dt>Datenbank</dt><dd>${nf1.format(sys.database_size / 1048576)} MB</dd></dl>
+        <p style="margin-top:14px"><a class="btn" href="/api/system/backup" download>Datensicherung herunterladen</a></p>
+        <p class="muted small">Enthält Geräte, Einstellungen, Benutzer und die komplette Statistik.</p></div>
+      <div class="card"><h2>Demo-Modus</h2><p>${sys.demo ? "Der Demo-Modus ist aktiv: ein eingebauter Simulator stellt eine Beispielanlage mit PV, Speicher, Wallbox, Heizstab und Unterzähler bereit." : "Der Demo-Modus ist aus."}</p>
+        <button class=${sys.demo ? "danger" : ""} disabled=${busy} onClick=${() => demo(!sys.demo)}>${sys.demo ? "Demo-Modus beenden" : "Demo-Modus einschalten"}</button></div>
+      <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small">Für Vorgaben per REST (z. B. Direktvermarkter, Home Assistant): Header <code>X-API-Key</code>. Dokumentation: <a href="/api/docs" target="_blank">/api/docs</a></p>
+        <div class="row"><input readonly value=${sys.api_key ? (showKey ? sys.api_key : "••••••••••••••••") : "kein Schlüssel"} style="max-width:320px" aria-label="API-Key" />
+          ${sys.api_key && html`<button onClick=${() => setShowKey(!showKey)}>${showKey ? "Verbergen" : "Anzeigen"}</button>`}<button onClick=${newKey}>Neu erzeugen</button></div></div>
+      <${SettingsCard} section="system" data=${s.system} onSaved=${reload} />
+      <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${reload} />
+    </div>`;
+}
+
+// ====================================================================== Rahmen
+function Login({ setup, onDone, siteName }) {
+  const [u, setU] = useState(setup ? "admin" : "");
+  const [p, setP] = useState(""), [p2, setP2] = useState("");
+  const [err, setErr] = useState(null), [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault(); setErr(null);
+    if (setup && p !== p2) return setErr("Die Passwörter stimmen nicht überein");
+    setBusy(true);
+    try { await api(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", body: { username: u, password: p, role: "admin" } }); onDone(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return html`<div class="center"><form class="card login" onSubmit=${submit}>
+    <h1>${setup ? "Willkommen" : siteName || "EMS"}</h1>
+    ${setup && html`<p class="muted">Bitte zuerst ein Administrator-Konto anlegen. Weitere Benutzer (z. B. nur Ansicht) können später hinzugefügt werden.</p>`}
+    <label class="f"><span>Benutzername</span><input value=${u} onInput=${e => setU(e.target.value)} autocomplete="username" required /></label>
+    <label class="f"><span>Passwort</span><input type="password" value=${p} onInput=${e => setP(e.target.value)} autocomplete=${setup ? "new-password" : "current-password"} required minLength=${setup ? 8 : undefined} /></label>
+    ${setup && html`<label class="f"><span>Passwort wiederholen</span><input type="password" value=${p2} onInput=${e => setP2(e.target.value)} autocomplete="new-password" required /></label>`}
+    ${err && html`<div class="alert err">${err}</div>`}
+    <button class="primary" disabled=${busy} style="width:100%;justify-content:center">${setup ? "Konto anlegen" : "Anmelden"}</button></form></div>`;
+}
+
+function PasswordDialog({ onClose }) {
+  const [d, setD] = useState({ old_password: "", new_password: "" });
+  const save = async () => { try { await api("/api/auth/password", { method: "PUT", body: d }); toast("Passwort geändert – bitte neu anmelden"); setTimeout(() => location.reload(), 1200); } catch (e) { toast(e.message, true); } };
+  return html`<${Dialog} title="Passwort ändern" onClose=${onClose} footer=${html`<button onClick=${onClose}>Abbrechen</button><button class="primary" onClick=${save}>Ändern</button>`}>
+    <${Fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} fields=${[["old_password", "Bisheriges Passwort", "pw"], ["new_password", "Neues Passwort (mind. 8 Zeichen)", "pw"]]} /></${Dialog}>`;
+}
+
+const PAGES = [
+  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["history", "Verlauf", "∿", History, false],
+  ["devices", "Geräte", "⚙", Devices, false], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
+  ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["system", "System", "⛭", System, true],
+];
+
+function App() {
+  const [auth, setAuth] = useState(null);
+  const [route, setRoute] = useState(location.hash.slice(2) || "overview");
+  const [toastMsg, setToast] = useState(null);
+  const [menu, setMenu] = useState(false);
+  const [pw, setPw] = useState(false);
+  toastSet = setToast;
+  const loadAuth = () => api("/api/auth/state").then(setAuth).catch(() => setAuth({ user: null }));
+  useEffect(() => { loadAuth(); const h = () => { setRoute(location.hash.slice(2) || "overview"); setMenu(false); }; addEventListener("hashchange", h); addEventListener("ems-auth", loadAuth); return () => { removeEventListener("hashchange", h); removeEventListener("ems-auth", loadAuth); }; }, []);
+  useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(null), toastMsg.err ? 6000 : 2500); return () => clearTimeout(t); }, [toastMsg]);
+  useEffect(() => { if (auth?.site_name) document.title = `${auth.site_name} – EMS`; }, [auth]);
+  const T = toastMsg && html`<div class=${`toast ${toastMsg.err ? "err" : ""}`} role="status">${toastMsg.msg}</div>`;
+  if (!auth) return null;
+  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}`;
+  const user = auth.user, admin = user.role === "admin";
+  const pages = PAGES.filter(p => admin || !p[4]);
+  const page = pages.find(p => p[0] === route) || pages[0];
+  const logout = async () => { await api("/api/auth/logout", { method: "POST" }); loadAuth(); };
+  return html`<div class="shell">
+    <nav class=${`side ${menu ? "open" : ""}`} aria-label="Navigation">
+      <div class="brand">${auth.site_name}<small>Energie-Management</small></div>
+      <div class="nav">${pages.map(([id, name, icon]) => html`<a href=${`#/${id}`} class=${id === page[0] ? "active" : ""}><span aria-hidden="true">${icon}</span>${name}</a>`)}
+        <div class="sep"></div>
+        <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}><span aria-hidden="true">🔑</span>Passwort ändern</a>
+        <a href="#" onClick=${e => { e.preventDefault(); logout(); }}><span aria-hidden="true">⎋</span>Abmelden (${user.username})</a></div>
+    </nav>
+    <main class="main">
+      <div class="topbar"><button class="menu-btn" aria-label="Menü" onClick=${() => setMenu(!menu)}>☰</button>
+        ${auth.demo && html`<span class="badge"><i class="dot warn"></i>Demo-Modus – simulierte Werte</span>`}
+        ${!admin && html`<span class="badge">Nur Ansicht</span>`}</div>
+      <${page[3]} user=${user} onDemo=${loadAuth} />
+    </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${T}`;
+}
+
+render(html`<${App} />`, document.getElementById("app"));

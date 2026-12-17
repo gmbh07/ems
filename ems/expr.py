@@ -32,9 +32,27 @@ def _nz(x, default=0):
     return default if x is None else x
 
 
+def _iec(state, default=0):
+    """IEC-61851-Ladezustand (Buchstabe, String oder ASCII-Code) -> 0 getrennt, 1 verbunden, 2 lädt, 3 Fehler."""
+    if state is None:
+        return default
+    if isinstance(state, (int, float)):
+        state = chr(int(state) & 0xFF) if 65 <= int(state) & 0xFF <= 70 else ""
+    s = str(state).strip().upper()[:1]
+    return {"A": 0, "B": 1, "C": 2, "D": 2, "E": 3, "F": 3}.get(s, default)
+
+
+def _contains(s, sub):
+    return s is not None and str(sub).lower() in str(s).lower()
+
+
+def _bit(x, n):
+    return None if x is None else (int(x) >> int(n)) & 1
+
+
 _FUNCS = {
     "min": min, "max": max, "abs": abs, "round": round,
-    "int": int, "float": float, "clamp": _clamp, "nz": _nz,
+    "int": int, "float": float, "clamp": _clamp, "nz": _nz, "iec": _iec, "bit": _bit, "contains": _contains,
 }
 
 

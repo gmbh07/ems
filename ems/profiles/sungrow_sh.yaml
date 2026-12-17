@@ -4,6 +4,8 @@ name: Sungrow SH (Hybrid)
 vendor: Sungrow
 kind: hybrid
 verified: false
+source: "Sungrow Communication Protocol, mkaiser Sungrow-SHx-Inverter-Modbus-Home-Assistant"
+hint: "Über WiNet-S oder LAN, Port 502."
 defaults:
   unit_id: 1
   word_order: little
@@ -43,3 +45,5 @@ controls:
       - {addr: 13050, type: u16, value: 0xCC}
       - {addr: 13049, type: u16, value: 0}
     refresh_s: 60
+discovery:
+  - {port: 502, unit_ids: [1], read: {addr: 4999, type: u16, fc: input}, match: "value >= 0x0D00 and value < 0x0F00"}

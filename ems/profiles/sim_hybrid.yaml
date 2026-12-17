@@ -3,6 +3,7 @@ name: Simulator Hybrid
 vendor: EMS-Sim
 kind: hybrid
 verified: true
+hidden: true
 defaults:
   unit_id: 2
   word_order: big

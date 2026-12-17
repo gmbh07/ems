@@ -21,6 +21,9 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadOnlyPaths=/etc/ems
+# Datenbank (Geräte, Einstellungen, Benutzer, Statistik): /var/lib/ems
+StateDirectory=ems
+StateDirectoryMode=0750
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,29 @@
+# Mennekes AMTRON Professional / ChargeControl (HCC3, Modbus TCP Unit 255)
+name: Mennekes AMTRON Professional (HCC3)
+vendor: Mennekes
+kind: wallbox
+verified: false
+source: "evcc charger/mennekes-hcc3.go"
+hint: "Modbus TCP Server in der Wallbox aktivieren."
+defaults: {unit_id: 255, port: 502, word_order: little}
+points:
+  state:  {addr: 0x0302, type: u16, fc: input}
+  ph:     {addr: 0x0308, type: u16, fc: input}
+  e:      {addr: 0x030D, type: u32, fc: input}
+  p:      {addr: 0x030F, type: u32, fc: input}
+  amps:   {addr: 0x0400, type: u16}
+values:
+  status: "0 if state <= 2 else 1 if state <= 4 else 2 if state <= 6 else 3"
+  power: p
+  energy_total_wh: e
+  max_current: amps
+  enabled: "1 if amps > 0 else 0"
+  phases: ph
+controls:
+  charge:
+    write:
+      - {addr: 0x0400, type: u16, value: "amps if enabled else 0", fc: 6}
+    release:
+      - {addr: 0x0400, type: u16, value: 16, fc: 6}
+discovery:
+  - {port: 502, unit_ids: [255], read: {addr: 0x0302, type: u16, fc: input}, match: "value >= 1 and value <= 10"}

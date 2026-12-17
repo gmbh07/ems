@@ -1,0 +1,40 @@
+# Heidelberg Energy Control (Modbus RTU – über ein RS485/Modbus-TCP-Gateway anbinden)
+name: Heidelberg Energy Control (über RTU-TCP-Gateway)
+vendor: Heidelberg
+kind: wallbox
+verified: false
+source: "evcc charger/heidelberg-ec.go"
+hint: "RS485 über ein Modbus-TCP-Gateway anbinden; Bus-ID = Unit-ID."
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 50}
+points:
+  state: {addr: 5,  type: u16, fc: input}
+  i1:    {addr: 6,  type: u16, fc: input, scale: 0.1}
+  i2:    {addr: 7,  type: u16, fc: input, scale: 0.1}
+  i3:    {addr: 8,  type: u16, fc: input, scale: 0.1}
+  temp:  {addr: 9,  type: i16, fc: input, scale: 0.1}
+  u1:    {addr: 10, type: u16, fc: input}
+  u2:    {addr: 11, type: u16, fc: input}
+  u3:    {addr: 12, type: u16, fc: input}
+  p:     {addr: 14, type: u16, fc: input}
+  e:     {addr: 17, type: u32, fc: input}
+  amps_x10: {addr: 261, type: u16}
+values:
+  status: "0 if state <= 3 else 1 if state <= 5 else 2 if state <= 7 else 3"
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  temperature: temp
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  power: p
+  energy_total_wh: e
+  max_current: "amps_x10 / 10"
+  enabled: "1 if amps_x10 > 0 else 0"
+controls:
+  charge:
+    write:
+      - {addr: 258, type: u16, value: 4}
+      - {addr: 261, type: u16, value: "amps * 10 if enabled else 0"}
+    release:
+      - {addr: 261, type: u16, value: 160}

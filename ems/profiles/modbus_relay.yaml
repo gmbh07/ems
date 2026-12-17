@@ -1,0 +1,19 @@
+# Generisches Modbus-TCP-Relais (z. B. Waveshare, Wago, Moxa ioLogik): ein Coil schaltet den Verbraucher
+name: Modbus-Relais (Coil)
+vendor: Generisch
+kind: switch
+verified: true
+source: "Modbus-Standard (Funktionscodes 1/5)"
+hint: "Für Lastabschaltung oder Überschuss-Schalten. Coil-Adresse 0-basiert."
+defaults: {unit_id: 1, port: 502}
+params:
+  coil: {label: "Coil-Adresse", default: 0, type: int}
+points:
+  state: {addr: "coil", type: bool, fc: coil}
+values:
+  enabled: state
+controls:
+  switch:
+    write:
+      - {addr: "coil", value: "on", fc: coil}
+    release: []

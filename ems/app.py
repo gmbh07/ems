@@ -1,0 +1,377 @@
+"""Anwendungskern: verbindet Datenbank, Geräte, Regelung, Aufzeichnung, Alarme und Demo-Simulator.
+
+Geräte und Einstellungen liegen in der Datenbank und können zur Laufzeit geändert werden
+(ohne Neustart). Die Regelung wird dafür kurz zwischen zwei Zyklen angehalten.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from pathlib import Path
+
+import yaml
+from pydantic import ValidationError
+
+from .auth import Auth
+from .config import SETTINGS_SECTIONS, Config, DeviceConfig
+from .control.controller import Controller
+from .db import Database
+from .device import Device
+from .discovery import Discovery
+from .drivers import create_driver
+from .modbus import ConnectionPool
+from .notify import Alerts, Notifier
+from .recorder import Recorder
+
+log = logging.getLogger(__name__)
+
+# Fahrzeug-Geräte der Demo-Anlage (eingebauter Simulator auf 127.0.0.1)
+DEMO_DEVICES = [
+    {"id": "demo_pv", "name": "PV-Wechselrichter (Demo)", "driver": "sunspec", "unit_id": 1},
+    {"id": "demo_hybrid", "name": "Hybrid-WR mit Speicher (Demo)", "driver": "sim_hybrid", "unit_id": 2,
+     "battery": {"min_soc": 5, "max_soc": 95, "capacity_wh": 10000}},
+    {"id": "demo_grid", "name": "Netzzähler (Demo)", "driver": "eastron_sdm630", "unit_id": 3,
+     "meter": {"role": "grid"}},
+    {"id": "demo_garage", "name": "Unterverteilung Garage (Demo)", "driver": "siemens_pac2200", "unit_id": 6,
+     "meter": {"role": "sub", "limit_a": 25}},
+    {"id": "demo_wallbox", "name": "Wallbox (Demo)", "driver": "sim_wallbox", "unit_id": 4,
+     "parent_meter": "demo_garage",
+     "loadpoint": {"mode": "pv", "phases": 3, "phase_switching": True, "enable_delay_s": 20,
+                   "disable_delay_s": 60}},
+    {"id": "demo_heater", "name": "Heizstab Warmwasser (Demo)", "driver": "fronius_ohmpilot", "unit_id": 5,
+     "parent_meter": "demo_garage", "heater": {"mode": "pv", "max_power_w": 3500, "max_temp_c": 75},
+     "sensors": {"temperature": {"label": "Wassertemperatur", "unit": "°C", "dashboard": True}}},
+]
+
+_RUNTIME_KEYS = ("driver", "host", "port", "unit_id", "timeout_s", "request_delay_ms", "options", "enabled", "kind")
+
+
+class EmsApp:
+    def __init__(self, boot: Config, boot_raw: dict | None = None):
+        self.boot = boot
+        self.boot_raw = boot_raw or {}
+        self.db = Database(boot.database)
+        self.auth = Auth(self.db)
+        self.pool = ConnectionPool()
+        self.cfg = self._load_settings()
+        self.devices: list[Device] = []
+        self.errors: dict[str, str] = {}
+        self.ctrl = Controller(self.cfg, self.devices)
+        self.notifier = Notifier(self.cfg.notify, self.cfg.site.name)
+        self.alerts = Alerts(self.db, self.notifier, lambda: self.cfg.notify)
+        self.recorder = Recorder(self.db, self.cfg.system.history_days)
+        self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
+        self.discovery = Discovery(boot.profile_dirs)
+        self.started_at = time.time()
+        self._tasks: list[asyncio.Task] = []
+        self._mqtt_task: asyncio.Task | None = None
+        self._demo = None            # (server, physics-task, plant)
+
+    @property
+    def profile_dirs(self) -> list[str]:
+        return self.boot.profile_dirs
+
+    @property
+    def api_key(self) -> str | None:
+        return self.cfg.system.api_key or self.boot.api.api_key
+
+    # ------------------------------------------------------------------ Einstellungen
+    def _load_settings(self) -> Config:
+        stored = self.db.get_settings()
+        data = {}
+        for section in SETTINGS_SECTIONS:
+            if section in stored:
+                data[section] = stored[section]
+        cfg = Config.model_validate({**data, "api": self.boot.api.model_dump(), "database": self.boot.database,
+                                     "profile_dirs": self.boot.profile_dirs})
+        return cfg
+
+    def settings(self) -> dict:
+        return {s: getattr(self.cfg, s).model_dump() for s in SETTINGS_SECTIONS}
+
+    async def set_settings(self, section: str, data: dict) -> dict:
+        if section not in SETTINGS_SECTIONS:
+            raise KeyError(section)
+        model = SETTINGS_SECTIONS[section].model_validate(data)
+        # Gesamtkonfiguration prüfen (z. B. Einspeisebegrenzung braucht eine Grenze)
+        Config.model_validate({**self.settings(), section: model.model_dump()})
+        old = getattr(self.cfg, section)
+        if section == "system" and model.demo != old.demo:
+            await self.set_demo(model.demo, save=False)
+        setattr(self.cfg, section, model)
+        self.db.set_setting(section, model.model_dump())
+        if section == "notify":
+            self.notifier.cfg = model
+        if section == "site":
+            self.notifier.site_name = model.name
+        if section == "system":
+            self.recorder.history_days = model.history_days
+        if section == "mqtt":
+            self._restart_mqtt()
+        log.info("Einstellungen '%s' gespeichert", section)
+        return model.model_dump()
+
+    def persist_modes(self) -> None:
+        """Nach Laufzeitänderungen der Betriebsarten (REST/MQTT/Oberfläche) dauerhaft speichern."""
+        for s in ("site", "pv_control", "battery_control"):
+            self.db.set_setting(s, getattr(self.cfg, s).model_dump())
+
+    # ------------------------------------------------------------------ Start / Stopp
+    async def start(self) -> None:
+        if self.db.get_meta("initialized") is None:
+            self._first_start_import()
+        for row in self.db.list_devices():
+            self._spawn(row)
+        if self.cfg.system.demo:
+            await self.set_demo(True, save=False)
+        elif any(r["demo"] for r in self.db.list_devices(include_deleted=True)):
+            await self.set_demo(False, save=False)    # z. B. nach "ems demo off"
+        self._tasks.append(asyncio.create_task(self.ctrl.run(), name="controller"))
+        self._restart_mqtt()
+        for d in self.devices:
+            if not d.driver.verified:
+                log.warning("Gerät %s nutzt Profil '%s', das noch nicht an einem echten Gerät verifiziert ist.",
+                            d.id, d.cfg.driver)
+        self.alerts.event("info", "EMS gestartet", f"{len(self.devices)} Geräte", notify=False)
+
+    async def stop(self) -> None:
+        await self.ctrl.stop()
+        for t in [*self._tasks, *([self._mqtt_task] if self._mqtt_task else [])]:
+            t.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self.recorder.flush()
+        for d in self.devices:
+            await d.close()
+        await self.pool.close_all()
+        await self._stop_sim()
+        self.db.close()
+
+    def _restart_mqtt(self) -> None:
+        if self._mqtt_task:
+            self._mqtt_task.cancel()
+            self._mqtt_task = None
+        if self.cfg.mqtt.enabled:
+            from .mqtt import run_mqtt
+            self._mqtt_task = asyncio.create_task(run_mqtt(self.cfg.mqtt, self.ctrl), name="mqtt")
+
+    def _first_start_import(self) -> None:
+        """Erster Start: Einstellungen und Geräte aus einer vorhandenen config.yaml übernehmen."""
+        raw = self.boot_raw
+        for section in SETTINGS_SECTIONS:
+            if section in raw:
+                model = getattr(self.boot, section)
+                self.db.set_setting(section, model.model_dump())
+        for dc in self.boot.devices:
+            if not self.db.get_device(dc.id):
+                self.db.add_device(dc.model_dump(exclude_none=True))
+        if self.boot.devices:
+            log.info("%d Geräte aus der Konfigurationsdatei übernommen", len(self.boot.devices))
+        self.db.set_meta("initialized", time.time())
+        new = self._load_settings()
+        for section in SETTINGS_SECTIONS:       # Objekt behalten (Regelung hält eine Referenz)
+            setattr(self.cfg, section, getattr(new, section))
+        self.notifier.cfg = self.cfg.notify
+        self.notifier.site_name = self.cfg.site.name
+
+    # ------------------------------------------------------------------ Geräte
+    def _spawn(self, row: dict) -> Device | None:
+        try:
+            dc = DeviceConfig.model_validate(row["config"])
+        except ValidationError as exc:
+            self.errors[row["id"]] = f"Ungültige Konfiguration: {exc.errors()[0]['msg']}"
+            return None
+        if not dc.enabled:
+            self.errors.pop(dc.id, None)
+            return None
+        try:
+            drv = create_driver(dc, self.pool, self.profile_dirs)
+        except Exception as exc:
+            self.errors[dc.id] = f"Treiber kann nicht erstellt werden: {exc}"
+            log.error("Gerät %s: %s", dc.id, exc)
+            return None
+        self.errors.pop(dc.id, None)
+        dev = Device(dc, drv, row["series_id"])
+        self.devices.append(dev)
+        return dev
+
+    def _runtime(self, dev_id: str) -> Device | None:
+        return next((d for d in self.devices if d.id == dev_id), None)
+
+    async def _remove_runtime(self, dev_id: str) -> None:
+        d = self._runtime(dev_id)
+        if d:
+            await d.release_all()
+            await d.close()
+            self.devices.remove(d)
+            self.ctrl.flex_ctl.state.pop(dev_id, None)
+
+    def validate_device(self, data: dict, dev_id: str) -> DeviceConfig:
+        data = {k: v for k, v in data.items() if k not in ("id",)}
+        if not str(data.get("host") or "").strip():
+            raise ValueError("Bitte IP-Adresse bzw. Hostnamen angeben")
+        dc = DeviceConfig.model_validate({**data, "id": dev_id})
+        for ref in (dc.parent_meter,):
+            if ref and ref == dev_id:
+                raise ValueError("Ein Gerät kann nicht hinter sich selbst hängen")
+        create_driver(dc, ConnectionPool(), self.profile_dirs)   # Treiber/Profil vorhanden?
+        return dc
+
+    async def add_device(self, data: dict, replace_id: str | None = None) -> str:
+        dev_id = self.db.new_id()
+        dc = self.validate_device(data, dev_id)
+        series_id = dev_id
+        async with self.ctrl.lock:
+            if replace_id:
+                old = self.db.get_device(replace_id)
+                if not old or old["deleted_at"]:
+                    raise ValueError("Zu ersetzendes Gerät nicht gefunden")
+                series_id = old["series_id"]     # Statistik läuft nahtlos weiter
+                await self._remove_runtime(replace_id)
+                self.db.delete_device(replace_id)
+                # Bezüge anderer Geräte auf das alte Gerät übernehmen
+                for r in self.db.list_devices():
+                    if r["config"].get("parent_meter") == replace_id:
+                        self.db.update_device(r["id"], {**r["config"], "parent_meter": dev_id})
+                        rt = self._runtime(r["id"])
+                        if rt:
+                            rt.cfg.parent_meter = dev_id
+            self.db.add_device(dc.model_dump(exclude_none=True), series_id)
+            self._spawn(self.db.get_device(dev_id))
+        old_name = f" (ersetzt {replace_id})" if replace_id else ""
+        self.alerts.event("info", f"Gerät hinzugefügt: {dc.name or dev_id}{old_name}", "", dev_id, notify=False)
+        return dev_id
+
+    async def update_device(self, dev_id: str, data: dict) -> None:
+        row = self.db.get_device(dev_id)
+        if not row or row["deleted_at"]:
+            raise KeyError(dev_id)
+        dc = self.validate_device(data, dev_id)
+        async with self.ctrl.lock:
+            self.db.update_device(dev_id, dc.model_dump(exclude_none=True))
+            rt = self._runtime(dev_id)
+            same = rt is not None and all(getattr(rt.cfg, k) == getattr(dc, k) for k in _RUNTIME_KEYS)
+            if same:
+                rt.cfg = dc          # nur Regelparameter geändert: Verbindung bleibt bestehen
+            else:
+                await self._remove_runtime(dev_id)
+                self._spawn(self.db.get_device(dev_id))
+
+    async def delete_device(self, dev_id: str) -> None:
+        row = self.db.get_device(dev_id)
+        if not row or row["deleted_at"]:
+            raise KeyError(dev_id)
+        async with self.ctrl.lock:
+            await self._remove_runtime(dev_id)
+            if row["demo"]:
+                self.db.purge_device(dev_id)
+            else:
+                self.db.delete_device(dev_id)
+            for r in self.db.list_devices():
+                if r["config"].get("parent_meter") == dev_id:
+                    self.db.update_device(r["id"], {**r["config"], "parent_meter": None})
+                    rt = self._runtime(r["id"])
+                    if rt:
+                        rt.cfg.parent_meter = None
+        self.errors.pop(dev_id, None)
+        self.alerts.event("info", f"Gerät entfernt: {row['name']}", "Messdaten bleiben im Archiv", dev_id,
+                          notify=False)
+
+    async def set_device_mode(self, dev_id: str, mode: str) -> None:
+        row = self.db.get_device(dev_id)
+        if not row:
+            raise KeyError(dev_id)
+        cfg = row["config"]
+        kind = cfg.get("kind") or (self._runtime(dev_id).kind if self._runtime(dev_id) else None)
+        section = {"wallbox": "loadpoint", "heater": "heater", "switch": "switch"}.get(kind)
+        if not section:
+            raise ValueError("Gerät hat keine Betriebsart")
+        cfg[section] = {**(cfg.get(section) or {}), "mode": mode}
+        await self.update_device(dev_id, cfg)
+
+    def devices_view(self, include_deleted: bool = False) -> list[dict]:
+        out = []
+        for r in self.db.list_devices(include_deleted):
+            rt = self._runtime(r["id"])
+            out.append({
+                "id": r["id"], "name": r["name"], "driver": r["driver"], "kind": r["kind"] or (rt.kind if rt else None),
+                "series_id": r["series_id"], "demo": bool(r["demo"]), "config": r["config"],
+                "created_at": r["created_at"], "deleted_at": r["deleted_at"],
+                "error": self.errors.get(r["id"]),
+                "enabled": r["config"].get("enabled", True),
+                "live": rt.to_dict() if rt else None,
+            })
+        return out
+
+    # ------------------------------------------------------------------ Demo
+    async def _start_sim(self) -> None:
+        if self._demo:
+            return
+        from sim.simulator import Plant, serve
+        plant = Plant()
+        try:
+            srv, task = await serve(self.cfg.system.demo_port, plant, "127.0.0.1", quiet=True)
+        except OSError as exc:
+            log.error("Demo-Simulator konnte nicht starten (Port %s): %s", self.cfg.system.demo_port, exc)
+            return
+        self._demo = (srv, task, plant)
+        log.info("Demo-Simulator läuft auf 127.0.0.1:%s", self.cfg.system.demo_port)
+
+    async def _stop_sim(self) -> None:
+        if self._demo:
+            srv, task, _ = self._demo
+            task.cancel()
+            srv.close()
+            self._demo = None
+
+    async def set_demo(self, on: bool, save: bool = True) -> None:
+        if on:
+            await self._start_sim()
+            async with self.ctrl.lock:
+                for d in DEMO_DEVICES:
+                    if self.db.get_device(d["id"]):
+                        continue
+                    data = {**d, "host": "127.0.0.1", "port": self.cfg.system.demo_port}
+                    dc = DeviceConfig.model_validate(data)
+                    self.db.add_device(dc.model_dump(exclude_none=True), demo=True)
+                    self._spawn(self.db.get_device(d["id"]))
+            if not self.db.get_meta("demo_since"):
+                self.db.set_meta("demo_since", time.time())
+                if self.cfg.pv_control.mode == "off" and self.cfg.battery_control.mode == "off":
+                    self.cfg.site.max_export_w = 0.0
+                    self.cfg.pv_control.mode = "export_limit"
+                    self.cfg.battery_control.mode = "self_consumption"
+                    self.persist_modes()
+                self.alerts.event("info", "Demo-Modus eingeschaltet", "", notify=False)
+        else:
+            async with self.ctrl.lock:
+                for r in self.db.list_devices(include_deleted=True):
+                    if r["demo"]:
+                        await self._remove_runtime(r["id"])
+                        self.db.purge_device(r["id"])
+                since = float(self.db.get_meta("demo_since", 0) or 0)
+                self.db.set_meta("demo_since", "")
+                if since:
+                    # Demo-Werte aus der Anlagenstatistik entfernen
+                    self.db.execute("DELETE FROM energy WHERE key LIKE 'site:%' AND bucket >= ?",
+                                    (int(since // 3600) * 3600,))
+                    self.db.execute("DELETE FROM series WHERE key LIKE 'site:%' AND ts >= ?", (since,))
+            await self._stop_sim()
+            if since:
+                self.alerts.event("info", "Demo-Modus ausgeschaltet", "Demo-Geräte und Demo-Messwerte entfernt",
+                                  notify=False)
+        if save:
+            self.cfg.system.demo = on
+            self.db.set_setting("system", self.cfg.system.model_dump())
+
+    @property
+    def demo_plant(self):
+        return self._demo[2] if self._demo else None
+
+
+def load_boot(path: str | None) -> tuple[Config, dict]:
+    raw: dict = {}
+    if path and Path(path).exists():
+        with open(path, encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+    return Config.model_validate(raw), raw

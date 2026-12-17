@@ -1,4 +1,10 @@
-"""Konfigurationsmodell (YAML -> Pydantic)."""
+"""Konfigurationsmodelle.
+
+Seit Version 0.2 liegen Einstellungen und Geräte in der Datenbank und werden über die
+Weboberfläche gepflegt. Die YAML-Datei (/etc/ems/config.yaml) enthält nur noch den
+Start-Teil (Port, Datenbankpfad). Ältere YAML-Dateien mit Geräten werden beim ersten Start
+automatisch in die Datenbank übernommen.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,6 +19,7 @@ def _yaml_off(v):
     return "off" if v is False else v
 
 
+# ============================================================================ Geräte
 class BatteryConfig(BaseModel):
     min_soc: float = 10.0          # % – unterhalb wird nicht mehr entladen
     max_soc: float = 100.0         # % – oberhalb wird nicht mehr geladen
@@ -26,30 +33,104 @@ class DeviceControl(BaseModel):
     battery: bool = True           # darf das EMS die Batterie steuern?
 
 
+class LoadpointConfig(BaseModel):
+    """Wallbox-Regelung, angelehnt an die Lademodi von evcc."""
+    mode: Literal["off", "now", "minpv", "pv"] = "pv"
+    _off = field_validator("mode", mode="before")(_yaml_off)
+    min_current: float = 6.0
+    max_current: float = 16.0
+    phases: Literal[1, 3] = 3                  # angeschlossene Phasen
+    phase_switching: bool = False              # automatische 1p/3p-Umschaltung (falls Wallbox kann)
+    priority: int = 5                          # höher = bekommt Überschuss zuerst, wird zuletzt abgeschaltet
+    enable_threshold_w: float = 0.0            # zusätzlicher Überschuss zum Starten (PV-Modus)
+    disable_threshold_w: float = 0.0           # erlaubter Netzbezug, bevor gestoppt wird (PV-Modus)
+    enable_delay_s: float = 60.0
+    disable_delay_s: float = 180.0
+    voltage: float = 230.0
+
+
+class HeaterConfig(BaseModel):
+    mode: Literal["off", "pv", "on"] = "pv"
+    _off = field_validator("mode", mode="before")(_yaml_off)
+    max_power_w: float = 3000.0
+    min_power_w: float = 0.0
+    stages_w: list[float] = Field(default_factory=list)   # Relais-Heizstab: Leistung je Stufe
+    priority: int = 3
+    max_temp_c: float | None = None            # Abschalten bei Erreichen (Wassertemperatur)
+    enable_delay_s: float = 30.0
+    disable_delay_s: float = 60.0
+
+
+class SwitchConfig(BaseModel):
+    mode: Literal["off", "on", "pv", "manual"] = "manual"
+    _off = field_validator("mode", mode="before")(_yaml_off)
+    power_w: float = 1000.0                    # erwartete Leistung im eingeschalteten Zustand
+    priority: int = 1
+    min_on_s: float = 300.0
+    min_off_s: float = 300.0
+    sheddable: bool = True                     # darf vom Lastmanagement abgeschaltet werden
+
+
+class MeterConfig(BaseModel):
+    role: Literal["grid", "sub", "pv", "consumer"] = "sub"
+    # grid     = Netzanschlusspunkt
+    # sub      = Unterverteilung / Teilbereich (kann eigene Grenze haben)
+    # pv       = Erzeugungszähler
+    # consumer = einzelner Verbraucher
+    limit_w: float | None = None               # Lastmanagement: max. Leistung durch diesen Zähler
+    limit_a: float | None = None               # Lastmanagement: max. Strom je Phase
+    hysteresis_w: float = 300.0
+
+
+class SensorConfig(BaseModel):
+    label: str | None = None
+    unit: str | None = None
+    record: bool = True                        # Verlauf aufzeichnen
+    dashboard: bool = False                    # auf dem Dashboard anzeigen
+
+
 class DeviceConfig(BaseModel):
     id: str
     name: str | None = None
-    driver: str                    # "sunspec" oder Name eines Profils (ems/profiles/<name>.yaml)
+    driver: str                    # "sunspec", Profilname oder HTTP-Treiber
     host: str
-    port: int = 502
+    port: int | None = None        # None = Vorgabe des Treibers
     unit_id: int | None = None     # None = Vorgabe aus dem Profil
     enabled: bool = True
     timeout_s: float = 3.0
     request_delay_ms: float | None = None   # Pause zwischen Anfragen (z. B. Huawei)
-    kind: Literal["inverter", "hybrid", "meter"] | None = None  # überschreibt die Erkennung
-    grid_meter: bool = False       # liefert dieses Gerät die Netzleistung am Netzanschlusspunkt?
-    invert_grid: bool = False      # Vorzeichen der Netzleistung umdrehen
+    kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch"] | None = None
+    parent_meter: str | None = None         # Zähler, hinter dem dieses Gerät hängt (Bereich)
+    grid_meter: bool = False       # Kurzform für meter.role = "grid" (Kompatibilität)
+    invert_grid: bool = False      # Vorzeichen der Zählerleistung umdrehen
     rated_power_w: float | None = None      # Nennleistung überschreiben
     max_power_w: float | None = None        # fixe Obergrenze für dieses Gerät (W)
     control: DeviceControl = Field(default_factory=DeviceControl)
     battery: BatteryConfig = Field(default_factory=BatteryConfig)
-    options: dict = Field(default_factory=dict)  # treiberspezifisch
+    meter: MeterConfig = Field(default_factory=MeterConfig)
+    loadpoint: LoadpointConfig = Field(default_factory=LoadpointConfig)
+    heater: HeaterConfig = Field(default_factory=HeaterConfig)
+    switch: SwitchConfig = Field(default_factory=SwitchConfig)
+    sensors: dict[str, SensorConfig] = Field(default_factory=dict)
+    options: dict = Field(default_factory=dict)  # treiberspezifisch (Profil-Parameter)
+
+    @model_validator(mode="after")
+    def _grid(self):
+        if self.grid_meter:
+            self.meter.role = "grid"
+        self.grid_meter = self.meter.role == "grid"
+        return self
 
 
+# ============================================================================ Anlage
 class SiteConfig(BaseModel):
+    name: str = "Meine Anlage"
     control_interval_s: float = 2.0
     max_export_w: float | None = None   # Einspeisegrenze am Netzanschluss (0 = Nulleinspeisung)
     max_import_w: float | None = None   # Bezugsgrenze (Peak Shaving durch Batterie)
+    timezone: str = "Europe/Berlin"
+    priority_soc: float = 0.0           # bis zu diesem SOC hat der Hausspeicher Vorrang vor Wallboxen/Heizstäben
+    buffer_soc: float = 100.0           # ab diesem SOC darf der Speicher Wallboxen im PV-Modus stützen
 
 
 class PvControlConfig(BaseModel):
@@ -57,7 +138,7 @@ class PvControlConfig(BaseModel):
     _off = field_validator("mode", mode="before")(_yaml_off)
     fixed_limit_w: float | None = None   # Modus "fixed": Gesamtgrenze aller steuerbaren PV-WR
     gain: float = 0.7                    # Reglerverstärkung (0..1) im Modus export_limit
-    ramp_up_w: float = 300.0             # max. Zusatz-Spielraum je Zyklus für Batterieladung (kleiner = weniger Einspeisespitzen, aber träger)
+    ramp_up_w: float = 300.0             # max. Zusatz-Spielraum je Zyklus für Speicher/Verbraucher
     failsafe_limit_w: float | None = None  # Grenze bei Ausfall des Netzzählers (None = max_export_w)
     deadband_w: float = 50.0
     refresh_s: float = 30.0              # Vorgabe spätestens nach dieser Zeit erneut schreiben
@@ -78,15 +159,12 @@ class BatteryControlConfig(BaseModel):
 class ExternalConfig(BaseModel):
     timeout_s: float = 120.0             # externe Vorgabe verfällt nach dieser Zeit
     fallback: Literal["hold", "release", "fixed"] = "fixed"
-    # hold   = letzte Vorgabe beibehalten
-    # release = Begrenzung aufheben / Gerät in Automatik
-    # fixed  = auf die fixed_* Werte aus pv_control/battery_control zurückfallen
 
 
 class ApiConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8080
-    api_key: str | None = None           # wenn gesetzt: Header X-API-Key für schreibende Zugriffe
+    api_key: str | None = None           # Header X-API-Key für externe Systeme (Vorgaben)
 
 
 class MqttConfig(BaseModel):
@@ -99,6 +177,36 @@ class MqttConfig(BaseModel):
     publish_interval_s: float = 5.0
 
 
+class NotifyConfig(BaseModel):
+    ntfy_enabled: bool = False
+    ntfy_url: str = "https://ntfy.sh"
+    ntfy_topic: str = ""
+    ntfy_token: str | None = None
+    telegram_enabled: bool = False
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+    email_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_starttls: bool = True
+    smtp_user: str = ""
+    smtp_password: str = ""
+    email_from: str = ""
+    email_to: str = ""
+    webhook_enabled: bool = False
+    webhook_url: str = ""
+    notify_offline: bool = True          # Meldung, wenn ein Gerät länger offline ist
+    offline_after_s: float = 300.0
+
+
+class SystemConfig(BaseModel):
+    history_days: int = 730              # Aufbewahrung der 5-Minuten-Verläufe (Energiewerte unbegrenzt)
+    public_metrics: bool = False         # /metrics ohne Anmeldung erreichbar
+    demo: bool = False                   # Demo-Modus mit eingebautem Simulator
+    demo_port: int = 5020                # Port des eingebauten Simulators (nur 127.0.0.1)
+    api_key: str | None = None           # Schlüssel für externe Systeme (Header X-API-Key)
+
+
 class Config(BaseModel):
     site: SiteConfig = Field(default_factory=SiteConfig)
     pv_control: PvControlConfig = Field(default_factory=PvControlConfig)
@@ -106,7 +214,10 @@ class Config(BaseModel):
     external: ExternalConfig = Field(default_factory=ExternalConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    system: SystemConfig = Field(default_factory=SystemConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
+    database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -117,6 +228,13 @@ class Config(BaseModel):
         if self.pv_control.mode == "export_limit" and self.site.max_export_w is None:
             raise ValueError("pv_control.mode=export_limit benötigt site.max_export_w")
         return self
+
+
+# Abschnitte, die in der Datenbank gespeichert und über die Oberfläche geändert werden
+SETTINGS_SECTIONS = {
+    "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
+    "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
+}
 
 
 def load_config(path: str | Path) -> Config:

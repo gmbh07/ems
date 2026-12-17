@@ -3,6 +3,7 @@ name: GoodWe ET/EH (Hybrid)
 vendor: GoodWe
 kind: hybrid
 verified: false
+source: "goodwe Python-Bibliothek (ET-Familie)"
 defaults:
   unit_id: 247
   word_order: big

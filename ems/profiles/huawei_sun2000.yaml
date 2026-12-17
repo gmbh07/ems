@@ -5,6 +5,8 @@ name: Huawei SUN2000 (Hybrid)
 vendor: Huawei
 kind: hybrid
 verified: false
+source: "Huawei SUN2000 Modbus Interface Definitions"
+hint: "Modbus TCP am SDongle freigeben. Unit 1 (SDongle) bzw. 0 (WLAN-AP)."
 defaults:
   unit_id: 1
   word_order: big
@@ -46,3 +48,5 @@ controls:
     release:
       - {addr: 47100, type: u16, value: 0}
     refresh_s: 60
+discovery:
+  - {port: 502, unit_ids: [1, 0], read: {addr: 30000, type: str, count: 15}, match: "contains(value, 'SUN2000')"}

@@ -1,37 +1,62 @@
 # EMS – herstellerunabhängiges Energie-Management-System
 
-Regelt PV-Wechselrichter, Hybrid-Wechselrichter und Batteriespeicher verschiedener Hersteller
-**gemeinsam** über Modbus TCP. Läuft als systemd-Dienst, z. B. in einer Ubuntu-VM unter Proxmox.
+Regelt PV-Wechselrichter, Hybrid-Wechselrichter, Batteriespeicher, Wallboxen, Heizstäbe und schaltbare Verbraucher
+verschiedener Hersteller **gemeinsam** – mit einer kompletten Weboberfläche, Langzeitstatistik und Lastmanagement.
+Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
+
+![Übersicht](docs/uebersicht.png)
+
+![Energie-Dashboard](docs/energie.png)
 
 ## Funktionen
 
-- **Abfrage** aller Geräte per Modbus TCP, parallel, mit gemeinsam genutzten Verbindungen bei Gateways
-- **SunSpec mit Auto-Erkennung** (Modelle 1, 101–103, 111–113, 120, 123, 124, 160, 201–204, 211–214)
-  für Fronius, SolarEdge, SMA (Unit 126), Kostal Plenticore (Port 1502, Unit 71), KACO, ABB/FIMER u. a.
-- **YAML-Geräteprofile** für herstellerspezifische Registerkarten: Huawei SUN2000, Sungrow SH/SG,
-  SMA nativ, GoodWe ET/EH, Victron GX, Deye/Sunsynk und Eastron SDM630. Eigene Profile lassen sich ohne Programmierung ergänzen.
-- **PV-Leistungsregelung**: feste Grenze, externe Vorgabe (W oder %) oder Einspeisebegrenzung bzw. Nulleinspeisung
-  am Netzanschlusspunkt (geschlossener Regelkreis)
-- **Batteriesteuerung** über alle Hybrid-WR hinweg: Eigenverbrauchsoptimierung, feste Leistung, externe
-  Vorgabe, Peak Shaving (Bezugsgrenze)
-- **Herstellerunabhängige Aufteilung**:
-  - PV: proportional zur Nennleistung. Verschattete WR geben ungenutzte Anteile an andere ab.
-  - Batterie: nach Lade-/Entladeleistung, mit SOC-Ausgleich und Beachtung der SOC-Grenzen.
-- **Sicherheit**: Failsafe bei Ausfall des Netzzählers, Verfall externer Vorgaben (Timeout + Fallback),
-  SunSpec-Revert-Timeout im Wechselrichter, Freigabe aller Vorgaben beim Beenden, Totband gegen Schreibflut
-- **Schnittstellen**: REST-API (`/docs`), Web-Dashboard, MQTT (lesen und schreiben), Prometheus `/metrics`
-- **Simulator** zum Testen ohne Hardware
+**Bedienung ohne Konsole**
+- Weboberfläche für alle Einstellungen: Geräte, Regelung, Lastgrenzen, Alarme, Benutzer, System
+- **Administrator** und beliebig viele **Betrachter** (nur Ansicht); Anmeldung mit Passwort
+- **Geräte-Assistent**: automatische Suche im Netz (SunSpec, Herstellerprofile, Shelly, go-e, Fronius) oder Auswahl
+  aus der Liste nach Gerätetyp und Hersteller, Verbindungstest mit Live-Werten
+- Geräte jederzeit hinzufügen, ändern, **ersetzen** oder entfernen, ohne Neustart und ohne Lücke in der Aufzeichnung
 
-## Schnellstart mit Simulator
+**Statistik**
+- Integrierte Datenbank (SQLite): Energie je Stunde unbegrenzt, Verläufe als 5-Minuten-Werte (Standard: 2 Jahre)
+- **Energie-Dashboard** wie in Home Assistant: Tag, Woche, Monat, Jahr; Herkunft des Verbrauchs, Einspeisung,
+  Speicher, Autarkie und Eigenverbrauchsquote, Werte je Gerät
+- **Archiv**: Ersetzt man ein Gerät, übernimmt das neue die Messreihe. Gelöschte Geräte bleiben mit ihren Daten
+  in der Gesamtstatistik.
+- Verlauf beliebiger Messwerte, z. B. Wechselrichter-Temperatur, Ladezustand, Phasenströme
+- Messwerte als Kacheln auf der Übersicht, **Grenzwert-Alarme** mit Hysterese und Verzögerung,
+  Offline-Meldungen; Benachrichtigung per ntfy (Push), Telegram, E-Mail oder Webhook
 
-```bash
-python3 -m venv venv && . venv/bin/activate
-pip install -e ".[dev]"
-python -m sim.simulator --port 5020 &          # simulierte Anlage (SunSpec-WR, Hybrid, Zähler)
-python -m ems -c config/sim.yaml               # EMS starten
-# Dashboard: http://localhost:8080/   API-Doku: http://localhost:8080/docs
-pytest                                         # Unit- und End-to-End-Tests
-```
+**Regelung**
+- PV: feste Grenze, externe Vorgabe (W oder %) oder Einspeisebegrenzung bzw. Nulleinspeisung am Netzanschluss
+- Speicher über alle Hybrid-WR hinweg: Eigenverbrauch, feste Leistung, externe Vorgabe, Peak Shaving
+- **Wallboxen** mit den Lademodi von [evcc](https://github.com/evcc-io/evcc): Aus, PV (nur Überschuss), Min+PV, Sofort;
+  Start- und Stoppverzögerung, automatische 1p/3p-Umschaltung, Prioritäten, Speicher-Vorrang (`priority_soc`)
+  und „Speicher darf Auto stützen“ (`buffer_soc`)
+- **Heizstäbe** (z. B. Fronius Ohmpilot, my-PV AC•THOR, Relais-Heizstäbe in Stufen): PV-Überschuss oder Ein,
+  Abschalten bei Temperatur
+- **Schalter/Relais** (Modbus-Coil, Shelly): Einschalten bei Überschuss mit Mindestlaufzeiten
+- **Lastmanagement** für den Netzanschluss und beliebige **Unterzähler** (Siemens PAC2200, Janitza UMG, Eastron …):
+  Grenze in W und/oder A je Phase; bei Überlast werden Verbraucher nach Priorität gedrosselt bzw. abgeschaltet
+- Herstellerunabhängige Aufteilung, Failsafe bei Ausfall des Netzzählers, Verfall externer Vorgaben,
+  Freigabe aller Vorgaben beim Beenden
+
+**Schnittstellen:** REST-API mit API-Key (`/api/docs`), MQTT, Prometheus `/metrics`
+
+## Unterstützte Geräte
+
+| Typ | Geräte |
+|---|---|
+| Wechselrichter / Hybrid | SunSpec mit Auto-Erkennung (Fronius, SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, Victron GX, Deye/Sunsynk |
+| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, SunSpec-Zähler (z. B. Fronius Smart Meter), Shelly Pro 3EM/EM |
+| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), go-eCharger (HTTP) |
+| Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
+| Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
+
+Alle Herstellerprofile außer dem Simulator sind **noch nicht am echten Gerät bestätigt** (Hinweis in der Oberfläche).
+Die Registerkarten stammen aus Herstellerdokumentationen sowie aus evcc und mbmd. Firmware-Stände unterscheiden sich.
+Vor dem Freischalten der Steuerung deshalb mit der aktuellen Modbus-Dokumentation abgleichen.
+Die Leistungsvorgabe des **Fronius Ohmpilot** über Register 40599 ist experimentell.
 
 ## Installation auf Proxmox (automatisch, mit Menü)
 
@@ -41,166 +66,174 @@ In der **Shell des Proxmox-Hosts** (als root) ausführen:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/proxmox/ems-vm.sh)"
 ```
 
-Das Skript führt durch ein Menü und erledigt den Rest automatisch:
+Das Skript führt durch ein Menü (Standard oder Erweitert: VM-ID, Ubuntu-Version, CPU, RAM, Disk, Netzwerk, VLAN,
+feste IP, Benutzer, Port, Demo-Modus …). Es lädt das offizielle Ubuntu-Cloud-Image, prüft die Prüfsumme, legt die VM an
+und installiert das EMS per Cloud-Init. Am Ende zeigt es die **Adresse der Weboberfläche** an.
+Probelauf ohne Änderungen: `EMS_DRY_RUN=1 bash ems-vm.sh`.
 
-1. **Standard oder Erweitert**:
-   - Standard: Ubuntu 24.04, 2 Kerne, 2 GiB RAM, 16 GiB Disk, `vmbr0`, DHCP.
-   - Erweitert: VM-ID, Ubuntu-Version, Maschinentyp, Disk/Cache, Hostname, CPU, RAM, Bridge, MAC, VLAN, MTU,
-     feste IP, Benutzer, Passwort, SSH-Key, EMS-Port und Branch.
-2. **Demo-Modus** wählbar: Ein Anlagensimulator läuft mit, damit du das EMS ohne echte Geräte ausprobieren kannst.
-3. Auswahl des Speichers für die VM-Festplatte. Für die automatische Installation braucht Proxmox einen Speicher
-   mit Inhaltstyp „Snippets“. Fehlt der, bietet das Skript an, ihn auf `local` zu aktivieren.
-4. Es lädt das offizielle Ubuntu-Cloud-Image, prüft die SHA256-Prüfsumme und legt die VM mit Cloud-Init an
-   (QEMU-Guest-Agent, Autostart, Tag `ems`).
-5. Beim ersten Start installiert Cloud-Init das EMS in der VM. Das Skript wartet, bis alles läuft, und zeigt dann
-   **Dashboard-Adresse, Benutzer und Passwort** an.
-
-Schlägt ein Schritt fehl, wird die halbfertige VM wieder entfernt. Probelauf ohne Änderungen:
-`EMS_DRY_RUN=1 bash ems-vm.sh`. Ohne Menü mit Standardwerten: `bash ems-vm.sh --defaults`.
-
-### Einstellungen, Updates, Demo-Modus – in der VM
-
-```bash
-sudo ems-setup
-```
-
-Das Menü bietet: EMS aktualisieren · Demo-Modus ein/aus · Port ändern · Konfiguration bearbeiten (mit Prüfung) ·
-Dienst neu starten · Status · Log · Deinstallieren.
+**Danach alles im Browser:** Beim ersten Aufruf legt man das Administrator-Konto an. Anschließend unter
+**Geräte → Gerät hinzufügen** das Netz durchsuchen lassen oder Geräte aus der Liste wählen.
 
 ### Manuelle Installation (jedes Ubuntu 22.04/24.04, auch LXC)
 
 ```bash
-git clone https://github.com/gmbh07/ems.git && cd ems
-sudo ./deploy/install.sh                          # mit Menü
-sudo ./deploy/install.sh --unattended [--demo]    # ohne Rückfragen
-# oder direkt:
 curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/deploy/install.sh | sudo bash -s -- --unattended
 ```
 
-Weitere Optionen: `--update`, `--port N`, `--no-demo`, `--status`, `--uninstall [--purge]`.
-Eine frische Installation startet bewusst im **Nur-Lesen-Modus** (keine Geräte, beide Regelungen `off`).
+Optionen: `--demo`, `--no-demo`, `--port N`, `--update`, `--status`, `--uninstall [--purge]`.
+Wartungsmenü in der VM: `sudo ems-setup` (Update, Demo-Modus, Port, Administrator-Passwort zurücksetzen, Log).
+
+| Pfad | Inhalt |
+|---|---|
+| `/etc/ems/config.yaml` | Startkonfiguration: nur Port und Datenbankpfad |
+| `/var/lib/ems/ems.db` | Geräte, Einstellungen, Benutzer, Statistik (Sicherung unter **System → Datensicherung**) |
+
+Ältere Installationen (0.1) werden beim Update übernommen: Geräte und Einstellungen aus `config.yaml` landen
+beim ersten Start in der Datenbank.
+
+## Demo-Modus
+
+Ein eingebauter Simulator stellt eine Beispielanlage bereit: 10-kW-PV-WR (SunSpec), Hybrid-WR mit 10-kWh-Speicher,
+Netzzähler, Unterverteilung „Garage“ (PAC2200-Registerlayout, Grenze 25 A), Wallbox mit Phasenumschaltung und
+Heizstab (Ohmpilot-Registerlayout). Ein- und ausschalten unter **System → Demo-Modus**. Beim Ausschalten werden die
+Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
 
 ## Inbetriebnahme – wichtig
 
-1. **Erst nur lesen**: `pv_control.mode: off` und `battery_control.mode: off`. Dann im Dashboard
-   bzw. unter `/api/devices/<id>` (inkl. Rohwerten) prüfen, ob alle Werte plausibel sind und die Vorzeichen stimmen
-   (Netz: + Bezug, Batterie: + Laden). Falls nicht: `invert_grid` setzen oder das Profil korrigieren.
-2. **Profile prüfen**: Alle Herstellerprofile außer dem Simulator sind als `verified: false` markiert.
-   Die Registeradressen stammen aus Herstellerdokumentationen und Community-Integrationen. Firmware-Stände
-   unterscheiden sich, deshalb vor dem Aktivieren der Steuerung mit der aktuellen Modbus-Dokumentation des
-   Herstellers abgleichen. Nach erfolgreichem Test `verified: true` setzen.
-3. **Steuerung freischalten**: Bei vielen Geräten muss die externe Steuerung erst aktiviert werden:
-   - Fronius: Modbus TCP aktivieren, „Wechselrichter-Steuerung über Modbus" zulassen, SunSpec-Modelltyp „int + SF"
-     oder „float"
-   - SMA: Modbus-Server aktivieren, Netzsystemdienste auf „Wirkleistungsvorgabe über Kommunikation" stellen
-   - Huawei: Modbus TCP am SDongle bzw. in der FusionSolar-App freigeben (Zugriff „uneingeschränkt")
-   - Sungrow: Zugriff über WiNet-S/LAN, Port 502
-   - Victron: Modbus TCP am GX aktivieren, ESS-Modus
-4. **Netzzähler**: Für Einspeisebegrenzung und Eigenverbrauch braucht es genau einen Zähler am Netzanschlusspunkt
-   (`grid_meter: true`). Das kann ein eigenständiger Zähler oder der Zähler eines Hybrid-WR sein.
-5. **Konflikte vermeiden**: Die herstellereigene Einspeisebegrenzung bzw. das eigene Energiemanagement nur dann aktiv lassen,
-   wenn es als Rückfallebene gewollt ist (etwa auf eine etwas höhere Grenze gesetzt). Zwei Regler auf dieselbe
-   Größe arbeiten gegeneinander.
+1. **Erst nur lesen**: Regelung bleibt aus (**Regelung → Betriebsart „Aus“**). In der Geräteübersicht prüfen, ob alle
+   Werte plausibel sind und die Vorzeichen stimmen (Netz: + Bezug, Speicher: + Laden). Falls nicht, beim Zähler
+   „Vorzeichen umdrehen“ wählen.
+2. **Netzanschlusspunkt**: Für Einspeisebegrenzung, Eigenverbrauch und Überschussladen braucht es einen Zähler mit
+   Einbauort „Netzanschlusspunkt“. Das kann auch der Zähler eines Hybrid-WR sein.
+3. **Steuerung am Gerät freischalten**:
+   - Fronius: Modbus TCP und „Wechselrichter-Steuerung über Modbus“ aktivieren.
+   - SMA: Netzsystemdienste auf „Wirkleistungsvorgabe über Kommunikation“ stellen.
+   - Huawei: Zugriff „uneingeschränkt“ einstellen.
+   - Alfen: Active Load Balancing auf „Energy Management System“ stellen.
+4. **Konflikte vermeiden**: Herstellereigene Überschussregelungen abschalten oder nur als Rückfallebene nutzen
+   (Ohmpilot-Regelung im Fronius-WR, Einspeisebegrenzung im WR, Lastmanagement der Wallbox).
 
-## Betriebsarten
+## Regelung im Detail
 
-| PV (`pv_control.mode`) | Wirkung |
+**Überschuss** für Wallboxen, Heizstäbe und Schalter =
+Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)
++ abgeregelte PV-Leistung. Verteilt wird nach Priorität (höher zuerst).
+
+| Wallbox-Modus | Verhalten |
 |---|---|
-| `off` | keine Begrenzung (Vorgaben werden freigegeben) |
-| `fixed` | Gesamtgrenze `fixed_limit_w`, aufgeteilt auf alle steuerbaren WR |
-| `external` | Vorgabe per REST/MQTT (`pv_limit_w` oder `pv_limit_pct`), Fallback nach Timeout |
-| `export_limit` | Regelung auf `site.max_export_w` am Netzanschluss (0 = Nulleinspeisung) |
+| Aus | lädt nicht |
+| PV | startet, wenn der Überschuss für den Mindeststrom reicht (nach Startverzögerung), regelt den Strom nach und stoppt nach der Stoppverzögerung |
+| Min+PV | lädt immer mit Mindeststrom, bei Überschuss mehr |
+| Sofort | lädt mit Maximalstrom |
 
-| Batterie (`battery_control.mode`) | Wirkung |
+**Lastmanagement:** Am Zähler (Netzanschluss oder Unterverteilung) eine Grenze in W bzw. A je Phase eintragen und
+die Verbraucher über „Hängt hinter Zähler“ zuordnen. Bei Überlast werden Verbraucher mit der niedrigsten Priorität
+zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; abschaltbare Schalter aus
+(mit Sperrzeit).
+
+| PV-Regelung | Wirkung |
 |---|---|
-| `off` | Speicher regeln selbst |
-| `self_consumption` | alle Speicher gemeinsam regeln auf Netzleistung `grid_target_w` |
-| `fixed` | feste Gesamtleistung `fixed_power_w` (+ laden / − entladen) |
-| `external` | Vorgabe per REST/MQTT (`battery_power_w`) |
+| Aus | keine Begrenzung |
+| Feste Grenze | Gesamtgrenze, aufgeteilt auf alle steuerbaren WR |
+| Externe Vorgabe | per REST/MQTT (`pv_limit_w` oder `pv_limit_pct`), Rückfall nach Timeout |
+| Einspeisebegrenzung | Regelung auf die Einspeisegrenze am Netzanschluss (0 = Nulleinspeisung) |
 
-Eine externe PV-Grenze (`pv_limit_w`/`pv_limit_pct`) wirkt in jedem Modus als zusätzliche Obergrenze,
-z. B. für Signale vom Netzbetreiber oder Direktvermarkter. `site.max_import_w` begrenzt den Netzbezug in jedem Modus
-außer `off` über die Batterie.
+| Speicher-Regelung | Wirkung |
+|---|---|
+| Aus | Speicher regeln selbst |
+| Eigenverbrauch | alle Speicher gemeinsam auf die Ziel-Netzleistung |
+| Feste Leistung | + laden / − entladen |
+| Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
 
-## Externe Vorgaben
+## Externe Vorgaben (Direktvermarkter, Home Assistant, Node-RED …)
 
-REST (Werte verfallen nach `external.timeout_s` und müssen deshalb regelmäßig gesendet werden):
+Unter **System** einen API-Key erzeugen. Vorgaben verfallen nach `timeout_s` und müssen regelmäßig gesendet werden:
 
 ```bash
-curl -X POST http://ems:8080/api/setpoints -H 'Content-Type: application/json' \
+curl -X POST http://ems:8080/api/setpoints -H 'X-API-Key: <key>' -H 'Content-Type: application/json' \
      -d '{"pv_limit_pct": 60, "battery_power_w": -3000}'
-curl -X PUT  http://ems:8080/api/modes -H 'Content-Type: application/json' \
+curl -X PUT  http://ems:8080/api/modes -H 'X-API-Key: <key>' -H 'Content-Type: application/json' \
      -d '{"pv_mode": "export_limit", "max_export_w": 0, "battery_mode": "self_consumption"}'
-curl http://ems:8080/api/status
+curl http://ems:8080/api/status -H 'X-API-Key: <key>'
 ```
 
-MQTT (`topic_prefix: ems`):
+MQTT (unter **System → MQTT** einschalten, `topic_prefix: ems`):
 
 | Topic | Richtung | Inhalt |
 |---|---|---|
 | `ems/status` | ← | kompletter Status als JSON |
-| `ems/site/grid_power`, `…/pv_power`, … | ← | Anlagenwerte |
-| `ems/device/<id>/<wert>` | ← | Gerätewerte |
+| `ems/site/<wert>`, `ems/device/<id>/<wert>` | ← | Anlagen- und Gerätewerte |
 | `ems/set/pv_limit_w` · `pv_limit_pct` · `export_limit_w` · `battery_power_w` · `grid_target_w` | → | Zahl, leer = löschen |
 | `ems/set/mode/pv_mode` · `battery_mode` · `max_export_w` · … | → | Betriebsart ändern |
 
 ## Eigenes Geräteprofil
 
-Lege eine YAML-Datei in `ems/profiles/` oder einem Verzeichnis aus `profile_dirs` an.
-`ems/profiles/sim_hybrid.yaml` ist die einfachste Vorlage.
+YAML-Datei in `ems/profiles/` oder einem Verzeichnis aus `profile_dirs` (in `config.yaml`) anlegen. Danach steht
+das Gerät im Assistenten zur Auswahl. Vorlagen: `sim_hybrid.yaml` (Hybrid-WR), `siemens_pac2200.yaml` (Zähler),
+`alfen.yaml` (Wallbox), `fronius_ohmpilot.yaml` (Heizstab), `modbus_relay.yaml` (Schalter).
 
 ```yaml
 name: Mein Wechselrichter
 vendor: Hersteller
-kind: hybrid                  # inverter | hybrid | meter
+kind: hybrid                  # inverter | hybrid | meter | wallbox | heater | switch
 verified: false
-defaults: {unit_id: 1, word_order: big, request_delay_ms: 0}
-points:                       # Rohregister: addr (0-basiert), type u16|i16|u32|i32|f32|u64, fc holding|input, scale
-  p_ac:   {addr: 100, type: i32}
-  p_bat:  {addr: 110, type: i16}          # Hersteller: + = Entladen
-  soc:    {addr: 112, type: u16, scale: 0.1}
+hint: "Hinweis für den Assistenten"
+defaults: {unit_id: 1, port: 502, word_order: big}
+params:                       # erscheinen als Eingabefelder im Assistenten
+  base: {label: "Basisadresse", default: 100, type: int}
+points:                       # addr 0-basiert (auch Ausdruck über params); type u16|i16|u32|i32|f32|u64|f64|str|bool
+  p_ac:   {addr: "base", type: i32}
+  p_bat:  {addr: "base + 10", type: i16}      # Hersteller: + = Entladen
+  soc:    {addr: 112, type: u16, scale: 0.1, fc: input}
 values:                       # kanonische Werte: Punktname, Zahl oder Ausdruck
   ac_power: p_ac
-  battery_power: "-p_bat"     # auf EMS-Konvention (+ = Laden) umrechnen
+  battery_power: "-p_bat"     # EMS-Konvention: + = Laden
   battery_soc: soc
-  rated_power: 10000
-controls:
-  pv_limit:                   # Variablen: watts, pct, rated + alle gelesenen Werte
+controls:                     # pv_limit {watts,pct,rated} | battery_power {watts} | charge {enabled,amps,phases}
+  pv_limit:                   # power {watts,stage} | switch {on}
     write:   [{addr: 200, type: u16, value: "pct * 10"}]
     release: [{addr: 200, type: u16, value: 1000}]
-    refresh_s: 60             # zyklisch neu schreiben (Watchdog im Gerät)
-  battery_power:
-    write:
-      - {addr: 300, type: u16, value: "1 if watts > 0 else 2 if watts < 0 else 0"}
-      - {addr: 301, type: u16, value: "abs(watts)", when: "watts != 0"}
-    release: [{addr: 300, type: u16, value: 0}]
+    refresh_s: 60
+discovery:                    # optional: Erkennung bei der Netzwerksuche
+  - {port: 502, unit_ids: [1], read: {addr: 30000, type: str, count: 8}, match: "contains(value, 'XYZ')"}
 ```
 
-In Ausdrücken sind Arithmetik, Vergleiche, Bit-Operationen, `x if c else y` sowie `min max abs round clamp nz` erlaubt.
-Ausdrücke werden sicher ausgewertet, ohne `eval`.
+Ausdrücke: Arithmetik, Vergleiche, Bit-Operationen, `x if c else y`, `min max abs round clamp nz iec bit contains`.
+Sie werden sicher ausgewertet, ohne `eval`.
 
-## Architektur
+## Entwicklung
+
+```bash
+python3 -m venv venv && . venv/bin/activate
+pip install -e ".[dev]"
+pytest                                          # Unit-, API- und End-to-End-Tests mit Simulator
+printf 'database: ./dev.db\nsystem: {demo: true}\n' > dev.yaml
+python -m ems -c dev.yaml                       # http://localhost:8080/
+```
 
 ```
 ems/
-  modbus.py              Verbindungen (Pool, Lock, Reconnect), Kodierung (u16…f64, Wortreihenfolge, NaN)
-  drivers/sunspec.py     SunSpec mit Modellerkennung
-  drivers/profile_driver.py  YAML-Profile
+  app.py                 Anwendungskern: Geräte zur Laufzeit, Einstellungen, Demo
+  api.py, static/        REST-API, Weboberfläche (Preact + htm, uPlot – ohne Build-Schritt)
+  db.py, auth.py         SQLite, Benutzer und Sitzungen
+  recorder.py            Energie- und Verlaufsaufzeichnung, Auswertung
+  notify.py              Alarme und Benachrichtigungen
+  discovery.py           Netzwerksuche
+  control/controller.py  Regelzyklus PV/Speicher, externe Vorgaben
+  control/flex.py        Wallboxen, Heizstäbe, Schalter, Lastmanagement
+  control/allocator.py   Aufteilung PV-Grenze / Speicherleistung
+  drivers/               SunSpec, YAML-Profile, HTTP-Geräte (Shelly, go-e, Fronius)
   profiles/*.yaml        Registerkarten
-  device.py              Gerät: Zustand, Online-Erkennung, Totband/Refresh beim Schreiben
-  control/controller.py  Regelzyklus, Betriebsarten, externe Vorgaben
-  control/allocator.py   Aufteilung PV-Grenze / Batterieleistung
-  api.py, static/        REST, Dashboard, /metrics
-  mqtt.py                MQTT
 sim/simulator.py         Anlagensimulator (eigener Modbus-TCP-Server)
-deploy/                  systemd-Unit, Installationsskript
+deploy/, proxmox/        Installer, systemd-Unit, Proxmox-VM-Skript
 ```
 
-## Grenzen / nächste Schritte
+Mitgelieferte Bibliotheken: Preact/htm und uPlot (MIT bzw. Apache-2.0, siehe `ems/static/vendor/LICENSES.txt`).
+Registerkarten für Zähler und Wallboxen wurden mit den MIT- bzw. BSD-lizenzierten Projekten evcc und mbmd abgeglichen.
 
-- Profile außer dem Simulator sind **nicht am echten Gerät verifiziert** (siehe oben).
-- SMA Energy Meter / Home Manager (Speedwire/UDP) und Modbus RTU direkt (ohne TCP-Gateway) werden noch nicht unterstützt.
-- Batteriesteuerung über SunSpec-Modell 124 folgt der Fronius-Semantik und ist bei anderen Herstellern zu prüfen.
-- Laufzeitänderungen über `/api/modes` sind nicht persistent; dauerhaft in `config.yaml` eintragen.
-- Denkbare Erweiterungen: Zeitreihen-Speicherung (InfluxDB), Tarif- und Prognose-Steuerung, Wallbox-Einbindung (OCPP/Modbus),
-  Authentifizierung für das Dashboard.
+## Grenzen
+
+- Herstellerprofile sind nicht am echten Gerät verifiziert (siehe oben).
+- SMA Energy Meter (Speedwire), OCPP-Wallboxen und Modbus RTU direkt (ohne TCP-Gateway) werden noch nicht unterstützt.
+- Die abgeregelte PV-Leistung für das Überschussladen wird aus der Nennleistung geschätzt.
+- Fahrzeug-Ladestand (SoC) und Zeitpläne für Wallboxen gibt es noch nicht.

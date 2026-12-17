@@ -4,6 +4,7 @@ name: Victron GX (ESS)
 vendor: Victron Energy
 kind: hybrid
 verified: false
+source: "Victron CCGX Modbus-TCP Registerliste"
 defaults:
   unit_id: 100
   word_order: big

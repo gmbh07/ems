@@ -1,0 +1,45 @@
+# Alfen Eve Single/Double Pro-line (Modbus TCP, "Active Load Balancing" -> Energy Management System)
+name: Alfen Eve (Modbus TCP)
+vendor: Alfen
+kind: wallbox
+verified: false
+source: "evcc charger/alfen.go"
+hint: "In ACE Service Installer: Active Load Balancing = Energy Management System, Modbus TCP/IP aktivieren. Socket 1 = Unit 1."
+phase_switch: true
+defaults: {unit_id: 1, port: 502, word_order: big}
+points:
+  u1: {addr: 306, type: f32}
+  u2: {addr: 308, type: f32}
+  u3: {addr: 310, type: f32}
+  i1: {addr: 320, type: f32}
+  i2: {addr: 322, type: f32}
+  i3: {addr: 324, type: f32}
+  p:  {addr: 344, type: f32}
+  e:  {addr: 374, type: f64}
+  state: {addr: 1201, type: str, count: 5, separate: true}
+  amps: {addr: 1210, type: f32}
+  ph: {addr: 1215, type: u16}
+values:
+  power: p
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  energy_total_wh: e
+  status: "iec(state)"
+  max_current: amps
+  enabled: "1 if amps > 0 else 0"
+  phases: ph
+controls:
+  charge:
+    # Alfen erwartet die Vorgabe spätestens alle 30 s (sonst Rückfall auf sicheren Strom)
+    write:
+      - {addr: 1215, type: u16, value: "phases", fc: 6, when: "phases > 0"}
+      - {addr: 1210, type: f32, value: "amps if enabled else 0"}
+    release:
+      - {addr: 1210, type: f32, value: 0}
+    refresh_s: 25
+discovery:
+  - {port: 502, unit_ids: [1], read: {addr: 1201, type: str, count: 5}, match: "iec(value, -1) >= 0"}

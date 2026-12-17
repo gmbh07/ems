@@ -1,41 +1,59 @@
 """Gemeinsame Treiber-Schnittstelle.
 
 Einheitliche Vorzeichen-Konvention im gesamten EMS (die Treiber rechnen um):
-  pv_power       W   PV-Erzeugung (DC), >= 0
-  ac_power       W   AC-Leistung des Wechselrichters, + = Abgabe ins Hausnetz
-  grid_power     W   Netzanschlusspunkt, + = Bezug, - = Einspeisung
-  battery_power  W   + = Laden, - = Entladen
-  battery_soc    %   Ladezustand
-  rated_power    W   Nennleistung (AC)
-  max_charge_w / max_discharge_w   W  maximale Lade-/Entladeleistung
+  pv_power         W   PV-Erzeugung (DC), >= 0
+  ac_power         W   AC-Leistung des Wechselrichters, + = Abgabe ins Hausnetz
+  grid_power       W   Netzanschlusspunkt, + = Bezug, - = Einspeisung (Altname für Zähler-"power")
+  power            W   Zähler: + = Bezug/Verbrauch durch den Zähler, - = Rückspeisung
+                       Wallbox/Heizstab/Schalter: aktuelle Leistungsaufnahme
+  battery_power    W   + = Laden, - = Entladen
+  battery_soc      %   Ladezustand
+  rated_power      W   Nennleistung (AC)
+  temperature      °C  Gerätetemperatur (z. B. Wechselrichter, Wassertemperatur beim Heizstab)
+  energy_total_wh  Wh  Zählerstand Erzeugung bzw. Verbrauch
+  energy_import_wh / energy_export_wh   Zählerstände (Zähler)
+  current_l1..3 A, voltage_l1..3 V, power_l1..3 W
+  status           Wallbox: 0 kein Fahrzeug, 1 verbunden, 2 lädt, 3 Fehler
+  enabled          Wallbox/Schalter: 0/1
+  phases           Wallbox: aktive Phasen (1 oder 3)
+  max_current      Wallbox: eingestellter Ladestrom A
+
+Steuerbefehle (Driver.control):
+  pv_limit       {watts, rated}      Wirkleistungsgrenze
+  battery_power  {watts}             + laden / - entladen
+  charge         {enabled, amps, phases}   Wallbox (phases 0 = unverändert)
+  power          {watts}             Heizstab, stufenlose Leistung
+  switch         {on}                Relais/Schalter
+  params None = Steuerung freigeben (Gerät zurück in Eigenregelung)
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from ..modbus import ModbusConnection
-
 CANONICAL = (
-    "pv_power", "ac_power", "grid_power", "battery_power", "battery_soc",
-    "rated_power", "max_charge_w", "max_discharge_w", "energy_total_wh",
+    "pv_power", "ac_power", "grid_power", "power", "battery_power", "battery_soc",
+    "rated_power", "max_charge_w", "max_discharge_w", "temperature",
+    "energy_total_wh", "energy_import_wh", "energy_export_wh",
+    "current_l1", "current_l2", "current_l3", "voltage_l1", "voltage_l2", "voltage_l3",
+    "power_l1", "power_l2", "power_l3", "frequency",
+    "status", "enabled", "phases", "max_current", "session_energy_wh",
 )
 
-CAP_PV_LIMIT = "pv_limit"
-CAP_BATTERY = "battery_power"
+CATEGORIES = ("inverter", "hybrid", "meter", "wallbox", "heater", "switch")
+CONTROLS = ("pv_limit", "battery_power", "charge", "power", "switch")
 
 
 class Driver(ABC):
     vendor: str = "generic"
     model: str = ""
-    kind: str = "inverter"      # inverter | hybrid | meter
+    kind: str = "inverter"      # Kategorie: inverter | hybrid | meter | wallbox | heater | switch
     verified: bool = True       # Registerkarte am echten Gerät verifiziert?
 
-    def __init__(self, conn: ModbusConnection, unit_id: int, options: dict | None = None):
-        self.conn = conn
-        self.unit_id = unit_id
+    def __init__(self, options: dict | None = None):
         self.options = options or {}
         self.capabilities: set[str] = set()
-        self.last: dict[str, float | None] = {}   # letzte gelesene Werte (kanonisch + Rohpunkte)
+        self.last: dict = {}    # letzte gelesene Werte (kanonisch + Rohpunkte)
+        self.supports_phase_switch = False
 
     async def setup(self) -> None:
         """Einmalige Initialisierung (z. B. SunSpec-Modellerkennung)."""
@@ -44,10 +62,20 @@ class Driver(ABC):
     async def read(self) -> dict[str, float | None]:
         """Liest alle Messwerte und gibt sie in kanonischer Form zurück."""
 
-    async def set_pv_limit(self, watts: float | None, rated: float | None) -> None:
-        """Wirkleistungsgrenze setzen (W). None = Begrenzung aufheben."""
-        raise NotImplementedError
+    async def control(self, name: str, params: dict | None) -> None:
+        """Steuerbefehl ausführen; params None = freigeben."""
+        raise NotImplementedError(name)
 
-    async def set_battery_power(self, watts: float | None) -> None:
-        """Batterieleistung vorgeben (+ laden / - entladen). None = Gerät zurück in Automatik."""
-        raise NotImplementedError
+    def control_refresh_s(self, name: str) -> float:
+        """Intervall, in dem ein Befehl zyklisch wiederholt werden muss (Watchdog im Gerät)."""
+        return 0.0
+
+    async def close(self) -> None:
+        pass
+
+    # Kompatibilität
+    async def set_pv_limit(self, watts, rated):
+        await self.control("pv_limit", None if watts is None else {"watts": watts, "rated": rated})
+
+    async def set_battery_power(self, watts):
+        await self.control("battery_power", None if watts is None else {"watts": watts})

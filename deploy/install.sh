@@ -10,11 +10,11 @@
 #  Optionen:
 #    --unattended        ohne Rückfragen installieren bzw. aktualisieren
 #    --update            Quellcode aktualisieren (git pull) und neu installieren
-#    --demo / --no-demo  Demo-Modus mit Anlagensimulator ein- bzw. ausschalten
+#    --demo / --no-demo  Demo-Modus mit eingebautem Anlagensimulator ein- bzw. ausschalten
 #    --port N            Port für Dashboard und API (Standard 8080)
 #    --status            Status anzeigen
 #    --uninstall         EMS entfernen (Konfiguration bleibt erhalten)
-#    --purge             zusammen mit --uninstall: auch /etc/ems löschen
+#    --purge             zusammen mit --uninstall: auch /etc/ems und /var/lib/ems löschen
 #    --branch B          Git-Branch (Standard main)
 #    --repo URL          Git-Repository
 # =============================================================================
@@ -26,7 +26,8 @@ APP_DIR=/opt/ems
 SRC_DIR=/opt/ems-src
 CONF_DIR=/etc/ems
 CONF="$CONF_DIR/config.yaml"
-DEMO_MARK="# EMS-DEMO"
+DATA_DIR=/var/lib/ems
+OLD_DEMO_MARK="# EMS-DEMO"
 
 PORT=8080
 PORT_SET=0
@@ -64,11 +65,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ $EUID -eq 0 ]] || { msg_error "Bitte als root ausführen (sudo)."; exit 1; }
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT > 0 && PORT < 65536 )) || { msg_error "Ungültiger Port: $PORT"; exit 1; }
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then msg_error "Ungültiger Port: $PORT"; exit 1; fi
 
 has_systemd() { [[ -d /run/systemd/system ]]; }
 is_installed() { [[ -x "$APP_DIR/venv/bin/python" ]]; }
-demo_active() { [[ -f "$CONF" && "$(head -n1 "$CONF")" == "$DEMO_MARK"* ]]; }
 my_ip() { hostname -I 2>/dev/null | awk '{print $1}'; }
 current_port() { [[ -f "$CONF" ]] && sed -n '/^api:/,/^[^ #]/ s/^  port: *\([0-9]*\).*/\1/p' "$CONF" | head -n1; }
 
@@ -111,70 +111,37 @@ install_packages() {
 
 base_config() {
   cat <<EOF
-# EMS-Konfiguration – erstellt vom Installer am $(date '+%d.%m.%Y %H:%M')
-# Alle Optionen und Geräte-Beispiele: $APP_DIR/config/config.example.yaml
-# Nach Änderungen: sudo systemctl restart ems   (oder: sudo ems-setup)
+# EMS-Startkonfiguration – erstellt vom Installer am $(date '+%d.%m.%Y %H:%M')
 #
-# WICHTIG: Zuerst nur lesen (Betriebsarten "off"), Messwerte und Vorzeichen prüfen,
-#          erst danach die Regelung aktivieren.
-
-site:
-  control_interval_s: 2
-  max_export_w: null          # 0 = Nulleinspeisung, null = keine Grenze
-  max_import_w: null
-
-pv_control:
-  mode: "off"                 # off | fixed | external | export_limit
-
-battery_control:
-  mode: "off"                 # off | self_consumption | fixed | external
-
-external:
-  timeout_s: 120
-  fallback: fixed
+# Geräte, Regelung, Benutzer und alle weiteren Einstellungen werden in der
+# Weboberfläche gepflegt (gespeichert in der Datenbank).
+# Nach Änderungen an dieser Datei: sudo systemctl restart ems
 
 api:
   host: 0.0.0.0
   port: $PORT
-  api_key: null
 
-mqtt:
-  enabled: false
-
-devices: []
-#  - id: wr1
-#    name: Wechselrichter 1
-#    driver: sunspec           # oder: huawei_sun2000, sungrow_sh, sma, goodwe_et, ...
-#    host: 192.168.1.50
-#    unit_id: 1
+database: $DATA_DIR/ems.db
 EOF
 }
 
-demo_config() {
-  echo "$DEMO_MARK – Simulator-Konfiguration, Demo-Modus über 'sudo ems-setup' ausschalten"
-  sed "/^api:/,/^[^ #]/ s/^  port:.*/  port: $PORT/" "$APP_DIR/config/sim.yaml"
+ems_cli() {
+  install -d -o ems -g ems -m 750 "$DATA_DIR"
+  runuser -u ems -- "$APP_DIR/venv/bin/python" -m ems -c "$CONF" "$@"
 }
+
+demo_active() { is_installed && [[ -f "$CONF" ]] && [[ "$(ems_cli demo status 2>/dev/null)" == "ein" ]]; }
 
 write_config() {
   mkdir -p "$CONF_DIR"
-  if [[ "$DEMO" == 1 ]] && ! demo_active; then
-    if [[ -f "$CONF" ]]; then
-      cp "$CONF" "$CONF.vor-demo"
-      msg_ok "Bisherige Konfiguration gesichert: $CONF.vor-demo"
-    fi
-    demo_config > "$CONF"
-    msg_ok "Demo-Konfiguration aktiviert"
-  elif [[ "$DEMO" == 0 ]] && demo_active; then
-    if [[ -f "$CONF.vor-demo" ]]; then
-      mv "$CONF.vor-demo" "$CONF"
-      msg_ok "Vorherige Konfiguration wiederhergestellt"
-    else
-      base_config > "$CONF"
-      msg_ok "Grundkonfiguration erstellt"
-    fi
+  if [[ -f "$CONF" && "$(head -n1 "$CONF")" == "$OLD_DEMO_MARK"* ]]; then
+    # Umstellung von Version 0.1: der Simulator läuft jetzt im EMS selbst
+    base_config > "$CONF"
+    [[ -z "$DEMO" ]] && DEMO=1
+    msg_ok "Demo-Konfiguration auf die neue Version umgestellt"
   elif [[ ! -f "$CONF" ]]; then
     base_config > "$CONF"
-    msg_ok "Grundkonfiguration erstellt: $CONF"
+    msg_ok "Startkonfiguration erstellt: $CONF"
   fi
   if [[ "$PORT_SET" == 1 ]]; then
     sed -i "/^api:/,/^[^ #]/ s/^  port:.*/  port: $PORT/" "$CONF"
@@ -182,6 +149,12 @@ write_config() {
   chown -R root:ems "$CONF_DIR"
   chmod 750 "$CONF_DIR"
   chmod 640 "$CONF_DIR"/*.yaml* 2>/dev/null || true
+  if [[ "$DEMO" == 1 ]]; then
+    ems_cli demo on >/dev/null && msg_ok "Demo-Modus eingeschaltet"
+  elif [[ "$DEMO" == 0 ]]; then
+    ems_cli demo off >/dev/null && msg_ok "Demo-Modus ausgeschaltet (Demo-Geräte werden entfernt)"
+  fi
+  return 0
 }
 
 install_units() {
@@ -191,27 +164,12 @@ install_units() {
     return
   fi
   cp "$APP_DIR/deploy/ems.service" /etc/systemd/system/ems.service
-  cat > /etc/systemd/system/ems-sim.service <<EOF
-[Unit]
-Description=EMS Anlagensimulator (Demo-Modus)
-Before=ems.service
-
-[Service]
-Type=simple
-User=ems
-ExecStart=$APP_DIR/venv/bin/python -m sim.simulator --host 127.0.0.1 --port 5020
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  systemctl daemon-reload
-  if demo_active; then
-    systemctl enable --now ems-sim.service >/dev/null 2>&1
-  else
+  # Simulator-Dienst aus Version 0.1 entfernen (der Simulator läuft jetzt im EMS)
+  if [[ -f /etc/systemd/system/ems-sim.service ]]; then
     systemctl disable --now ems-sim.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/ems-sim.service
   fi
+  systemctl daemon-reload
   systemctl enable ems.service >/dev/null 2>&1
   systemctl restart ems.service
   sleep 3
@@ -258,10 +216,10 @@ do_uninstall() {
   rm -rf "$APP_DIR" "$SRC_DIR" /usr/local/bin/ems-setup
   id ems &>/dev/null && userdel ems 2>/dev/null || true
   if [[ "$PURGE" == 1 ]]; then
-    rm -rf "$CONF_DIR"
-    msg_ok "EMS und Konfiguration entfernt"
+    rm -rf "$CONF_DIR" "$DATA_DIR"
+    msg_ok "EMS, Konfiguration und Datenbank entfernt"
   else
-    msg_ok "EMS entfernt (Konfiguration in $CONF_DIR bleibt erhalten)"
+    msg_ok "EMS entfernt (Konfiguration in $CONF_DIR und Datenbank in $DATA_DIR bleiben erhalten)"
   fi
 }
 
@@ -277,8 +235,9 @@ status_text() {
 Dienst ems:     $svc
 Demo-Modus:     $sim
 Konfiguration:  $CONF
-Dashboard:      http://${ip:-<IP>}:${port:-$PORT}/
-API-Doku:       http://${ip:-<IP>}:${port:-$PORT}/docs
+Datenbank:      $DATA_DIR/ems.db
+Oberfläche:     http://${ip:-<IP>}:${port:-$PORT}/
+API-Doku:       http://${ip:-<IP>}:${port:-$PORT}/api/docs
 Log:            journalctl -u ems -f
 EOF
 }
@@ -288,7 +247,9 @@ show_done() {
   printf '%s EMS ist bereit.%s\n\n' "$GN" "$CL"
   status_text | sed 's/^/   /'
   echo
-  printf '   Menü für Einstellungen, Updates und Demo-Modus: %ssudo ems-setup%s\n\n' "$BL" "$CL"
+  printf '   Beim ersten Aufruf der Oberfläche wird das Administrator-Konto angelegt.\n'
+  printf '   Alle Einstellungen erfolgen danach in der Weboberfläche.\n'
+  printf '   Updates, Port, Passwort zurücksetzen: %ssudo ems-setup%s\n\n' "$BL" "$CL"
 }
 
 # ----------------------------------------------------------------------------- Menü
@@ -303,7 +264,7 @@ menu() {
         "1" "EMS aktualisieren" \
         "2" "$demo_lbl" \
         "3" "Port ändern (aktuell $(current_port))" \
-        "4" "Konfiguration bearbeiten" \
+        "4" "Administrator-Passwort zurücksetzen" \
         "5" "Dienst neu starten" \
         "6" "Status anzeigen" \
         "7" "Log anzeigen (letzte 40 Zeilen)" \
@@ -321,7 +282,7 @@ menu() {
       d) ACTION=install; DEMO=1; do_install; pause ;;
       1) ACTION=update; do_install; pause ;;
       2) if demo_active; then DEMO=0; else DEMO=1; fi
-         write_config; install_units; DEMO=""; pause ;;
+         write_config; has_systemd && systemctl restart ems.service && msg_ok "Dienst neu gestartet"; DEMO=""; pause ;;
       3) local p
          p=$(whiptail --title "Port" --inputbox "Port für Dashboard und API:" 9 50 "$(current_port)" 3>&1 1>&2 2>&3) || continue
          if [[ "$p" =~ ^[0-9]+$ ]] && (( p > 0 && p < 65536 )); then
@@ -329,12 +290,10 @@ menu() {
          else
            whiptail --msgbox "Ungültiger Port: $p" 8 40
          fi ;;
-      4) "${EDITOR:-nano}" "$CONF"
-         if "$APP_DIR/venv/bin/python" -c "from ems.config import load_config; load_config('$CONF')" 2>/tmp/ems-cfg-err; then
-           whiptail --yesno "Konfiguration ist gültig. Dienst jetzt neu starten?" 8 60 && { install_units; pause; }
-         else
-           whiptail --title "Fehler in der Konfiguration" --msgbox "$(tail -n 15 /tmp/ems-cfg-err)" 20 76
-         fi ;;
+      4) local u pw
+         u=$(whiptail --title "Administrator" --inputbox "Benutzername (wird angelegt, falls nicht vorhanden):" 9 60 "admin" 3>&1 1>&2 2>&3) || continue
+         pw=$(whiptail --title "Administrator" --passwordbox "Neues Passwort (mind. 8 Zeichen):" 9 60 3>&1 1>&2 2>&3) || continue
+         if ems_cli create-admin "$u" --password "$pw"; then pause; else whiptail --msgbox "Passwort konnte nicht gesetzt werden (mind. 8 Zeichen?)" 8 60; fi ;;
       5) has_systemd && systemctl restart ems.service && msg_ok "Dienst neu gestartet"; pause ;;
       6) whiptail --title "Status" --msgbox "$(status_text)" 14 76 ;;
       7) journalctl -u ems -n 40 --no-pager 2>/dev/null || echo "kein journal"; pause ;;

@@ -51,7 +51,9 @@ class SunSpecDriver(Driver):
     vendor = "SunSpec"
 
     def __init__(self, conn, unit_id, options=None):
-        super().__init__(conn, unit_id, options)
+        super().__init__(options)
+        self.conn = conn
+        self.unit_id = unit_id
         self.models: dict[int, tuple[int, int]] = {}  # id -> (Startadresse der Daten, Länge)
         self.base: int | None = None
         self.revert_s = int(self.options.get("revert_timeout_s", 300))  # Gerät hebt Vorgabe nach x s selbst auf
@@ -111,10 +113,12 @@ class SunSpecDriver(Driver):
                 wh = _scaled(regs, 22, 24, "acc32")
                 out["energy_total_wh"] = wh
                 out["pv_power"] = _scaled(regs, 29, 30)
+                out["temperature"] = _scaled(regs, 31, 35) if len(regs) > 35 else None
             else:
                 out["ac_power"] = decode(regs[20:22], "f32")
                 out["energy_total_wh"] = decode(regs[30:32], "f32")
                 out["pv_power"] = decode(regs[36:38], "f32")
+                out["temperature"] = decode(regs[38:40], "f32") if len(regs) >= 40 else None
 
         if 120 in self.models:
             start, _ = self.models[120]
@@ -141,12 +145,19 @@ class SunSpecDriver(Driver):
         meter = next((m for m in METER_INT + METER_FLOAT if m in self.models), None)
         if meter:
             start, length = self.models[meter]
-            regs = await self.conn.read(start, min(length, 30), self.unit_id)
+            regs = await self.conn.read(start, min(length, 53), self.unit_id)
             if meter in METER_INT:
                 w = _scaled(regs, 16, 20)
+                for i, ph in enumerate(("l1", "l2", "l3")):
+                    out[f"current_{ph}"] = _scaled(regs, 1 + i, 4)
+                    out[f"power_{ph}"] = _scaled(regs, 17 + i, 20)
+                if len(regs) >= 53:
+                    out["energy_export_wh"] = _scaled(regs, 36, 52, "acc32")
+                    out["energy_import_wh"] = _scaled(regs, 44, 52, "acc32")
             else:
                 w = decode(regs[26:28], "f32")
-            # SunSpec-Zähler: + = Bezug aus dem Netz (bei Zähler am Einspeisepunkt). Ggf. invert_grid nutzen.
+            # SunSpec-Zähler: + = Bezug (Zähler am Einspeisepunkt). Sonst Vorzeichen umkehren.
+            out["power"] = w
             out["grid_power"] = w
         self.last = dict(out)
         return out
@@ -176,7 +187,15 @@ class SunSpecDriver(Driver):
                 pv += w
         return pv, (cha - dis) if have_storage else None
 
-    async def set_pv_limit(self, watts, rated):
+    async def control(self, name, params):
+        if name == "pv_limit":
+            await self._pv_limit(None if params is None else params["watts"], (params or {}).get("rated"))
+        elif name == "battery_power":
+            await self._battery(None if params is None else params["watts"])
+        else:
+            raise NotImplementedError(name)
+
+    async def _pv_limit(self, watts, rated):
         start, _ = self.models[123]
         if watts is None:
             await self.conn.write(start + 7, [0], self.unit_id)  # WMaxLim_Ena = 0
@@ -188,7 +207,7 @@ class SunSpecDriver(Driver):
         await self.conn.write(start + 3, encode(raw, "u16") + [0, self.revert_s], self.unit_id)
         await self.conn.write(start + 7, [1], self.unit_id)
 
-    async def set_battery_power(self, watts):
+    async def _battery(self, watts):
         """Batteriesteuerung über Modell 124 (Fronius-Semantik): InWRte/OutWRte in % von WChaMax.
         Negative Raten erzwingen die Gegenrichtung (z. B. OutWRte < 0 = Zwangsladung)."""
         start, _ = self.models[124]

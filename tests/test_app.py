@@ -1,0 +1,182 @@
+"""Anwendung + REST-API: Anmeldung, Rollen, Geräteverwaltung mit Archiv, Einstellungen, Demo, Statistik."""
+import asyncio
+import time
+
+import httpx
+import pytest
+
+from ems.api import create_app
+from ems.app import EmsApp
+from ems.config import Config
+from ems.discovery import Discovery
+from ems.recorder import energy_report
+from sim.simulator import Plant, serve
+
+PORT = 5311
+H = {"X-Requested-With": "ems"}
+
+
+@pytest.fixture
+async def ems(tmp_path):
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"control_interval_s": 0.3}, "system": {"demo_port": PORT}}
+    app = EmsApp(Config.model_validate(raw), raw)    # erster Start: Werte aus der Datei übernehmen
+    await app.start()
+    yield app
+    await app.stop()
+
+
+@pytest.fixture
+async def client(ems):
+    transport = httpx.ASGITransport(app=create_app(ems))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+async def login_admin(c):
+    r = await c.post("/api/auth/setup", json={"username": "admin", "password": "geheim123"}, headers=H)
+    assert r.status_code == 200, r.text
+
+
+async def test_auth_roles_and_csrf(client):
+    assert (await client.get("/api/auth/state")).json()["setup_required"] is True
+    assert (await client.get("/api/status")).status_code == 401
+    await login_admin(client)
+    assert (await client.post("/api/auth/setup", json={"username": "x", "password": "geheim123"}, headers=H)).status_code == 409
+    # schreibende Anfrage ohne CSRF-Header wird abgelehnt
+    assert (await client.post("/api/users", json={"username": "gast", "password": "nurlesen1"})).status_code == 403
+    assert (await client.post("/api/users", json={"username": "gast", "password": "nurlesen1", "role": "viewer"},
+                              headers=H)).status_code == 200
+    await client.post("/api/auth/logout", headers=H)
+    assert (await client.post("/api/auth/login", json={"username": "gast", "password": "falsch"}, headers=H)).status_code == 401
+    assert (await client.post("/api/auth/login", json={"username": "gast", "password": "nurlesen1"}, headers=H)).status_code == 200
+    assert (await client.get("/api/status")).status_code == 200
+    assert (await client.get("/api/energy")).status_code == 200
+    # Betrachter darf nichts ändern
+    assert (await client.get("/api/settings")).status_code == 403
+    assert (await client.put("/api/settings/site", json={"name": "x"}, headers=H)).status_code == 403
+    assert (await client.post("/api/devices", json={"config": {}}, headers=H)).status_code == 403
+
+
+async def test_api_key_for_setpoints(client, ems):
+    await login_admin(client)
+    key = (await client.post("/api/system/api_key", headers=H)).json()["api_key"]
+    async with httpx.AsyncClient(transport=client._transport, base_url="http://test") as ext:
+        assert (await ext.post("/api/setpoints", json={"pv_limit_w": 1000})).status_code == 401
+        r = await ext.post("/api/setpoints", json={"pv_limit_w": 1000}, headers={"X-API-Key": key})
+        assert r.status_code == 200 and r.json()["pv_limit_w"]["value"] == 1000
+        assert (await ext.get("/api/settings", headers={"X-API-Key": key})).status_code == 403
+        assert (await ext.post("/api/setpoints", json={}, headers={"X-API-Key": "falsch"})).status_code == 401
+
+
+async def test_settings_validation_and_persistence(client, ems, tmp_path):
+    await login_admin(client)
+    r = await client.put("/api/settings/pv_control", json={"mode": "export_limit"}, headers=H)
+    assert r.status_code == 422          # Einspeisebegrenzung braucht eine Grenze
+    site = (await client.get("/api/settings")).json()["site"]
+    assert (await client.put("/api/settings/site", json={**site, "max_export_w": 0, "name": "Hof"}, headers=H)).status_code == 200
+    assert (await client.put("/api/settings/pv_control", json={"mode": "export_limit"}, headers=H)).status_code == 200
+    assert ems.ctrl.cfg.pv_control.mode == "export_limit"     # Regelung sieht die Änderung sofort
+    assert ems.db.get_settings()["site"]["name"] == "Hof"
+
+
+async def test_device_lifecycle_keeps_archive(client, ems):
+    plant = Plant(car=False)
+    srv, phys = await serve(PORT, plant, "127.0.0.1", quiet=True)
+    try:
+        await login_admin(client)
+        cfg = {"name": "Zähler alt", "driver": "eastron_sdm630", "host": "127.0.0.1", "port": PORT, "unit_id": 3,
+               "meter": {"role": "grid"}}
+        r = await client.post("/api/devices/test", json={"config": cfg}, headers=H)
+        assert r.json()["ok"] is True and "grid_power" in r.json()["values"]
+        old = (await client.post("/api/devices", json={"config": cfg}, headers=H)).json()["id"]
+        assert (await client.post("/api/devices", json={"config": {**cfg, "driver": "gibtsnicht"}}, headers=H)).status_code == 400
+        await asyncio.sleep(1.5)
+        assert ems.ctrl.site["grid_power"] is not None
+        series_old = ems.db.get_device(old)["series_id"]
+        # Ersetzen: neues Gerät übernimmt die Messreihe, altes ist archiviert
+        new = (await client.post("/api/devices", json={"config": {**cfg, "name": "Zähler neu"}, "replace_id": old},
+                                 headers=H)).json()["id"]
+        assert ems.db.get_device(new)["series_id"] == series_old
+        assert ems.db.get_device(old)["deleted_at"] is not None
+        assert [d.id for d in ems.devices] == [new]
+        # Nur Regelparameter ändern: Gerät läuft ohne Neuaufbau weiter
+        rt = ems.devices[0]
+        await client.put(f"/api/devices/{new}", json={"config": {**cfg, "name": "Zähler neu",
+                                                                  "meter": {"role": "grid", "limit_w": 30000}}}, headers=H)
+        assert ems.devices[0] is rt and rt.cfg.meter.limit_w == 30000
+        await asyncio.sleep(1)
+        ems.recorder.flush()
+        # Löschen: Messdaten bleiben erhalten
+        assert (await client.delete(f"/api/devices/{new}", headers=H)).status_code == 200
+        assert ems.devices == []
+        n = ems.db.one("SELECT COUNT(*) n FROM series WHERE key LIKE ?", (f"dev:{series_old}:%",))["n"]
+        assert n > 0
+        hist = (await client.get("/api/series")).json()
+        assert any(s["deleted"] and s["key"].startswith(f"dev:{series_old}") for s in hist)
+        arch = (await client.get("/api/devices?include_deleted=true")).json()
+        assert len([d for d in arch if d["deleted_at"]]) == 2
+    finally:
+        phys.cancel()
+        srv.close()
+
+
+async def test_demo_mode_controls_wallbox_and_cleans_up(client, ems):
+    await login_admin(client)
+    sysset = (await client.get("/api/settings")).json()["system"]
+    assert (await client.put("/api/settings/system", json={**sysset, "demo": True}, headers=H)).status_code == 200
+    assert len(ems.devices) == 6
+    plant = ems.demo_plant
+    await asyncio.sleep(12)
+    st = (await client.get("/api/status")).json()
+    assert st["site"]["grid_power"] is not None
+    assert all(d["online"] for d in st["devices"]), [d for d in st["devices"] if not d["online"]]
+    # Heizstab bekommt PV-Überschuss, Unterverteilung hält ihre 25-A-Grenze
+    assert plant.heater_power > 500
+    garage = next(d for d in ems.devices if d.id == "demo_garage")
+    assert max(garage.v(f"current_l{i}") for i in (1, 2, 3)) <= 25.5
+    assert abs(plant.grid) < 1500
+    # Modus per API umschalten
+    assert (await client.put("/api/devices/demo_wallbox/mode", json={"mode": "now"}, headers=H)).status_code == 200
+    await asyncio.sleep(3)
+    assert plant.wb_power > 10000
+    ems.recorder.flush()
+    assert (await client.get("/api/energy")).json()["site"]["pv"] > 0
+    # Demo aus: Geräte und Demo-Werte weg
+    assert (await client.put("/api/settings/system", json={**sysset, "demo": False}, headers=H)).status_code == 200
+    assert ems.devices == [] and ems.db.list_devices(include_deleted=True) == []
+    assert ems.db.one("SELECT COUNT(*) n FROM energy")["n"] == 0
+
+
+async def test_energy_report_groups_by_local_day(tmp_path):
+    from ems.db import Database
+    db = Database(tmp_path / "e.db")
+    # 22:00 UTC am 1.7. = 00:00 am 2.7. in Berlin (Sommerzeit)
+    t = int(time.mktime(time.strptime("2026-07-01 22:00", "%Y-%m-%d %H:%M"))) - time.timezone
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", [
+        ("site:pv", t - 3600, 1000), ("site:pv", t, 2000), ("site:home", t, 1500), ("site:grid_import", t, 500),
+        ("site:grid_export", t, 1000), ("dev:s1:pv", t, 2000)])
+    db.add_device({"id": "d1", "driver": "sunspec", "name": "WR"}, series_id="s1")
+    db.delete_device("d1")
+    r = energy_report(db, t - 7200, t + 7200, "day", "Europe/Berlin")
+    assert [b["t"] for b in r["buckets"]] == ["2026-07-01", "2026-07-02"]
+    assert r["buckets"][1]["pv"] == 2000
+    assert r["kpi"]["self_sufficiency"] == pytest.approx(66.7, abs=0.1)
+    assert r["devices"][0]["deleted"] is True and r["devices"][0]["energy"]["pv"] == 2000
+    db.close()
+
+
+async def test_discovery_finds_simulated_sunspec():
+    plant = Plant(car=False)
+    srv, phys = await serve(PORT + 1, plant, "127.0.0.1", quiet=True)
+    try:
+        d = Discovery()
+        d.start("127.0.0.1/32", [PORT + 1])
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            if not d.running:
+                break
+        hits = [r for r in d.results if r["driver"] == "sunspec"]
+        assert hits and hits[0]["unit_id"] == 1 and "EMS-Sim" in hits[0]["name"]
+    finally:
+        phys.cancel()
+        srv.close()

@@ -1,0 +1,491 @@
+"""Steuerbare Verbraucher: Wallboxen, Heizstäbe, Schalter – plus Lastmanagement je Zähler.
+
+Überschuss-Berechnung (angelehnt an evcc):
+  S = -Netz + aktuelle Leistung aller steuerbaren Verbraucher
+      + Ladeleistung des Hausspeichers, falls SOC >= priority_soc (Speicher gibt Überschuss ab)
+      + Entladeleistung (negativ), falls SOC < buffer_soc (Speicher soll Verbraucher nicht stützen)
+      + geschätztes abgeregeltes PV-Potenzial (bei Einspeisebegrenzung)
+
+Wallbox-Modi:
+  off    aus
+  now    sofort mit Maximalstrom
+  minpv  Mindeststrom immer, mehr bei Überschuss
+  pv     nur Überschuss; Start nach enable_delay, Stopp nach disable_delay
+Heizstab: off | pv (Überschuss, stufenlos oder in Stufen) | on (volle Leistung), Temperaturgrenze
+Schalter: off | on | pv (einschalten bei Überschuss) | manual (EMS schaltet nur bei Lastabschaltung)
+
+Lastmanagement: Jeder Zähler (Netzanschluss oder Unterverteilung) kann eine Grenze in W und/oder
+A je Phase haben. Würde sie überschritten, werden Verbraucher in diesem Bereich nach Priorität
+(niedrigste zuerst) gedrosselt bzw. abgeschaltet (Lastabschaltung).
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+
+from ..device import Device
+
+FLEX_KINDS = ("wallbox", "heater", "switch")
+CONTROL_OF = {"wallbox": "charge", "heater": "power", "switch": "switch"}
+
+
+@dataclass
+class Plan:
+    device: Device
+    control: str
+    params: dict | None            # None = keine Steuerung (Gerät bleibt unverändert)
+    planned_w: float               # erwartete Leistung nach dem Schreiben
+    current_w: float
+    priority: int
+    note: str = ""
+    min_w: float = 0.0             # nicht weiter reduzierbar ohne Abschalten
+    reserve_w: float = 0.0         # könnte zusätzlich Überschuss aufnehmen
+
+
+@dataclass
+class _LpState:
+    enabled: bool = False
+    phases: int = 3
+    timer: str | None = None       # "enable" | "disable" | "to1p" | "to3p"
+    timer_since: float = 0.0
+    stage: int = 0
+    stage_timer: float = 0.0
+    switch_on: bool = False
+    switch_changed: float = 0.0
+    shed_until: float = 0.0
+    temp_block: bool = False
+
+
+@dataclass
+class _MeterState:
+    limiting: bool = False
+
+
+@dataclass
+class FlexResult:
+    plans: list[Plan] = field(default_factory=list)
+    delta_w: float = 0.0           # erwartete Änderung der Netzleistung
+    reserve_w: float = 0.0         # zusätzlicher Bedarf, den Verbraucher bei mehr PV aufnehmen könnten
+    block_battery_discharge: bool = False
+    surplus_w: float | None = None
+    limits: dict = field(default_factory=dict)   # Lastmanagement-Status je Zähler
+
+
+class FlexController:
+    def __init__(self):
+        self.state: dict[str, _LpState] = {}
+        self.meters: dict[str, _MeterState] = {}
+
+    def st(self, dev_id: str, default_phases: int = 3) -> _LpState:
+        if dev_id not in self.state:
+            self.state[dev_id] = _LpState(phases=default_phases)
+        return self.state[dev_id]
+
+    # ------------------------------------------------------------------ Timer
+    @staticmethod
+    def _timer(s: _LpState, name: str, cond: bool, delay: float, now: float) -> bool:
+        """True, sobald `cond` ununterbrochen `delay` Sekunden erfüllt war."""
+        if not cond:
+            if s.timer == name:
+                s.timer = None
+            return False
+        if s.timer != name:
+            s.timer, s.timer_since = name, now
+        return now - s.timer_since >= delay
+
+    # ------------------------------------------------------------------ Hauptfunktion
+    def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
+                now: float | None = None) -> FlexResult:
+        now = time.monotonic() if now is None else now
+        res = FlexResult()
+        flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.can(CONTROL_OF[d.kind])]
+        if not flex:
+            res.limits = self._load_management([], devices, now)
+            return res
+
+        grid = site.get("grid_power")
+        soc = site.get("battery_soc")
+        batt = site.get("battery_power") or 0.0
+        flex_now = sum(d.load_power for d in flex)
+        surplus = None
+        if grid is not None:
+            surplus = -grid + flex_now
+            if batt > 0 and (soc is None or soc >= site_cfg.priority_soc):
+                surplus += batt
+            if batt < 0 and (soc is None or soc < site_cfg.buffer_soc):
+                surplus += batt
+            surplus += max(0.0, curtailed_w)
+        res.surplus_w = surplus
+
+        flex.sort(key=lambda d: -self._priority(d))
+        # 1. Pflichtanteile (Sofort-Laden, Mindeststrom, "Ein")
+        mandatory = {d.id: self._mandatory(d) for d in flex}
+        remaining = None if surplus is None else surplus - sum(mandatory.values())
+        # 2. Überschuss nach Priorität verteilen
+        for d in flex:
+            if d.kind == "wallbox":
+                plan, used = self._wallbox(d, remaining, now)
+            elif d.kind == "heater":
+                plan, used = self._heater(d, remaining, now)
+            else:
+                plan, used = self._switch(d, remaining, now)
+            if remaining is not None:
+                remaining -= used
+            res.plans.append(plan)
+
+        # 3. Lastmanagement (Grenzen je Zähler)
+        res.limits = self._load_management(res.plans, devices, now)
+
+        for p in res.plans:
+            p.device.flex = {"mode": self._mode(p.device), "planned_w": round(p.planned_w),
+                             "note": p.note, "priority": p.priority}
+            if p.params is not None or p.planned_w != p.current_w:
+                res.delta_w += p.planned_w - p.current_w
+            res.reserve_w += p.reserve_w
+            if p.device.kind == "wallbox" and p.planned_w > 0 and self._mode(p.device) in ("now", "minpv"):
+                if soc is None or soc < site_cfg.buffer_soc:
+                    res.block_battery_discharge = True
+        return res
+
+    # ------------------------------------------------------------------ Hilfen
+    @staticmethod
+    def _mode(d: Device) -> str:
+        return {"wallbox": d.cfg.loadpoint.mode, "heater": d.cfg.heater.mode, "switch": d.cfg.switch.mode}[d.kind]
+
+    @staticmethod
+    def _priority(d: Device) -> int:
+        return {"wallbox": d.cfg.loadpoint.priority, "heater": d.cfg.heater.priority,
+                "switch": d.cfg.switch.priority}[d.kind]
+
+    def _phases(self, d: Device) -> int:
+        lp = d.cfg.loadpoint
+        if lp.phases == 1:
+            return 1
+        s = self.st(d.id, lp.phases)
+        return s.phases if (lp.phase_switching and d.driver.supports_phase_switch) else lp.phases
+
+    def _mandatory(self, d: Device) -> float:
+        if d.kind == "wallbox":
+            lp = d.cfg.loadpoint
+            if not self._connected(d):
+                return 0.0
+            ph = 3 if (lp.mode == "now" and lp.phases == 3) else self._phases(d)
+            if lp.mode == "now":
+                return lp.max_current * lp.voltage * ph
+            if lp.mode == "minpv":
+                return lp.min_current * lp.voltage * ph
+            return 0.0
+        if d.kind == "heater":
+            return d.cfg.heater.max_power_w if d.cfg.heater.mode == "on" else 0.0
+        if d.kind == "switch":
+            return d.cfg.switch.power_w if d.cfg.switch.mode == "on" else 0.0
+        return 0.0
+
+    @staticmethod
+    def _connected(d: Device) -> bool:
+        st = d.v("status")
+        return st is None or st in (1, 2)
+
+    # ------------------------------------------------------------------ Wallbox
+    def _wallbox(self, d: Device, budget: float | None, now: float) -> tuple[Plan, float]:
+        lp = d.cfg.loadpoint
+        s = self.st(d.id, lp.phases)
+        cur = d.load_power
+        V = lp.voltage
+        can_switch = lp.phase_switching and d.driver.supports_phase_switch and lp.phases == 3
+        ph = self._phases(d)
+
+        def pw(a, p):
+            return a * V * p
+
+        def plan(enabled, amps, note, used, min_w=0.0, reserve=0.0):
+            s.enabled = enabled
+            params = {"enabled": enabled, "amps": math.floor(amps) if enabled else lp.min_current,
+                      "phases": s.phases if can_switch else 0}
+            planned = pw(params["amps"], s.phases if can_switch else ph) if enabled else 0.0
+            return Plan(d, "charge", params, planned, cur, lp.priority, note, min_w, reserve), used
+
+        if lp.mode == "off":
+            s.timer = None
+            return plan(False, 0, "Aus", 0.0)
+        if not self._connected(d):
+            s.timer = None
+            return plan(False, 0, "Kein Fahrzeug", 0.0)
+        if lp.mode == "now":
+            if can_switch:
+                s.phases = 3
+            return plan(True, lp.max_current, "Sofort", 0.0, min_w=pw(lp.min_current, s.phases if can_switch else ph))
+
+        extra = 0.0 if budget is None else budget
+        if lp.mode == "minpv":
+            base = pw(lp.min_current, ph)
+            amps = max(lp.min_current, min(lp.max_current, (base + max(0.0, extra)) / (V * ph)))
+            used = pw(amps, ph) - base
+            reserve = max(0.0, pw(lp.max_current, ph) - pw(amps, ph))
+            return plan(True, amps, "Min+PV", used, min_w=base, reserve=reserve)
+
+        # ---- PV-Modus
+        if budget is None:
+            s.timer = None
+            return plan(False, 0, "Netzleistung unbekannt", 0.0)
+        # Phasenumschaltung
+        if can_switch:
+            p1min, p3min = pw(lp.min_current, 1), pw(lp.min_current, 3)
+            if s.phases == 3 and budget < p3min and budget >= p1min and (s.enabled or budget >= p1min + lp.enable_threshold_w):
+                if self._timer(s, "to1p", True, lp.disable_delay_s if s.enabled else 0, now):
+                    s.phases, s.timer = 1, None
+            elif s.phases == 1 and budget >= p3min + lp.enable_threshold_w:
+                if self._timer(s, "to3p", True, lp.enable_delay_s, now):
+                    s.phases, s.timer = 3, None
+            elif s.timer in ("to1p", "to3p"):
+                s.timer = None
+            ph = s.phases
+        pmin = pw(lp.min_current, ph)
+        if not s.enabled:
+            ok = budget >= pmin + lp.enable_threshold_w
+            if self._timer(s, "enable", ok, lp.enable_delay_s, now):
+                s.timer = None
+                amps = max(lp.min_current, min(lp.max_current, budget / (V * ph)))
+                return plan(True, amps, "PV: Start", pw(amps, ph), min_w=pmin)
+            wait = "" if not ok else f" (Start in {max(0, int(lp.enable_delay_s - (now - s.timer_since)))} s)"
+            return plan(False, 0, "PV: warte auf Überschuss" + wait, 0.0, reserve=pmin if ok or budget > 0 else 0.0)
+        # lädt bereits
+        low = budget < pmin - lp.disable_threshold_w
+        if self._timer(s, "disable", low, lp.disable_delay_s, now):
+            s.timer = None
+            return plan(False, 0, "PV: zu wenig Überschuss", 0.0)
+        amps = max(lp.min_current, min(lp.max_current, budget / (V * ph)))
+        note = "PV" if not low else f"PV: Stopp in {max(0, int(lp.disable_delay_s - (now - s.timer_since)))} s"
+        used = pw(amps, ph)
+        return plan(True, amps, note, used, min_w=pmin, reserve=max(0.0, pw(lp.max_current, ph) - used))
+
+    # ------------------------------------------------------------------ Heizstab
+    def _heater(self, d: Device, budget: float | None, now: float) -> tuple[Plan, float]:
+        h = d.cfg.heater
+        s = self.st(d.id)
+        cur = d.load_power
+        temp = d.v("temperature")
+        if h.max_temp_c is not None and temp is not None:
+            if temp >= h.max_temp_c:
+                s.temp_block = True
+            elif temp <= h.max_temp_c - 2:
+                s.temp_block = False
+        else:
+            s.temp_block = False
+
+        def out(watts, note, used, reserve=0.0):
+            watts = max(0.0, min(h.max_power_w, watts))
+            stage = 0
+            if h.stages_w:
+                total = 0.0
+                for i, sw in enumerate(h.stages_w):
+                    if total + sw <= watts + 1e-6:
+                        total += sw
+                        stage = i + 1
+                    else:
+                        break
+                # Stufenwechsel verzögern (Relais schonen)
+                if stage != s.stage:
+                    delay = h.enable_delay_s if stage > s.stage else h.disable_delay_s
+                    if s.stage_timer == 0.0:
+                        s.stage_timer = now
+                    if now - s.stage_timer >= delay:
+                        s.stage, s.stage_timer = stage, 0.0
+                else:
+                    s.stage_timer = 0.0
+                stage = s.stage
+                watts = sum(h.stages_w[:stage])
+            return Plan(d, "power", {"watts": round(watts), "stage": stage}, watts, cur, h.priority, note,
+                        0.0, reserve), (watts if used is None else used)
+
+        if h.mode == "off":
+            return out(0, "Aus", 0.0)
+        if s.temp_block:
+            return out(0, f"Temperatur {temp:.0f} °C erreicht", 0.0)
+        if h.mode == "on":
+            return out(h.max_power_w, "Ein", 0.0)
+        if budget is None:
+            return out(0, "Netzleistung unbekannt", 0.0)
+        target = max(0.0, min(h.max_power_w, budget))
+        if h.min_power_w > 0 and not h.stages_w:
+            active = cur > 0
+            if not active:
+                ok = budget >= h.min_power_w
+                if not self._timer(s, "enable", ok, h.enable_delay_s, now):
+                    return out(0, "PV: warte auf Überschuss", 0.0, reserve=h.min_power_w if ok else 0.0)
+            elif budget < h.min_power_w:
+                if self._timer(s, "disable", True, h.disable_delay_s, now):
+                    return out(0, "PV: zu wenig Überschuss", 0.0)
+                target = h.min_power_w
+            else:
+                s.timer = None
+            target = max(target, h.min_power_w)
+        return out(target, "PV", None, reserve=max(0.0, h.max_power_w - target))
+
+    # ------------------------------------------------------------------ Schalter
+    def _switch(self, d: Device, budget: float | None, now: float) -> tuple[Plan, float]:
+        c = d.cfg.switch
+        s = self.st(d.id)
+        cur = d.load_power
+        is_on = bool(d.v("enabled")) if d.v("enabled") is not None else s.switch_on
+
+        def out(on, note, used, reserve=0.0):
+            if on != is_on:
+                s.switch_changed = now
+            s.switch_on = on
+            return Plan(d, "switch", {"on": on}, c.power_w if on else 0.0, cur, c.priority, note, 0.0, reserve), used
+
+        if c.mode == "manual":
+            return Plan(d, "switch", None, cur, cur, c.priority, "Manuell"), 0.0
+        if now < s.shed_until:
+            return out(False, "Lastabschaltung (Sperrzeit)", 0.0)
+        if c.mode == "off":
+            return out(False, "Aus", 0.0)
+        if c.mode == "on":
+            return out(True, "Ein", 0.0)
+        if budget is None:
+            return out(False, "Netzleistung unbekannt", 0.0)
+        since = now - s.switch_changed
+        if not is_on:
+            ok = budget >= c.power_w and since >= c.min_off_s
+            if self._timer(s, "enable", ok, 0 if since > c.min_off_s + 60 else 0, now) and ok:
+                return out(True, "PV: ein", c.power_w)
+            return out(False, "PV: warte auf Überschuss", 0.0, reserve=c.power_w)
+        low = budget < c.power_w * 0.9
+        if low and since >= c.min_on_s:
+            return out(False, "PV: zu wenig Überschuss", 0.0)
+        return out(True, "PV: ein", c.power_w)
+
+    # ------------------------------------------------------------------ Lastmanagement
+    def _load_management(self, plans: list[Plan], devices: list[Device], now: float) -> dict:
+        by_id = {d.id: d for d in devices}
+        meters = [d for d in devices if (d.kind == "meter" or d.cfg.grid_meter)
+                  and (d.cfg.meter.limit_w or d.cfg.meter.limit_a)]
+        status = {}
+        if not meters:
+            return status
+        grid_ids = {d.id for d in devices if d.cfg.grid_meter}
+
+        def under(dev: Device, meter: Device) -> bool:
+            if meter.id in grid_ids:
+                return True     # am Netzanschluss hängt alles
+            seen = set()
+            p = dev.cfg.parent_meter
+            while p and p not in seen:
+                if p == meter.id:
+                    return True
+                seen.add(p)
+                parent = by_id.get(p)
+                p = parent.cfg.parent_meter if parent else None
+            return False
+
+        # Unterverteilungen vor dem Netzanschluss prüfen
+        meters.sort(key=lambda m: m.id in grid_ids)
+        for m in meters:
+            ms = self.meters.setdefault(m.id, _MeterState())
+            mp = m.meter_power
+            if not m.state.online or mp is None:
+                status[m.id] = {"name": m.name, "state": "offline"}
+                continue
+            sub = [p for p in plans if under(p.device, m)]
+            delta = sum(p.planned_w - p.current_w for p in sub)
+            predicted = mp + delta
+            excess = predicted - m.cfg.meter.limit_w if m.cfg.meter.limit_w else -math.inf
+            if m.cfg.meter.limit_a:
+                currents = [m.v(f"current_{ph}") for ph in ("l1", "l2", "l3")]
+                if all(c is not None for c in currents):
+                    pred = list(currents)
+                    for p in sub:
+                        for i, da in enumerate(self._phase_delta(p)):
+                            pred[i] += da
+                    worst = max(pred)
+                    # Überschreitung in W umrechnen (bezogen auf die am stärksten belastete Phase)
+                    excess = max(excess, (worst - m.cfg.meter.limit_a) * 230.0)
+            hyst = m.cfg.meter.hysteresis_w
+            if excess > 0:
+                ms.limiting = True
+                self._shed(sub, excess, m.name, now)
+            elif ms.limiting and excess > -hyst:
+                for p in sub:   # in der Hysterese: keine Erhöhung zulassen
+                    if p.planned_w > p.current_w and p.params is not None:
+                        self._cap(p, p.current_w)
+                        p.note = f"Lastmanagement {m.name}"
+            else:
+                ms.limiting = False
+            status[m.id] = {"name": m.name, "power": mp, "predicted": predicted,
+                            "limit_w": m.cfg.meter.limit_w, "limit_a": m.cfg.meter.limit_a,
+                            "limiting": ms.limiting}
+        return status
+
+    def _phase_delta(self, p: Plan) -> list[float]:
+        """Erwartete Stromänderung je Phase (A) für einen Plan."""
+        d = p.device
+        delta = p.planned_w - p.current_w
+        if abs(delta) < 1:
+            return [0.0, 0.0, 0.0]
+        cur = [d.v(f"current_l{i}") for i in (1, 2, 3)]
+        if all(c is not None for c in cur) and sum(cur) > 0.5:
+            tot = sum(cur)
+            return [delta / 230.0 * c / tot for c in cur]
+        if p.control == "charge":
+            ph = (p.params or {}).get("phases") or self._phases(d)
+            if ph == 3:
+                return [delta / 690.0] * 3
+            return [delta / 230.0, 0.0, 0.0]
+        # unbekannte Phasenlage: ungünstigster Fall (alles auf einer Phase)
+        return [delta / 230.0] * 3
+
+    def _cap(self, p: Plan, watts: float) -> None:
+        d = p.device
+        if p.control == "charge":
+            lp = d.cfg.loadpoint
+            ph = p.params.get("phases") or self._phases(d)
+            amps = math.floor(watts / (lp.voltage * ph)) if ph else 0
+            if amps < lp.min_current:
+                p.params = {**p.params, "enabled": False, "amps": lp.min_current}
+                p.planned_w = 0.0
+                self.st(d.id).enabled = False
+            else:
+                p.params = {**p.params, "amps": min(p.params["amps"], amps)}
+                p.planned_w = p.params["amps"] * lp.voltage * ph
+        elif p.control == "power":
+            p.params = {**p.params, "watts": round(max(0.0, watts)), "stage": 0 if watts <= 0 else p.params.get("stage", 0)}
+            p.planned_w = max(0.0, watts)
+        elif p.control == "switch":
+            if watts < p.planned_w:
+                p.params = {"on": False}
+                p.planned_w = 0.0
+
+    def _shed(self, plans: list[Plan], excess: float, meter_name: str, now: float) -> None:
+        """Verbraucher nach aufsteigender Priorität drosseln bzw. abschalten."""
+        for p in sorted(plans, key=lambda p: p.priority):
+            if excess <= 1.0:
+                break
+            d = p.device
+            if p.control == "switch":
+                if not d.cfg.switch.sheddable or p.planned_w <= 0:
+                    continue
+                if p.params is None:   # manueller Schalter: nur wenn abschaltbar
+                    p.params = {"on": True}
+                excess -= p.planned_w
+                self._cap(p, 0.0)
+                st = self.st(d.id)
+                st.shed_until = now + d.cfg.switch.min_off_s
+                p.note = f"Lastabschaltung ({meter_name})"
+                continue
+            if p.params is None or p.planned_w <= 0:
+                continue
+            # zuerst bis auf das Minimum drosseln, dann abschalten
+            reducible = p.planned_w - p.min_w
+            if reducible > 0:
+                new = max(p.min_w, p.planned_w - excess)
+                before = p.planned_w
+                self._cap(p, new)
+                excess -= before - p.planned_w
+                p.note = f"Gedrosselt ({meter_name})"
+            if excess > 1.0 and p.planned_w > 0:
+                before = p.planned_w
+                self._cap(p, 0.0)
+                excess -= before
+                p.note = f"Lastabschaltung ({meter_name})"

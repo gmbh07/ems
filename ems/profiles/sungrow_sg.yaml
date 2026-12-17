@@ -3,6 +3,7 @@ name: Sungrow SG (String)
 vendor: Sungrow
 kind: inverter
 verified: false
+source: "Sungrow Communication Protocol"
 defaults:
   unit_id: 1
   word_order: little
