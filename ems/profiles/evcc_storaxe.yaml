@@ -1,0 +1,17 @@
+# Automatisch aus der evcc-Vorlage 'storaxe' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: StoraXe (evcc)
+vendor: Ads-tec
+kind: hybrid
+verified: false
+source: evcc-Vorlage storaxe (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 2, Port 502 (evcc-Standard).
+defaults: {unit_id: 2, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i1_i16: {addr: 1, type: i16, fc: input, nan_check: false}
+  i125_i16: {addr: 125, type: i16, fc: input, nan_check: false}
+  i114_u32: {addr: 114, type: u32, fc: input, nan_check: false}
+values:
+  battery_power: ((i1_i16) * 100) * -1
+  battery_soc: i125_i16
+  battery_discharge_wh: (i114_u32) * 1000

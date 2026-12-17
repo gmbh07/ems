@@ -81,6 +81,7 @@ class Controller:
         self.last_cycle_ms = 0.0
         self._last_pv_total: float | None = None
         self._last_batt_total: float | None = None
+        self._last_mode_total: float | None = None
         self._batt_charge_reserve = 0.0   # freie Ladeleistung der Speicher (für die PV-Regelung)
         self._stop = asyncio.Event()
         self.lock = asyncio.Lock()        # Geräteliste nur zwischen zwei Zyklen ändern
@@ -118,6 +119,7 @@ class Controller:
         self.site = self._site_values()
         self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed())
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
+        mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
         pc, bc = self.cfg.pv_control, self.cfg.battery_control
         jobs = []
@@ -126,6 +128,8 @@ class Controller:
                 jobs.append(d.apply_pv_limit(pv_targets[d.id], pc.deadband_w, pc.refresh_s))
             if d.id in batt_targets:
                 jobs.append(d.apply_battery(batt_targets[d.id], bc.deadband_w, bc.refresh_s))
+            if d.id in mode_targets:
+                jobs.append(d.apply_battery_mode(mode_targets[d.id], bc.refresh_s))
         for p in self.flex.plans:
             if p.params is not None:
                 main = p.params.get("watts", 0)
@@ -185,6 +189,48 @@ class Controller:
         }
 
     # ------------------------------------------------------------------ Batterie
+    def _battery_mode_targets(self, block_discharge: bool = False) -> dict[str, int | None]:
+        """Betriebsart für Speicher, die nur Modi kennen (wie evcc: 1 Normal, 2 Entladen sperren,
+        3 Laden aus dem Netz, 5 Entladen). None = Freigabe (Normalbetrieb des Geräts).
+
+        Eigenverbrauch regelt das Gerät selbst; das EMS sperrt nur das Entladen, wenn ein Elektroauto
+        nicht aus dem Hausspeicher geladen werden soll. Feste/externe Vorgaben: > 0 laden, < 0 entladen
+        (falls vom Gerät unterstützt), 0 halten.
+        """
+        bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
+        devs = [d for d in self.devices if d.cfg.control.battery and d.battery_mode_only]
+        if not devs:
+            return {}
+        total: float | None = None
+        if bc.mode == "fixed":
+            total = bc.fixed_power_w
+        elif bc.mode == "external":
+            total = self.external.get("battery_power_w", ext_to)
+            if total is None:
+                fb = self.cfg.external.fallback
+                total = self._last_mode_total if fb == "hold" else (bc.fixed_power_w if fb == "fixed" else None)
+            self._last_mode_total = total
+        out: dict[str, int | None] = {}
+        for d in devs:
+            mode: int | None = None
+            if not d.state.online or bc.mode == "off":
+                mode = None
+            elif bc.mode == "self_consumption":
+                mode = 2 if block_discharge else None
+            elif total is not None:
+                soc = d.v("battery_soc")
+                if total > bc.deadband_w:
+                    mode = 2 if soc is not None and soc >= d.cfg.battery.max_soc else 3
+                elif total < -bc.deadband_w:
+                    full_stop = soc is not None and soc <= d.cfg.battery.min_soc
+                    mode = 2 if full_stop else (5 if 5 in d.driver.battery_modes else None)
+                else:
+                    mode = 2
+            if mode is not None and mode not in d.driver.battery_modes:
+                mode = None
+            out[d.id] = mode
+        return out
+
     def _battery_targets(self, flex_delta: float = 0.0, block_discharge: bool = False
                          ) -> tuple[dict[str, float | None], float]:
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s

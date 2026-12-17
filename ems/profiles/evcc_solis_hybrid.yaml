@@ -1,0 +1,34 @@
+# Automatisch aus der evcc-Vorlage 'solis-hybrid' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: Solis Hybrid Inverter (RHI series) (evcc)
+vendor: Ginlong
+kind: hybrid
+verified: false
+source: evcc-Vorlage solis-hybrid (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 1, Port 502 (evcc-Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i33263_i32: {addr: 33263, type: i32, fc: input, nan_check: false}
+  i33283_u32: {addr: 33283, type: u32, fc: input, nan_check: false}
+  i33252_u16: {addr: 33252, type: u16, fc: input, nan_check: false}
+  i33254_u16: {addr: 33254, type: u16, fc: input, nan_check: false}
+  i33256_u16: {addr: 33256, type: u16, fc: input, nan_check: false}
+  i33257_i32: {addr: 33257, type: i32, fc: input, nan_check: false}
+  i33259_i32: {addr: 33259, type: i32, fc: input, nan_check: false}
+  i33261_i32: {addr: 33261, type: i32, fc: input, nan_check: false}
+  i33057_u32: {addr: 33057, type: u32, fc: input, nan_check: false}
+  i33149_i32: {addr: 33149, type: i32, fc: input, nan_check: false}
+  i33139_u16: {addr: 33139, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: (i33263_i32) * -1
+  energy_import_wh: ((i33283_u32) * 0.01) * 1000
+  current_l1: (i33252_u16) * 0.01
+  current_l2: (i33254_u16) * 0.01
+  current_l3: (i33256_u16) * 0.01
+  power_l1: (i33257_i32) * -1
+  power_l2: (i33259_i32) * -1
+  power_l3: (i33261_i32) * -1
+  pv_power: i33057_u32
+  rated_power: '0'
+  battery_power: ((i33149_i32) * -1) * -1
+  battery_soc: i33139_u16

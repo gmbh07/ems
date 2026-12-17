@@ -1,0 +1,55 @@
+# Automatisch aus der evcc-Vorlage 'senergy-hybrid' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: Hybrid Inverter (evcc)
+vendor: Senergy
+kind: hybrid
+verified: false
+source: evcc-Vorlage senergy-hybrid (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 1, Port 502 (evcc-Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) wie in evcc – keine Vorgabe in Watt.
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h4864_i32: {addr: 4864, type: i32, nan_check: false}
+  h4866_i32: {addr: 4866, type: i32, nan_check: false}
+  h4868_i32: {addr: 4868, type: i32, nan_check: false}
+  h4870_u32: {addr: 4870, type: u32, nan_check: false}
+  h4893_i32: {addr: 4893, type: i32, nan_check: false}
+  h4895_i32: {addr: 4895, type: i32, nan_check: false}
+  h4897_i32: {addr: 4897, type: i32, nan_check: false}
+  h4168_u32: {addr: 4168, type: u32, nan_check: false}
+  h4129_u32: {addr: 4129, type: u32, nan_check: false}
+  h8201_i32: {addr: 8201, type: i32, nan_check: false}
+  h8192_u16: {addr: 8192, type: u16, nan_check: false}
+  h8209_u32: {addr: 8209, type: u32, nan_check: false}
+values:
+  grid_power: ((h4864_i32) * 0.1 + (h4866_i32) * 0.1 + (h4868_i32) * 0.1)
+  energy_import_wh: ((h4870_u32) * 0.01) * 1000
+  current_l1: (h4893_i32) * 0.01
+  current_l2: (h4895_i32) * 0.01
+  current_l3: (h4897_i32) * 0.01
+  pv_power: (h4168_u32) * 0.1
+  energy_total_wh: (h4129_u32) * 1000
+  rated_power: '0'
+  battery_power: ((h8201_i32) * 0.1) * -1
+  battery_soc: h8192_u16
+  max_charge_w: '10000'
+  max_discharge_w: '10000'
+  battery_discharge_wh: ((h8209_u32) * 0.01) * 1000
+also:
+- vendor: Strong Energy
+  name: Alfred 10 (evcc)
+controls:
+  battery_mode:
+    write:
+    - {addr: 8448, type: u16, value: '0', fc: 6, when: (mode == 1)}
+    - {addr: 8524, type: u16, value: '0', fc: 6, when: (mode == 1)}
+    - {addr: 8448, type: u16, value: '3', fc: 6, when: (mode == 2)}
+    - {addr: 8524, type: u16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 8449, type: u16, value: '1', fc: 6, when: (mode == 3)}
+    - {addr: 8450, type: u16, value: '0', fc: 6, when: (mode == 3)}
+    - {addr: 8451, type: u16, value: '5947', fc: 6, when: (mode == 3)}
+    - {addr: 8448, type: u16, value: '0', fc: 6, when: (mode == 3)}
+    - {addr: 8524, type: u16, value: '1', fc: 6, when: (mode == 3)}
+    release:
+    - {addr: 8448, type: u16, value: '0', fc: 6}
+    - {addr: 8524, type: u16, value: '0', fc: 6}
+    modes: [1, 2, 3]

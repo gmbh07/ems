@@ -25,7 +25,9 @@ Profilformat (siehe ems/profiles/*.yaml):
 
 In Adressen und Ausdrücken stehen params als Variablen zur Verfügung.
 Variablen in Steuerbefehlen: pv_limit: watts, pct, rated | battery_power: watts |
-charge: enabled, amps, phases | power: watts | switch: on – plus alle gelesenen Werte.
+charge: enabled, amps, phases | power: watts | switch: on |
+battery_mode: mode (wie evcc: 1 Normal, 2 Entladen sperren, 3 Laden aus dem Netz, 5 Entladen) –
+plus alle gelesenen Werte. Punkte und Schreibschritte können mit "unit" eine abweichende Unit-ID nutzen.
 """
 from __future__ import annotations
 
@@ -53,6 +55,7 @@ def _reg_count(p: dict) -> int:
 
 
 def find_profile(name: str, extra_dirs: list[str] | None = None) -> Path:
+    name = name.split("@", 1)[0]   # "<profil>@<n>": weitere Marke derselben Registerkarte
     for d in [*(extra_dirs or []), str(PROFILE_DIR)]:
         p = Path(d) / f"{name}.yaml"
         if p.exists():
@@ -102,24 +105,28 @@ def _resolve_addr(addr, params: dict) -> int:
     return int(v)
 
 
-def _build_blocks(points: dict, max_gap: int = 8, max_len: int = 100) -> list[tuple[str, int, int, list[str]]]:
-    """Fasst benachbarte Register zu möglichst wenigen Leseanfragen zusammen."""
+def _build_blocks(points: dict, max_gap: int = 8, max_len: int = 100
+                  ) -> list[tuple[str, int, int, list[str], int | None]]:
+    """Fasst benachbarte Register zu möglichst wenigen Leseanfragen zusammen (je Funktion und Unit-ID)."""
     blocks = []
-    for fc in ("holding", "input", "coil", "discrete"):
-        items = sorted(((p["addr"], n) for n, p in points.items() if p.get("fc", "holding") == fc))
-        cur = None
-        for addr, name in items:
-            end = addr + _reg_count(points[name])
-            if cur and addr - cur[2] <= max_gap and end - cur[1] <= max_len and not points[name].get("separate"):
-                cur[2] = max(cur[2], end)
-                cur[3].append(name)
-            else:
-                if cur:
-                    blocks.append(cur)
-                cur = [fc, addr, end, [name]]
-        if cur:
-            blocks.append(cur)
-    return [(fc, start, end - start, names) for fc, start, end, names in blocks]
+    units = sorted({p.get("unit") for p in points.values()}, key=lambda u: -1 if u is None else u)
+    for unit in units:
+        for fc in ("holding", "input", "coil", "discrete"):
+            items = sorted((p["addr"], n) for n, p in points.items()
+                           if p.get("fc", "holding") == fc and p.get("unit") == unit)
+            cur = None
+            for addr, name in items:
+                end = addr + _reg_count(points[name])
+                if cur and addr - cur[2] <= max_gap and end - cur[1] <= max_len and not points[name].get("separate"):
+                    cur[2] = max(cur[2], end)
+                    cur[3].append(name)
+                else:
+                    if cur:
+                        blocks.append(cur)
+                    cur = [fc, addr, end, [name], unit]
+            if cur:
+                blocks.append(cur)
+    return [(fc, start, end - start, names, unit) for fc, start, end, names, unit in blocks]
 
 
 class ProfileDriver(Driver):
@@ -147,20 +154,22 @@ class ProfileDriver(Driver):
         self.blocks = _build_blocks(self.points, max_len=int(d.get("max_block", 100)))
         self.capabilities = set(self.controls)
         self.supports_phase_switch = bool(profile.get("phase_switch", False))
+        self.battery_modes = tuple(int(m) for m in (self.controls.get("battery_mode") or {}).get("modes", (1, 2, 3)))
 
     def _env(self, extra: dict | None = None) -> dict:
         return {**self.consts, **self.params, **self.last, **(extra or {})}
 
-    async def _read_block(self, fc: str, start: int, count: int) -> list:
+    async def _read_block(self, fc: str, start: int, count: int, unit: int | None = None) -> list:
+        unit = self.unit_id if unit is None else unit
         if fc in ("coil", "discrete"):
-            return await self.conn.read_bits(start, count, self.unit_id, fc)
-        return await self.conn.read(start, count, self.unit_id, fc)
+            return await self.conn.read_bits(start, count, unit, fc)
+        return await self.conn.read(start, count, unit, fc)
 
     async def read(self) -> dict:
         raw: dict = {}
-        for fc, start, count, names in self.blocks:
+        for fc, start, count, names, unit in self.blocks:
             try:
-                regs = await self._read_block(fc, start, count)
+                regs = await self._read_block(fc, start, count, unit)
             except Exception:
                 if len(names) == 1:
                     raise
@@ -168,7 +177,7 @@ class ProfileDriver(Driver):
                 for n in names:
                     p = self.points[n]
                     try:
-                        r = await self._read_block(fc, p["addr"], _reg_count(p))
+                        r = await self._read_block(fc, p["addr"], _reg_count(p), unit)
                         raw[n] = self._decode_point(p, r, 0)
                     except Exception as exc:
                         log.debug("Punkt %s nicht lesbar: %s", n, exc)
@@ -213,12 +222,13 @@ class ProfileDriver(Driver):
                 raise ValueError(f"Schreibwert nicht berechenbar: {step['value']}")
             addr = _resolve_addr(step["addr"], env)
             fc = step.get("fc", self.write_fc)
+            unit = int(step.get("unit", self.unit_id))
             if fc == "coil":
-                await self.conn.write_coil(addr, bool(value), self.unit_id)
+                await self.conn.write_coil(addr, bool(value), unit)
                 continue
             dtype = step.get("type", "u16")
             regs = encode(value, dtype, step.get("word_order", self.word_order))
-            await self.conn.write(addr, regs, self.unit_id, int(fc))
+            await self.conn.write(addr, regs, unit, int(fc))
 
     async def control(self, name: str, params: dict | None) -> None:
         ctl = self.controls[name]
@@ -232,6 +242,8 @@ class ProfileDriver(Driver):
         if name == "charge" and params is not None:
             extra.setdefault("phases", 0)
             extra["enabled"] = 1 if extra.get("enabled") else 0
+        if name == "battery_mode" and params is not None:
+            extra["mode"] = int(extra.get("mode", 1))
         if name == "switch" and params is not None:
             extra["on"] = 1 if extra.get("on") else 0
         extra["unixtime"] = int(time.time())

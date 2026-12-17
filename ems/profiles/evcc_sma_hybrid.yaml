@@ -1,0 +1,80 @@
+# Automatisch aus der evcc-Vorlage 'sma-hybrid' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: Smart Energy Hybrid-Wechselrichter (evcc)
+vendor: SMA
+kind: hybrid
+verified: false
+source: evcc-Vorlage sma-hybrid (MIT-Lizenz), automatisch übernommen
+hint: Bei der Nutzung der aktiven Speichersteuerung durch evcc darf die Funktion 'Prognosebasierten Laden' im SMA Portal nicht aktiv sein. Ansonsten kann es zu Konflikten bei der Steuerung des Speichers
+  kommen. Unit-ID 3, Port 502 (evcc-Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) wie in evcc – keine Vorgabe in Watt.
+defaults: {unit_id: 3, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i30865_i32n: {addr: 30865, type: i32, fc: input, nan_check: true}
+  i30867_i32n: {addr: 30867, type: i32, fc: input, nan_check: true}
+  h30581_i32n: {addr: 30581, type: i32, nan_check: true}
+  i31435_i32n: {addr: 31435, type: i32, fc: input, nan_check: true}
+  i31437_i32n: {addr: 31437, type: i32, fc: input, nan_check: true}
+  i31439_i32n: {addr: 31439, type: i32, fc: input, nan_check: true}
+  i31265_u32n: {addr: 31265, type: u32, fc: input, nan_check: true}
+  i31259_u32n: {addr: 31259, type: u32, fc: input, nan_check: true}
+  i31267_u32n: {addr: 31267, type: u32, fc: input, nan_check: true}
+  i31261_u32n: {addr: 31261, type: u32, fc: input, nan_check: true}
+  i31269_u32n: {addr: 31269, type: u32, fc: input, nan_check: true}
+  i31263_u32n: {addr: 31263, type: u32, fc: input, nan_check: true}
+  h30773_i32n: {addr: 30773, type: i32, nan_check: true}
+  h30961_i32n: {addr: 30961, type: i32, nan_check: true}
+  h30967_i32n: {addr: 30967, type: i32, nan_check: true}
+  h30843_i32n: {addr: 30843, type: i32, nan_check: true}
+  h30851_u32n: {addr: 30851, type: u32, nan_check: true}
+  h30845_u32n: {addr: 30845, type: u32, nan_check: true}
+values:
+  grid_power: (i30865_i32n + (i30867_i32n) * -1)
+  energy_import_wh: ((h30581_i32n) * 0.001) * 1000
+  current_l1: (i31435_i32n) * 0.001
+  current_l2: (i31437_i32n) * 0.001
+  current_l3: (i31439_i32n) * 0.001
+  power_l1: (i31265_u32n + (i31259_u32n) * -1)
+  power_l2: (i31267_u32n + (i31261_u32n) * -1)
+  power_l3: (i31269_u32n + (i31263_u32n) * -1)
+  pv_power: (h30773_i32n + h30961_i32n + h30967_i32n)
+  rated_power: '0'
+  battery_power: (((h30843_i32n) * 0.001 * (h30851_u32n) * 0.01)) * -1
+  battery_soc: h30845_u32n
+  max_charge_w: '4200'
+  max_discharge_w: '4200'
+controls:
+  battery_mode:
+    write:
+    - {addr: 40236, type: u32, value: '2424', fc: 16, when: (mode == 1)}
+    - {addr: 40793, type: u32, value: '0', fc: 16, when: (mode == 1)}
+    - {addr: 40795, type: u32, value: '4200', fc: 16, when: (mode == 1)}
+    - {addr: 40797, type: u32, value: '0', fc: 16, when: (mode == 1)}
+    - {addr: 40799, type: u32, value: '4200', fc: 16, when: (mode == 1)}
+    - {addr: 40801, type: u32, value: '0', fc: 16, when: (mode == 1)}
+    - {addr: 40236, type: u32, value: '2424', fc: 16, when: (mode == 2)}
+    - {addr: 40793, type: u32, value: '0', fc: 16, when: (mode == 2)}
+    - {addr: 40795, type: u32, value: '4200', fc: 16, when: (mode == 2)}
+    - {addr: 40797, type: u32, value: '0', fc: 16, when: (mode == 2)}
+    - {addr: 40799, type: u32, value: '0', fc: 16, when: (mode == 2)}
+    - {addr: 40801, type: u32, value: '0', fc: 16, when: (mode == 2)}
+    - {addr: 40236, type: u32, value: '2289', fc: 16, when: (mode == 3)}
+    - {addr: 40793, type: u32, value: '4200', fc: 16, when: (mode == 3)}
+    - {addr: 40795, type: u32, value: '4200', fc: 16, when: (mode == 3)}
+    - {addr: 40797, type: u32, value: '0', fc: 16, when: (mode == 3)}
+    - {addr: 40799, type: u32, value: '0', fc: 16, when: (mode == 3)}
+    - {addr: 40801, type: u32, value: '0', fc: 16, when: (mode == 3)}
+    - {addr: 40236, type: u32, value: '2424', fc: 16, when: (mode == 4)}
+    - {addr: 40793, type: u32, value: '0', fc: 16, when: (mode == 4)}
+    - {addr: 40795, type: u32, value: '0', fc: 16, when: (mode == 4)}
+    - {addr: 40797, type: u32, value: '0', fc: 16, when: (mode == 4)}
+    - {addr: 40799, type: u32, value: '4200', fc: 16, when: (mode == 4)}
+    - {addr: 40801, type: u32, value: '0', fc: 16, when: (mode == 4)}
+    release:
+    - {addr: 40236, type: u32, value: '2424', fc: 16}
+    - {addr: 40793, type: u32, value: '0', fc: 16}
+    - {addr: 40795, type: u32, value: '4200', fc: 16}
+    - {addr: 40797, type: u32, value: '0', fc: 16}
+    - {addr: 40799, type: u32, value: '4200', fc: 16}
+    - {addr: 40801, type: u32, value: '0', fc: 16}
+    modes: [1, 2, 3, 4]
+    refresh_s: 30.0

@@ -1,0 +1,28 @@
+# Automatisch aus der evcc-Vorlage 'huawei-smartlogger' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: SmartLogger (evcc)
+vendor: Huawei
+kind: inverter
+verified: false
+source: evcc-Vorlage huawei-smartlogger (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 1, Port 502 (evcc-Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h32278_i32: {addr: 32278, type: i32, nan_check: false}
+  h32357_i64: {addr: 32357, type: i64, nan_check: false}
+  h32349_i64: {addr: 32349, type: i64, nan_check: false}
+  h32272_i32: {addr: 32272, type: i32, nan_check: false}
+  h32274_i32: {addr: 32274, type: i32, nan_check: false}
+  h32276_i32: {addr: 32276, type: i32, nan_check: false}
+  h40521_i32: {addr: 40521, type: i32, nan_check: false}
+  h40446_i64: {addr: 40446, type: i64, nan_check: false}
+values:
+  grid_power: h32278_i32
+  energy_import_wh: ((h32357_i64) * 0.01) * 1000
+  energy_export_wh: ((h32349_i64) * 0.01) * 1000
+  current_l1: (h32272_i32) * 0.1
+  current_l2: (h32274_i32) * 0.1
+  current_l3: (h32276_i32) * 0.1
+  pv_power: h40521_i32
+  energy_total_wh: ((h40446_i64) * 0.01) * 1000
+  rated_power: '0'

@@ -1,0 +1,15 @@
+# Automatisch aus der evcc-Vorlage 'goodwe-dt' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: SDT/DT Inverter (evcc)
+vendor: GoodWe
+kind: inverter
+verified: false
+source: evcc-Vorlage goodwe-dt (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 247, Port 502 (evcc-Standard).
+defaults: {unit_id: 247, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h781_u16: {addr: 781, type: u16, nan_check: false}
+  h786_u32: {addr: 786, type: u32, nan_check: false}
+values:
+  pv_power: h781_u16
+  energy_total_wh: ((h786_u32) * 0.1) * 1000

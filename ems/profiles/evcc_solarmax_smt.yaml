@@ -1,0 +1,13 @@
+# Automatisch aus der evcc-Vorlage 'solarmax-smt' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: SolarMax SMT (evcc)
+vendor: SolarMax
+kind: inverter
+verified: false
+source: evcc-Vorlage solarmax-smt (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 1, Port 502 (evcc-Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h4151_u32: {addr: 4151, type: u32, nan_check: false}
+values:
+  pv_power: (h4151_u32) * 0.1

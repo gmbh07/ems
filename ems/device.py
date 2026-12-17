@@ -11,7 +11,8 @@ from .drivers.base import Driver
 log = logging.getLogger(__name__)
 
 # Hauptwert je Steuerbefehl für den Totband-Vergleich
-_MAIN = {"pv_limit": "watts", "battery_power": "watts", "power": "watts", "charge": "amps", "switch": "on"}
+_MAIN = {"pv_limit": "watts", "battery_power": "watts", "power": "watts", "charge": "amps", "switch": "on",
+         "battery_mode": "mode"}
 
 
 def _min_nonzero(*vals: float) -> float:
@@ -98,6 +99,11 @@ class Device:
     @property
     def can_control_battery(self) -> bool:
         return self.state.online and self.cfg.control.battery and self.can("battery_power")
+
+    @property
+    def battery_mode_only(self) -> bool:
+        """Speicher, der nur Betriebsarten kennt (evcc-Vorlagen) statt Leistungsvorgaben in Watt."""
+        return self.can("battery_mode") and not self.can("battery_power")
 
     @property
     def max_charge(self) -> float:
@@ -209,6 +215,11 @@ class Device:
         if not self.cfg.control.battery:
             return
         await self.apply("battery_power", None if watts is None else {"watts": watts}, deadband, refresh)
+
+    async def apply_battery_mode(self, mode: int | None, refresh: float) -> None:
+        if not self.cfg.control.battery:
+            return
+        await self.apply("battery_mode", None if mode is None else {"mode": int(mode)}, 0.0, refresh)
 
     async def release_all(self) -> None:
         for name, sp in list(self.sp.items()):

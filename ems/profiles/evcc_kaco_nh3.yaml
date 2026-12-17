@@ -1,0 +1,33 @@
+# Automatisch aus der evcc-Vorlage 'kaco-nh3' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: blueplanet hybrid NH3 (evcc)
+vendor: KACO
+kind: hybrid
+verified: false
+source: evcc-Vorlage kaco-nh3 (MIT-Lizenz), automatisch übernommen
+hint: 'Für KACO blueplanet Hybrid NH3 mit AI-Dongle/WLAN-Stick. Modbus TCP und lokale AISWEI-HTTP-API müssen über die IP-Adresse des Sticks erreichbar sein (Modbus TCP Port 502, Geräte-ID 3; HTTP Port 8484).
+
+  Die Batterie-Leistungsregelung verwendet die lokale Schnittstelle `fdbg.cgi`. Maximale Lade- und Entladeleistung müssen manuell angegeben werden. Batterie-Lade- und Entladeenergie werden über die lokale
+  AISWEI-HTTP-API ausgelesen.
+
+  Die Abregelung wird über ein separates KACO NH3 Abregelungsgerät konfiguriert.
+
+  Der im SunSpec-Modell 203 bereitgestellte Netzzähler liefert Netzleistung, Import-/Export-Energie und phasenbezogene Messwerte. Unit-ID 3, Port 502 (evcc-Standard).'
+defaults: {unit_id: 3, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h6433_i32: {addr: 6433, type: i32, nan_check: false}
+  i1600_u32: {addr: 1600, type: u32, fc: input, nan_check: false}
+  i1604_u32: {addr: 1604, type: u32, fc: input, nan_check: false}
+  i1618_i32: {addr: 1618, type: i32, fc: input, nan_check: false}
+  i1621_u16: {addr: 1621, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: h6433_i32
+  pv_power: i1600_u32
+  energy_total_wh: ((i1604_u32) * 0.1) * 1000
+  battery_power: (i1618_i32) * -1
+  battery_soc: i1621_u16
+  max_charge_w: max_charge_power_w
+  max_discharge_w: max_discharge_power_w
+params:
+  max_charge_power_w: {label: maxchargepower, type: int, help: Pflichtangabe (aus evcc).}
+  max_discharge_power_w: {label: maxdischargepower, type: int, help: Pflichtangabe (aus evcc).}

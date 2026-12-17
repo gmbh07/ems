@@ -1,0 +1,15 @@
+# Automatisch aus der evcc-Vorlage 'saj-r5' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: R5 Series Solar Inverter (evcc)
+vendor: SAJ
+kind: inverter
+verified: false
+source: evcc-Vorlage saj-r5 (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 1, Port 502 (evcc-Standard).
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h275_u16: {addr: 275, type: u16, nan_check: false}
+  h305_u32: {addr: 305, type: u32, nan_check: false}
+values:
+  pv_power: h275_u16
+  energy_total_wh: ((h305_u32) * 0.01) * 1000

@@ -52,6 +52,41 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
         "hint": "IP-Adresse des Wechselrichters verwenden. Unit-ID 200 bei GEN24/Tauro, 240 bei Symo/Primo mit "
                 "Datamanager. Als Netzanschlusspunkt einsetzen, wenn der Zähler am Einspeisepunkt sitzt.",
     },
+    # Weitere SunSpec-Geräte (Voreinstellungen nach den evcc-Vorlagen)
+    "fronius_argeno": {
+        "name": "Argeno (SunSpec)", "vendor": "Fronius", "kind": "inverter", "port": 502, "unit_id": 1,
+        "controls": ["pv_limit"], "options": {}, "source": "SunSpec; Voreinstellungen nach evcc-Vorlage fronius-argeno",
+        "hint": "Modbus TCP am Wechselrichter aktivieren (Konfiguration → Kommunikation → Ethernet → Modbus TCP/UDP). "
+                "Der Smart Meter IP ist ein eigenes Netzwerkgerät.",
+    },
+    "fronius_verto_plus": {
+        "name": "Verto Plus (SunSpec)", "vendor": "Fronius", "kind": "hybrid", "port": 502, "unit_id": 1,
+        "controls": ["pv_limit", "battery_power"], "options": {},
+        "source": "SunSpec; Voreinstellungen nach evcc-Vorlage fronius-vertoplus",
+        "hint": "Modbus TCP und Wechselrichter-Steuerung freigeben, SunSpec Model Type float. Den Zähler als eigenes "
+                "Gerät mit Unit-ID 200 anlegen (weitere Zähler 201, 202 …).",
+    },
+    "kostal_plenticore": {
+        "name": "Plenticore / Plenticore Plus (SunSpec)", "vendor": "Kostal", "kind": "hybrid", "port": 1502,
+        "unit_id": 71, "controls": ["pv_limit", "battery_power"], "options": {},
+        "source": "SunSpec; Voreinstellungen nach evcc-Vorlage kostal-plenticore-gen2",
+        "hint": "Modbus TCP und SunSpec im Webinterface aktivieren (Port 1502, Unit-ID 71). Für Batterievorgaben "
+                "„Externe Batteriesteuerung über Modbus“ mit dem Installateurzugang freischalten.",
+    },
+    "solaredge_sunspec": {
+        "name": "Wechselrichter / Hybrid (SunSpec)", "vendor": "SolarEdge", "kind": "inverter", "port": 1502,
+        "unit_id": 1, "controls": ["pv_limit"], "options": {"battery_control": False},
+        "source": "SunSpec; Voreinstellungen nach evcc-Vorlage solaredge-inverter",
+        "hint": "Modbus TCP am Wechselrichter aktivieren (SetApp/Display), Port 1502 (ältere Firmware 502). Es darf "
+                "nur ein System gleichzeitig verbunden sein. Der SolarEdge-Zähler ist meist unter Unit-ID 1 im "
+                "selben Gerät (SunSpec-Modell 203) erreichbar – als eigenes Gerät „SunSpec“ anlegen.",
+    },
+    "enphase_iq_gateway": {
+        "name": "IQ Gateway (Modbus/SunSpec)", "vendor": "Enphase", "kind": "inverter", "port": 502, "unit_id": 1,
+        "controls": ["pv_limit"], "options": {"battery_control": False},
+        "source": "SunSpec; Voreinstellungen nach evcc-Vorlage enphase-modbus",
+        "hint": "Die Modbus-Funktion des IQ Gateway muss vom Enphase-Support freigeschaltet werden.",
+    },
 }
 
 
@@ -61,7 +96,7 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
     for name, v in SUNSPEC_VARIANTS.items():
         out.append({
             "id": name, "name": v["name"], "vendor": v["vendor"], "kind": v["kind"], "protocol": "modbus",
-            "port": v["port"], "unit_id": v["unit_id"], "verified": True, "source": _FRONIUS_SRC,
+            "port": v["port"], "unit_id": v["unit_id"], "verified": True, "source": v.get("source", _FRONIUS_SRC),
             "hint": v["hint"], "params": v.get("params", {}), "phase_switch": False, "controls": v["controls"],
         })
     for name, p in list_profiles(profile_dirs).items():
@@ -75,6 +110,12 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
             "phase_switch": bool(p.get("phase_switch", False)),
             "controls": sorted((p.get("controls") or {}).keys()),
         })
+        # Baugleiche Geräte anderer Marken (z. B. aus evcc-Vorlagen) unter ihrer eigenen Marke anbieten
+        base = out[-1]
+        for i, alias in enumerate(p.get("also") or [], 1):
+            if isinstance(alias, dict) and alias.get("vendor"):
+                out.append({**base, "id": f"{name}@{i}", "vendor": alias["vendor"],
+                            "name": alias.get("name") or base["name"]})
     for name, h in HTTP_DRIVERS.items():
         out.append({
             "id": name, "name": h["name"], "vendor": h["vendor"], "kind": h["kind"], "protocol": "http",

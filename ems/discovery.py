@@ -254,9 +254,18 @@ class Discovery:
                         kind = "hybrid"
                     addr += 2 + ln
                 driver = "sunspec"
-                if "fronius" in vendor.lower():
+                vl, ml = vendor.lower(), model.lower().replace(" ", "")
+                if "fronius" in vl:
                     driver = ("fronius_smart_meter" if kind == "meter" else
-                              "fronius_gen24" if "gen24" in model.lower().replace(" ", "") else "fronius_symo")
+                              "fronius_gen24" if "gen24" in ml else
+                              "fronius_verto_plus" if "verto" in ml else
+                              "fronius_argeno" if "argeno" in ml else "fronius_symo")
+                elif kind != "meter" and "kostal" in vl and "plenticore" in ml:
+                    driver = "kostal_plenticore"
+                elif kind != "meter" and "solaredge" in vl:
+                    driver = "solaredge_sunspec"
+                elif kind != "meter" and "enphase" in vl:
+                    driver = "enphase_iq_gateway"
                 return {"name": f"{vendor} {model}".strip() or "SunSpec-Gerät", "kind": kind, "driver": driver,
                         "detail": f"SunSpec, Unit {unit}"}
             except Exception:

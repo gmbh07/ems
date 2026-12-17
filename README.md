@@ -49,6 +49,7 @@ Prometheus `/metrics`
 | Typ | Geräte |
 |---|---|
 | Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, **Solinteg MHT/MHS/Integ ONE** (GEN3, auch M-TEC/Wattsonic), Victron GX, Deye/Sunsynk |
+| Aus evcc übernommen (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – in der Auswahl mit „(evcc)“ gekennzeichnet; dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
 | Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
 | Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), go-eCharger (HTTP) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
@@ -147,6 +148,13 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
    (Ohmpilot-Regelung im Fronius-WR, Einspeisebegrenzung im WR, Lastmanagement der Wallbox).
 
 ## Regelung im Detail
+
+**Speicher aus evcc-Vorlagen** kennen meist nur Betriebsarten statt Watt-Vorgaben (Normal, Entladen sperren,
+Laden aus dem Netz, teils Entladen). Das EMS nutzt sie so: Bei *Eigenverbrauch* regelt der Wechselrichter selbst;
+das EMS sperrt nur das Entladen, wenn das Auto nicht aus dem Hausspeicher geladen werden soll. Bei *fester* oder
+*externer* Vorgabe gilt: positiv = Laden aus dem Netz, 0 = halten, negativ = Entladen (falls das Gerät es kann,
+sonst Normalbetrieb). Mindest- und Höchst-SOC werden beachtet. Ihre Leistungsbegrenzung wirkt wie in evcc auf die
+Einspeisung. Wie die Karten erzeugt werden, steht in `tools/evcc/README.md`.
 
 **Überschuss** für Wallboxen, Heizstäbe und Schalter =
 Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)

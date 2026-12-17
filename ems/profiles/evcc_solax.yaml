@@ -1,0 +1,50 @@
+# Automatisch aus der evcc-Vorlage 'solax' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: Hybrid X1/X3 G3/G4 (evcc)
+vendor: Solax
+kind: hybrid
+verified: false
+source: evcc-Vorlage solax (MIT-Lizenz), automatisch übernommen
+hint: Unit-ID 1, Port 502 (evcc-Standard). Batteriesteuerung nur über Betriebsarten (Normal/Halten/Laden) wie in evcc – keine Vorgabe in Watt.
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  i70_i32s: {addr: 70, type: i32, fc: input, word_order: little, nan_check: false}
+  i206_i16: {addr: 206, type: i16, fc: input, nan_check: false}
+  i207_i16: {addr: 207, type: i16, fc: input, nan_check: false}
+  i208_i16: {addr: 208, type: i16, fc: input, nan_check: false}
+  i202_u16: {addr: 202, type: u16, fc: input, nan_check: false}
+  i203_u16: {addr: 203, type: u16, fc: input, nan_check: false}
+  i204_u16: {addr: 204, type: u16, fc: input, nan_check: false}
+  i10_u16: {addr: 10, type: u16, fc: input, nan_check: false}
+  i11_u16: {addr: 11, type: u16, fc: input, nan_check: false}
+  i148_u32s: {addr: 148, type: u32, fc: input, word_order: little, nan_check: false}
+  i22_i16: {addr: 22, type: i16, fc: input, nan_check: false}
+  i28_u16: {addr: 28, type: u16, fc: input, nan_check: false}
+values:
+  grid_power: (i70_i32s) * -1
+  current_l1: (i206_i16) * 0.1
+  current_l2: (i207_i16) * 0.1
+  current_l3: (i208_i16) * 0.1
+  voltage_l1: (i202_u16) * 0.1
+  voltage_l2: (i203_u16) * 0.1
+  voltage_l3: (i204_u16) * 0.1
+  pv_power: (i10_u16 + i11_u16)
+  energy_total_wh: ((i148_u32s) * 0.1) * 1000
+  rated_power: '0'
+  battery_power: ((i22_i16) * -1) * -1
+  battery_soc: i28_u16
+also:
+- vendor: Qcells
+  name: Q.HOME ESS HYB-G3 (evcc)
+controls:
+  battery_mode:
+    write:
+    - {addr: 31, type: u16, value: '0', fc: 6, when: (mode == 1)}
+    - {addr: 32, type: u16, value: '0', fc: 6, when: (mode == 2)}
+    - {addr: 31, type: u16, value: '3', fc: 6, when: (mode == 2)}
+    - {addr: 86, type: u16, value: '1', fc: 6, when: (mode == 3)}
+    - {addr: 32, type: u16, value: '1', fc: 6, when: (mode == 3)}
+    - {addr: 31, type: u16, value: '3', fc: 6, when: (mode == 3)}
+    release:
+    - {addr: 31, type: u16, value: '0', fc: 6}
+    modes: [1, 2, 3]

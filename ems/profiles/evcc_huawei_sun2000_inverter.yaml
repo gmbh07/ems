@@ -1,0 +1,19 @@
+# Automatisch aus der evcc-Vorlage 'huawei-sun2000-inverter' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: SUN2000 PV-Wechselrichter (ohne Batteriespeicher) (evcc)
+vendor: Huawei
+kind: inverter
+verified: false
+source: evcc-Vorlage huawei-sun2000-inverter (MIT-Lizenz), automatisch übernommen
+hint: 'Bei angeschlossenem Batteriespeicher bitte unbedingt "Huawei SUN2000 Hybrid-Wechselrichter" nutzen.
+
+
+  Modbus TCP erfordert die Freischaltung in den Kommunikationseinstellungen des Wechselrichters via "Installateur Zugang", siehe [Modbus TCP Aktivierungs-Anleitung](https://forum.huawei.com/enterprise/en/modbus-tcp-guide/thread/667250677153415168-667213868771979264).
+  Unit-ID 1, Port 502 (evcc-Standard).'
+defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h32080_i32n: {addr: 32080, type: i32, nan_check: true}
+  h32106_u32n: {addr: 32106, type: u32, nan_check: true}
+values:
+  pv_power: h32080_i32n
+  energy_total_wh: ((h32106_u32n) * 0.01) * 1000

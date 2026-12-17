@@ -1,0 +1,27 @@
+# Automatisch aus der evcc-Vorlage 'sax' erzeugt (tools/evcc/convert.py).
+# evcc: https://github.com/evcc-io/evcc – MIT-Lizenz. Nicht von Hand ändern.
+name: SAX Power Home (Plus) (evcc)
+vendor: SAX
+kind: hybrid
+verified: false
+source: evcc-Vorlage sax (MIT-Lizenz), automatisch übernommen
+hint: Für Batteriesteuerung müssen die Register 40044/40045 (43/44) vom techn. Support freigeschaltet werden. Hierzu ist die Seriennummer des Gerätes notwendig. Unit-ID 64, Port 502 (evcc-Standard). Batteriesteuerung
+  nur über Betriebsarten (Normal/Halten/Laden) wie in evcc – keine Vorgabe in Watt.
+defaults: {unit_id: 64, port: 502, word_order: big, request_delay_ms: 20}
+points:
+  h48_u16: {addr: 48, type: u16, nan_check: false}
+  h47_u16: {addr: 47, type: u16, nan_check: false}
+  h46_u16: {addr: 46, type: u16, nan_check: false}
+values:
+  grid_power: (h48_u16 + -16384)
+  battery_power: ((h47_u16 + -16384)) * -1
+  battery_soc: h46_u16
+controls:
+  battery_mode:
+    write:
+    - {addr: 43, type: u16, value: '4600', fc: 16, when: (mode == 1)}
+    - {addr: 43, type: u16, value: '0', fc: 16, when: (mode == 2)}
+    release:
+    - {addr: 43, type: u16, value: '4600', fc: 16}
+    modes: [1, 2]
+    refresh_s: 120.0

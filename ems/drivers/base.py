@@ -40,7 +40,7 @@ CANONICAL = (
 )
 
 CATEGORIES = ("inverter", "hybrid", "meter", "wallbox", "heater", "switch")
-CONTROLS = ("pv_limit", "battery_power", "charge", "power", "switch")
+CONTROLS = ("pv_limit", "battery_power", "battery_mode", "charge", "power", "switch")
 
 
 class Driver(ABC):
@@ -54,6 +54,7 @@ class Driver(ABC):
         self.capabilities: set[str] = set()
         self.last: dict = {}    # letzte gelesene Werte (kanonisch + Rohpunkte)
         self.supports_phase_switch = False
+        self.battery_modes: tuple[int, ...] = ()  # für battery_mode: unterstützte evcc-Betriebsarten
 
     async def setup(self) -> None:
         """Einmalige Initialisierung (z. B. SunSpec-Modellerkennung)."""
