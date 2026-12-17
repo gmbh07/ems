@@ -298,6 +298,50 @@ class OpenDTU(HttpDriver):
         return out
 
 
+# ----------------------------------------------------------------------------- SHRDZM
+def obis_float(d: dict, key: str) -> float | None:
+    """OBIS-Wert aus dem SHRDZM-JSON lesen; Werte kommen meist als Text ("237.60")."""
+    x = (d or {}).get(key)
+    if isinstance(x, str):
+        x = x.strip().split(" ")[0].replace(",", ".")
+    try:
+        return float(x) if x not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+class ShrdzmMeter(HttpDriver):
+    """SHRDZM Smartmeter-Modul (Kundenschnittstelle der österreichischen Smart Meter) über REST.
+
+    GET /getLastData?user=…&password=… liefert die zuletzt gelesenen OBIS-Werte als JSON, z. B.
+    1.7.0/2.7.0 Bezug/Einspeisung in W, 1.8.0/2.8.0 Zählerstände in Wh, 16.7.0 saldierte Leistung,
+    32/52/72.7.0 Spannungen, 31/51/71.7.0 Ströme. Welche Schlüssel vorkommen, hängt vom Zähler ab.
+    """
+    vendor = "SHRDZM"
+    model = "Smartmeter-Modul (REST)"
+    kind = "meter"
+    verified = False
+
+    async def read(self):
+        d = await self.get("/getLastData", user=str(self.options.get("user") or "admin"),
+                           password=str(self.options.get("password") or ""))
+        imp, exp, net = obis_float(d, "1.7.0"), obis_float(d, "2.7.0"), obis_float(d, "16.7.0")
+        if imp is not None or exp is not None:
+            power = (imp or 0.0) - (exp or 0.0)
+        else:
+            power = net
+        out = {"power": power, "grid_power": power,
+               "energy_import_wh": obis_float(d, "1.8.0"), "energy_export_wh": obis_float(d, "2.8.0")}
+        for ph, v, i in (("l1", "32.7.0", "31.7.0"), ("l2", "52.7.0", "51.7.0"), ("l3", "72.7.0", "71.7.0")):
+            out[f"voltage_{ph}"] = obis_float(d, v)
+            out[f"current_{ph}"] = obis_float(d, i)
+        pf = obis_float(d, "13.7.0")
+        if pf is not None:
+            out["power_factor"] = pf / 100.0 if pf > 1.0 else pf
+        self.last = dict(out)
+        return out
+
+
 HTTP_DRIVERS = {
     "goe_http": {"cls": GoeCharger, "name": "go-e Charger (HTTP-API v2)", "vendor": "go-e", "kind": "wallbox",
                  "port": 80, "verified": False, "source": "go-e API v2 Dokumentation",
@@ -332,6 +376,18 @@ HTTP_DRIVERS = {
                                   "relay2_channel": {"label": "Kanal für SG-Ready-Kontakt 2", "default": 1, "type": "int"}},
                        "hint": "Zweikanaliger Shelly (z. B. Plus 2PM, Pro 2) mit potenzialfreien Kontakten an den "
                                "SG-Ready-Eingängen der Wärmepumpe. Zustände: 1 Sperre, 2 Normal, 3 Empfehlung, 4 Befehl."},
+    "shrdzm_http": {"cls": ShrdzmMeter, "name": "SHRDZM Smartmeter-Modul (REST)", "vendor": "SHRDZM",
+                    "kind": "meter", "port": 80, "verified": False,
+                    "source": "SHRDZM REST-Schnittstelle /getLastData (OBIS-Kennzahlen)",
+                    "params": {"user": {"label": "Benutzer (wie im SHRDZM-Webinterface)", "type": "str",
+                                        "default": "admin"},
+                               "password": {"label": "Passwort (wie im SHRDZM-Webinterface)", "type": "str",
+                                            "default": ""}},
+                    "hint": "Liest den Netzanschlusszähler über die Kundenschnittstelle des Smart Meters. "
+                            "Im SHRDZM-Webinterface muss der Schlüssel des Netzbetreibers eingetragen sein und "
+                            "Werte müssen dort angezeigt werden. Benutzer und Passwort sind die Zugangsdaten des "
+                            "Moduls. Netzleistung = 1.7.0 − 2.7.0 (positiv = Bezug). Der Zähler liefert je nach "
+                            "Typ nur alle 1–5 s neue Werte; fehlende Kennzahlen bleiben leer."},
     "shelly_em": {"cls": ShellyEM, "name": "Shelly Pro 3EM / 3EM", "vendor": "Shelly", "kind": "meter",
                   "port": 80, "verified": False, "source": "Shelly API"},
     "fronius_ohmpilot_solarapi": {"cls": FroniusOhmpilot, "name": "Fronius Ohmpilot (nur Anzeige über Solar API des Wechselrichters)",

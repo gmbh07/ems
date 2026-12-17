@@ -44,7 +44,7 @@ const METRIC = {
   battery_soc: "Ladezustand", rated_power: "Nennleistung", temperature: "Temperatur", energy_total_wh: "Zählerstand",
   energy_import_wh: "Zählerstand Bezug", energy_export_wh: "Zählerstand Einspeisung", current_l1: "Strom L1", current_l2: "Strom L2",
   current_l3: "Strom L3", voltage_l1: "Spannung L1", voltage_l2: "Spannung L2", voltage_l3: "Spannung L3", power_l1: "Leistung L1",
-  power_l2: "Leistung L2", power_l3: "Leistung L3", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
+  power_l2: "Leistung L2", power_l3: "Leistung L3", power_factor: "Leistungsfaktor", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
   max_current: "Ladestrom", session_energy_wh: "Ladung (Sitzung)", max_charge_w: "max. Ladeleistung", max_discharge_w: "max. Entladeleistung",
   battery_voltage: "Speicher Spannung", battery_current: "Speicher Strom", battery_temperature: "Speicher Temperatur", battery_soh: "Speicher Gesundheit (SOH)",
   battery_capacity_wh: "Speicher Kapazität", battery_charge_wh: "Speicher geladen gesamt", battery_discharge_wh: "Speicher entladen gesamt",

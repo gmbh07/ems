@@ -260,3 +260,39 @@ async def test_ocpp_password(tmp_path):
         server.should_exit = True
         await task
         await ems.stop()
+
+
+# ----------------------------------------------------------------------------- SHRDZM
+async def test_shrdzm_rest_meter():
+    from ems.drivers import HTTP_DRIVERS, catalog
+    from ems.drivers.http_drivers import ShrdzmMeter
+
+    def handler(req):
+        assert req.url.path == "/getLastData"
+        assert req.url.params["user"] == "u1" and req.url.params["password"] == "pw"
+        return httpx.Response(200, json={
+            "timestamp": "2026-12-17T10:00:00", "1.8.0": "4311687", "2.8.0": "20986675",
+            "1.7.0": "0", "2.7.0": "468", "32.7.0": "237.60", "52.7.0": "235.20", "72.7.0": "237.50",
+            "31.7.0": "2.44", "51.7.0": "2.70", "71.7.0": "1.85", "13.7.0": "100.00", "16.7.0": "-468"})
+    drv = ShrdzmMeter("shrdzm", 80, {"user": "u1", "password": "pw"})
+    drv.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    v = await drv.read()
+    assert v["grid_power"] == pytest.approx(-468) and v["power"] == pytest.approx(-468)
+    assert v["energy_import_wh"] == pytest.approx(4311687) and v["energy_export_wh"] == pytest.approx(20986675)
+    assert v["voltage_l2"] == pytest.approx(235.2) and v["current_l3"] == pytest.approx(1.85)
+    assert v["power_factor"] == pytest.approx(1.0)
+    await drv.close()
+    assert HTTP_DRIVERS["shrdzm_http"]["kind"] == "meter"
+    c = {e["id"]: e for e in catalog()}
+    assert c["shrdzm_http"]["vendor"] == "SHRDZM" and "password" in c["shrdzm_http"]["params"]
+
+
+async def test_shrdzm_only_net_power_and_missing_keys():
+    from ems.drivers.http_drivers import ShrdzmMeter
+    drv = ShrdzmMeter("shrdzm", 80, {})
+    drv.client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"16.7.0": "1250", "1.8.0": "n/a"})))
+    v = await drv.read()
+    assert v["grid_power"] == pytest.approx(1250)
+    assert v["energy_import_wh"] is None and v["voltage_l1"] is None and "power_factor" not in v
+    await drv.close()

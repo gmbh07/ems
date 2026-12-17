@@ -57,7 +57,7 @@ Prometheus `/metrics`
 | Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, **Solinteg MHT/MHS/Integ ONE** (GEN3, auch M-TEC/Wattsonic), Victron GX, Deye/Sunsynk |
 | Weitere Wechselrichter und Speicher (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
 | Mikrowechselrichter | **OpenDTU** (Hoymiles/TSUN): Modbus TCP/SunSpec (Unit 125, Summe aller WR) oder Web-API |
-| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
+| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM, SHRDZM Smartmeter-Modul (Kundenschnittstelle des Smart Meters, REST) |
 | Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-1.6J-Wallbox** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, **Askoma AHIR/ASHP**, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
 | Wärmepumpen | SG-Ready über zwei Modbus-Relais (Coils) oder Shelly (zwei Kanäle) |
@@ -118,6 +118,25 @@ OpenDTU unter Einstellungen → Modbus „Modbus TCP“ aktivieren, Port 502. St
 erlaubt. Mit jeder Firmware funktioniert die Variante „Web-API“ über `/api/livedata/status`. Beide Wege lesen nur,
 eine Leistungsbegrenzung über das EMS ist für die OpenDTU nicht vorgesehen. Die Gerätesuche findet die OpenDTU
 auf beiden Wegen.
+
+### SHRDZM Smartmeter-Modul (Smart Meter des Netzbetreibers)
+
+Das Modul hängt an der Kundenschnittstelle des österreichischen Smart Meters und liefert die Werte über
+`http://<IP>/getLastData?user=<Benutzer>&password=<Passwort>` als JSON. Eintrag in der Geräteliste:
+**SHRDZM · Smartmeter-Modul (REST)**, Adresse = IP des Moduls, Benutzer und Passwort wie im Webinterface des Moduls
+(nicht die Zugangsdaten des Netzbetreibers). Voraussetzung: Der Schlüssel des Netzbetreibers ist im Modul eingetragen
+und dort werden Werte angezeigt. Rolle *Netzanschlusspunkt* wählen.
+
+| OBIS | Wert im EMS |
+|---|---|
+| 1.7.0 − 2.7.0 (ersatzweise 16.7.0) | Netzleistung (positiv = Bezug) |
+| 1.8.0 / 2.8.0 | Zählerstand Bezug / Einspeisung (Wh) |
+| 32.7.0 / 52.7.0 / 72.7.0 | Spannung L1–L3 |
+| 31.7.0 / 51.7.0 / 71.7.0 | Strom L1–L3 |
+| 13.7.0 | Leistungsfaktor |
+
+Welche Kennzahlen vorkommen, hängt vom Zähler ab; fehlende bleiben leer. Smart Meter liefern nur alle paar Sekunden
+neue Werte, die Regelung ist damit entsprechend träger als mit einem eigenen Modbus-Zähler.
 
 ### Fronius (Symo, GEN24 Plus)
 
