@@ -308,20 +308,159 @@ class TariffPeriod(BaseModel):
     _date = field_validator("date")(Investment._date.__func__)
 
 
+def _iso(v) -> str:
+    from datetime import date
+    try:
+        return date.fromisoformat(str(v)[:10]).isoformat()
+    except ValueError as exc:
+        raise ValueError("Datum im Format JJJJ-MM-TT angeben") from exc
+
+
+class TariffPlan(BaseModel):
+    """Ein Tarif für einen Zeitraum (von – bis einschließlich; ohne „bis“ unbefristet). Mehrere Tarife lassen sich
+    hintereinander kombinieren, z. B. 4 Monate Marktpreis, 2 Monate Börse, 1 Monat Fixpreis. Überschneiden sich
+    Zeiträume, gilt der später begonnene."""
+    from_date: str
+    to_date: str | None = None
+    label: str = ""
+    provider: str = ""                                      # Auswahl im Menü (Online-Quelle oder manuell)
+    # fixed: manueller Preis · market: Marktpreis E-Control (Quartal) · spot: Börse je Stunde (aWATTar)
+    # url: Preis von einer Tarifseite (täglich geprüft) · prices: wie unter „Strompreise“ (nur Bezug)
+    kind: Literal["fixed", "market", "spot", "url", "prices"] = "fixed"
+    url: str | None = None
+    anchor: str | None = None                               # url: Suchtext vor dem Preis
+    ct: float = Field(0.0, ge=-100, le=300)                # fixed: Preis je kWh
+    share_pct: float = Field(60.0, ge=0, le=200)           # market: Anteil vom Quartals-Marktpreis (60-%-Regel)
+    market: Literal["awattar_at", "awattar_de"] = "awattar_at"   # spot: Börsenpreis je Stunde
+    factor: float = Field(1.0, ge=0, le=5)                 # spot: Börsenpreis × Faktor + Aufschlag
+    add_ct: float = Field(0.0, ge=-100, le=100)
+    energy_ct: float | None = Field(None, ge=-100, le=300)  # Bezug: davon reiner Energiepreis (für Gemeinschaften)
+
+    @field_validator("from_date")
+    @classmethod
+    def _from(cls, v):
+        return _iso(v)
+
+    @field_validator("to_date")
+    @classmethod
+    def _to(cls, v):
+        return None if v in (None, "") else _iso(v)
+
+    @field_validator("url")
+    @classmethod
+    def _link(cls, v):
+        if v in (None, ""):
+            return None
+        if not str(v).startswith(("http://", "https://")):
+            raise ValueError("Link muss mit http:// oder https:// beginnen")
+        return v
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.kind == "url" and not self.url:
+            raise ValueError(f"Tarif „{self.label or self.from_date}“: Link zur Tarifseite fehlt")
+        if self.to_date and self.to_date < self.from_date:
+            raise ValueError(f"Tarif „{self.label or self.from_date}“: „bis“ liegt vor „von“")
+        return self
+
+
+class CommunityMonth(BaseModel):
+    """Monatswerte einer Energiegemeinschaft laut Portal bzw. Abrechnung."""
+    month: str                                              # JJJJ-MM
+    import_kwh: float = Field(0.0, ge=0)                   # Bezug aus der Gemeinschaft
+    import_eur: float | None = Field(None, ge=0)           # dafür bezahlt (leer = kWh × Preis)
+    export_kwh: float = Field(0.0, ge=0)                   # Einspeisung an die Gemeinschaft (gesamt)
+    export_free_kwh: float = Field(0.0, ge=0)              # davon verschenkt (Tarif „Zero“, 0 ct)
+    export_eur: float | None = None                        # Gutschrift laut Abrechnung (leer = berechnet)
+    refs: list[str] = Field(default_factory=list)          # übernommene Rechnungs-/Gutschriftnummern
+
+    @field_validator("month")
+    @classmethod
+    def _m(cls, v):
+        return _iso(f"{str(v)[:7]}-01")[:7]
+
+
+class EnergyCommunity(BaseModel):
+    name: str
+    kind: Literal["eeg_local", "eeg_regional", "beg", "other"] = "eeg_local"
+    from_date: str
+    to_date: str | None = None
+    import_ct: float = Field(0.0, ge=0, le=300)             # Energiepreis für Bezug aus der Gemeinschaft (netto)
+    export_ct: float = Field(0.0, ge=0, le=300)             # Vergütung für Einspeisung an die Gemeinschaft (netto)
+    import_fee_ct: float = Field(0.0, ge=0, le=50)          # Servicegebühr je bezogener kWh
+    export_fee_ct: float = Field(0.0, ge=0, le=50)          # Servicegebühr je eingespeister kWh
+    vat_pct: float = Field(0.0, ge=0, le=30)                # USt. auf Bezug und Gebühren (BEG meist 20 %, EEG oft 0)
+    grid_saving_ct: float = Field(0.0, ge=0, le=100)        # Ersparnis Netzentgelte je bezogener kWh (EEG lokal/regional)
+    annual_fee: float = Field(0.0, ge=0)                    # Mitgliedsbeitrag je Jahr
+    months: list[CommunityMonth] = Field(default_factory=list)
+
+    _from = field_validator("from_date")(TariffPlan._from.__func__)
+    _to = field_validator("to_date")(TariffPlan._to.__func__)
+
+    @field_validator("months")
+    @classmethod
+    def _uniq(cls, v):
+        return sorted({m.month: m for m in v}.values(), key=lambda m: m.month)
+
+
 class EconomyConfig(BaseModel):
     investments: list[Investment] = Field(default_factory=list)
-    # Stromtarif für die Wirtschaftlichkeit: leer = Preise aus „Strompreise“ (Link, fest, Börse)
-    import_prices: list[TariffPeriod] = Field(default_factory=list)
-    # Einspeisetarif: eigene Angabe, wird bewusst NICHT aus „Strompreise“ übernommen
-    #   manual: Tarifperioden export_prices
-    #   market: Marktpreis je Quartal (E-Control, Ökostrom-Marktpreis) × market_share_pct, je Quartal per Hand
-    #           je Monat überschreibbar mit dem tatsächlich ausbezahlten Wert (export_actual, Datum = Monatsbeginn)
-    export_source: Literal["manual", "market"] = "manual"
-    export_prices: list[TariffPeriod] = Field(default_factory=list)
-    market_url: str = "https://www.e-control.at/de/marktteilnehmer/oeko-energie/marktpreis"
-    market_share_pct: float = Field(60.0, ge=0, le=200)
-    market_check_hours: float = Field(24.0, ge=1, le=720)
+    # Bezug: Tarife mit Zeitraum; ohne passenden Tarif gelten die Preise aus „Strompreise“
+    import_tariffs: list[TariffPlan] = Field(default_factory=list)
+    # Einspeisung: Tarife mit Zeitraum – bewusst NICHT aus „Strompreise“; ohne passenden Tarif 0 ct
+    export_tariffs: list[TariffPlan] = Field(default_factory=list)
+    # tatsächlich ausbezahlte Einspeisevergütung je Monat (Datum = Monatsbeginn), ersetzt den Rechenwert
     export_actual: list[TariffPeriod] = Field(default_factory=list)
+    market_url: str = "https://www.e-control.at/de/marktteilnehmer/oeko-energie/marktpreis"
+    market_check_hours: float = Field(24.0, ge=1, le=720)
+    communities: list[EnergyCommunity] = Field(default_factory=list)
+    annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
+    benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
+    expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten
+    price_increase_pct: float = Field(0.0, ge=-10, le=20)  # Strompreisänderung je Jahr für die Prognose
+    lifetime_years: int = Field(20, ge=5, le=40)           # Betrachtungszeitraum
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate(cls, data):
+        """Ältere Einstellungen (Preise ab Datum, Marktpreis-Schalter) in Tarife mit Zeitraum umwandeln."""
+        if not isinstance(data, dict):
+            return data
+        from datetime import date, timedelta
+
+        def plans(periods, **extra):
+            rows = sorted(periods, key=lambda p: str(p.get("date") if isinstance(p, dict) else p.date))
+            out = []
+            for i, p in enumerate(rows):
+                d = p.get("date") if isinstance(p, dict) else p.date
+                ct = p.get("ct") if isinstance(p, dict) else p.ct
+                nxt = rows[i + 1] if i + 1 < len(rows) else None
+                to = None
+                if nxt is not None:
+                    nd = nxt.get("date") if isinstance(nxt, dict) else nxt.date
+                    to = (date.fromisoformat(str(nd)[:10]) - timedelta(days=1)).isoformat()
+                out.append({"from_date": str(d)[:10], "to_date": to, "kind": "fixed", "ct": ct, **extra})
+            return out
+        data = dict(data)
+        if "import_tariffs" not in data and data.get("import_prices"):
+            data["import_tariffs"] = plans(data["import_prices"])
+        if "export_tariffs" not in data:
+            if data.get("export_source") == "market":
+                data["export_tariffs"] = [{"from_date": "2000-01-01", "kind": "market", "label": "Marktpreis",
+                                           "share_pct": data.get("market_share_pct", 60.0)}]
+            elif data.get("export_prices"):
+                data["export_tariffs"] = plans(data["export_prices"])
+        for k in ("import_prices", "export_prices", "export_source", "market_share_pct"):
+            data.pop(k, None)
+        return data
+
+    @model_validator(mode="after")
+    def _kinds(self):
+        if any(t.kind == "market" for t in self.import_tariffs):
+            raise ValueError("Marktpreis (E-Control) gibt es nur für die Einspeisung")
+        if any(t.kind == "prices" for t in self.export_tariffs):
+            raise ValueError("Die Einspeisung wird nicht aus „Strompreise“ übernommen – eigenen Tarif wählen")
+        return self
 
     @field_validator("market_url")
     @classmethod
@@ -340,11 +479,6 @@ class EconomyConfig(BaseModel):
             q = date(d.year, d.month, 1).isoformat()
             out[q] = TariffPeriod(date=q, ct=p.ct)
         return [out[k] for k in sorted(out)]
-    annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
-    benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
-    expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten
-    price_increase_pct: float = Field(0.0, ge=-10, le=20)  # Strompreisänderung je Jahr für die Prognose
-    lifetime_years: int = Field(20, ge=5, le=40)           # Betrachtungszeitraum
 
 
 class Config(BaseModel):

@@ -1,0 +1,73 @@
+"""Abrechnungen (Rechnung/Gutschrift) von Energiegemeinschaften als PDF einlesen.
+
+Das Layout entspricht den Monatsabrechnungen der über EG-Austria verwalteten Gemeinschaften: Kopf mit
+Rechnungsnummer und Abrechnungszeitraum, Summen, Detailaufstellung mit Tarif „Fix“/„Zero“ und Servicegebühr.
+Übernommen werden nur Zahlen (Monat, kWh, Preise, Beträge) und der Name der Gemeinschaft – keine
+persönlichen Daten wie Name, Anschrift, Mitglieds-ID oder Zählpunkt.
+"""
+from __future__ import annotations
+
+import io
+import re
+
+NUM = r"(-?\d{1,3}(?:\.\d{3})*,\d+|-?\d+,\d+|-?\d+)"
+
+
+def _f(s: str) -> float:
+    return float(s.replace(".", "").replace(",", "."))
+
+
+def _one(pat: str, text: str, flags=re.IGNORECASE):
+    m = re.search(pat, text, flags)
+    return m.group(1) if m else None
+
+
+def pdf_text(data: bytes) -> str:
+    try:
+        from pypdf import PdfReader
+    except ImportError as e:                                   # pragma: no cover
+        raise RuntimeError("Zum Einlesen von PDF-Abrechnungen wird das Paket „pypdf“ benötigt") from e
+    reader = PdfReader(io.BytesIO(data))
+    return "\n".join((p.extract_text() or "") for p in reader.pages)
+
+
+def parse_invoice(text: str) -> dict:
+    """Wichtige Werte einer EG-Abrechnung aus deren Text. Wirft ValueError, wenn es keine solche Abrechnung ist."""
+    period = re.search(r"Abrechnungszeitraum:?\s*(\d{2})\.(\d{2})\.(\d{4})\s*[–-]\s*(\d{2})\.(\d{2})\.(\d{4})", text)
+    if not period:
+        raise ValueError("Kein Abrechnungszeitraum gefunden – ist das eine Abrechnung einer Energiegemeinschaft?")
+    d, mo, y = period.group(1, 2, 3)
+    export = bool(re.search(r"Stromeinspeisung:|Einspeisezählpunkt|Energieertrag", text))
+    imp = bool(re.search(r"Strombezug:|Bezugszählpunkt|Energiekosten", text))
+    if export == imp:
+        raise ValueError("Nicht erkennbar, ob es eine Einspeise- oder eine Bezugsabrechnung ist")
+    direction = "export" if export else "import"
+    kwh = _one(r"(?:Stromeinspeisung|Strombezug):\s*" + NUM + r"\s*kWh", text)
+    # Anbieter: Fußzeile „Name | Adresse | E-Mail …“, sonst Kopfzeile vor der ersten Adresse
+    name = _one(r"^\s*([^|\n]{3,80}?)\s*\|[^\n]*(?:ZVR|E-Mail)", text, re.MULTILINE)
+    rows = {}
+    for kind, tarif, qty, unit_price, net in re.findall(
+            r"(Stromvergütung|Stromkosten|Servicegebühr)\s+(Fix|Zero|\w+)\s+" + NUM + r"\s*kWh\s+" + NUM + r"\s+" + NUM,
+            text):
+        rows.setdefault((kind, tarif), (_f(qty), _f(unit_price), _f(net)))
+    energy = next((v for (k, t), v in rows.items() if k in ("Stromvergütung", "Stromkosten") and t != "Zero"), None)
+    fee = next((v for (k, t), v in rows.items() if k == "Servicegebühr" and t != "Zero"), None)
+    free = sum(v[0] for (k, t), v in rows.items() if k in ("Stromvergütung", "Stromkosten") and t == "Zero")
+    total = _one(r"Deine\s+Gesamt(?:vergütung|kosten)[^\n\d-]*?" + NUM + r"\s*$", text, re.IGNORECASE | re.MULTILINE)
+    vat = _one(r"(\d{1,2})\s*%\s*(?:USt|Umsatzsteuer)", text) or _one(r"Umsatzsteuer\s*(\d{1,2})\s*%", text)
+    number = _one(r"Rechnungsnummer:?\s*([A-Z0-9][A-Z0-9-]{4,40})", text, 0)
+    if kwh is None and energy is None:
+        raise ValueError("Keine Energiemenge in der Abrechnung gefunden")
+    return {
+        "community": (name or "").strip(),
+        "direction": direction,
+        "month": f"{y}-{mo}",
+        "full_month": d == "01",
+        "kwh": round(_f(kwh), 3) if kwh else round((energy[0] if energy else 0) + free, 3),
+        "free_kwh": round(free, 3),
+        "price_ct": round(abs(energy[1]) * 100, 4) if energy else None,
+        "fee_ct": round(abs(fee[1]) * 100, 4) if fee else 0.0,
+        "vat_pct": float(vat) if vat else 0.0,
+        "total_eur": round(_f(total), 2) if total else None,
+        "number": number,
+    }

@@ -117,9 +117,9 @@ class EmsApp:
             self.recorder.history_days = model.history_days
         if section == "mqtt":
             self._restart_mqtt()
-        if section == "economy" and model.export_source == "market" and \
-                (old.export_source != "market" or old.market_url != model.market_url):
-            self._tasks.append(asyncio.create_task(self.market.check()))
+        if section == "economy" and (old.import_tariffs != model.import_tariffs or
+                                     old.export_tariffs != model.export_tariffs or old.market_url != model.market_url):
+            self._tasks.append(asyncio.create_task(self.market.check_all()))   # neue Online-Tarife gleich laden
         if section == "prices":
             for k in ("grid_import", "grid_export"):     # geänderte Quelle gleich übernehmen
                 self._tasks.append(asyncio.create_task(self.prices.check(k)))

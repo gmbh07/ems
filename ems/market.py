@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .economy import MARKET_KEY
+from .economy import MARKET_KEY, spot_key, url_key
 from .prices import USER_AGENT, PriceError, _number, _text
 
 log = logging.getLogger(__name__)
@@ -111,7 +111,9 @@ class MarketService:
         self.db = db
         self._cfg = cfg_getter              # -> EconomyConfig
         self._tz = tz_getter
-        self.status = {"ok": None, "checked": None, "error": None, "count": 0, "latest": None}
+        self.status = {"ok": None, "checked": None, "error": None, "count": 0, "latest": None}   # Marktpreis
+        self.spot_status = {"ok": None, "checked": None, "error": None, "fetched": 0}
+        self.url_status = {"ok": None, "checked": None, "results": {}}
         self.client_factory = lambda: httpx.AsyncClient(timeout=20, follow_redirects=True,
                                                         headers={"User-Agent": USER_AGENT})
 
@@ -162,12 +164,108 @@ class MarketService:
             log.warning("Marktpreis: %s", exc)
         return dict(st)
 
+    # ------------------------------------------------------------------ Börsenpreise (aWATTar)
+    async def check_spot(self, now: float | None = None) -> dict:
+        """Stundenpreise der Börse für alle Zeiträume mit Börsen-Tarif nachladen (fehlende Tage, je Abruf bis
+        31 Tage). Gespeichert wird der reine Börsenpreis in ct/kWh; Faktor/Aufschlag rechnet der Tarif."""
+        from .tariff import AWATTAR
+        cfg = self._cfg()
+        now = time.time() if now is None else now
+        z = ZoneInfo(self._tz())
+        st = self.spot_status
+        st["checked"] = now
+        plans = [p for p in (*cfg.import_tariffs, *cfg.export_tariffs) if p.kind == "spot"]
+        fetched, errors = 0, []
+        today = datetime.fromtimestamp(now, z).date()
+        for market in sorted({p.market for p in plans}):
+            key = spot_key(market)
+            days = set()
+            for p in plans:
+                if p.market != market:
+                    continue
+                d = date.fromisoformat(p.from_date)
+                end = min(date.fromisoformat(p.to_date) if p.to_date else today, today)
+                while d <= end:
+                    days.add(d)
+                    d = date.fromordinal(d.toordinal() + 1)
+            have: dict[date, int] = {}
+            for r in self.db.query("SELECT ts FROM prices WHERE key=?", (key,)):
+                dd = datetime.fromtimestamp(r["ts"], z).date()
+                have[dd] = have.get(dd, 0) + 1
+            missing = sorted(d for d in days if have.get(d, 0) < (20 if d < today else 1))
+            chunks: list[list[date]] = []
+            for d in missing:
+                if chunks and (d - chunks[-1][0]).days < 31 and (d - chunks[-1][-1]).days == 1:
+                    chunks[-1].append(d)
+                else:
+                    chunks.append([d])
+            async with self.client_factory() as c:
+                for ch in chunks[:24]:                       # höchstens ~2 Jahre je Lauf
+                    a = int(datetime(ch[0].year, ch[0].month, ch[0].day, tzinfo=z).timestamp() * 1000)
+                    e = ch[-1]
+                    b = int(datetime(e.year, e.month, e.day, tzinfo=z).timestamp() * 1000) + 86400 * 1000
+                    try:
+                        r = await c.get(AWATTAR[market], params={"start": a, "end": b})
+                        r.raise_for_status()
+                        rows = r.json().get("data") or []
+                    except (httpx.HTTPError, ValueError) as exc:
+                        errors.append(f"Börsenpreise {market}: {exc}")
+                        break
+                    self.db.executemany(
+                        "INSERT OR REPLACE INTO prices(key, ts, ct, source) VALUES(?,?,?,?)",
+                        [(key, int(x["start_timestamp"] / 1000), round(x["marketprice"] / 10, 4), "börse")
+                         for x in rows if x.get("marketprice") is not None])
+                    fetched += len(rows)
+                    await asyncio.sleep(0.5)
+        st.update(ok=not errors, error="; ".join(errors) or None, fetched=fetched)
+        return dict(st)
+
+    # ------------------------------------------------------------------ Tarifseiten (Link)
+    async def check_urls(self, now: float | None = None) -> dict:
+        """Tarife mit Link einmal täglich abfragen und den Preis ab heute speichern (bei Änderung)."""
+        from .config import PriceSource
+        from .prices import fetch_price
+        cfg = self._cfg()
+        now = time.time() if now is None else now
+        z = ZoneInfo(self._tz())
+        today = datetime.fromtimestamp(now, z).date()
+        st = self.url_status
+        st["checked"] = now
+        res = {}
+        for p in (*cfg.import_tariffs, *cfg.export_tariffs):
+            if p.kind != "url" or p.from_date > today.isoformat() or (p.to_date and p.to_date < today.isoformat()):
+                continue
+            key = url_key(p)
+            try:
+                async with self.client_factory() as c:
+                    ct, snippet, _ = await fetch_price(PriceSource(source="url", url=p.url, anchor=p.anchor), c, now,
+                                                       self._tz())
+                ts = int(datetime(today.year, today.month, today.day, tzinfo=z).timestamp())
+                last = self.db.one("SELECT ct FROM prices WHERE key=? AND ts<=? ORDER BY ts DESC LIMIT 1", (key, ts))
+                if last is None or abs(last["ct"] - ct) > 1e-6:
+                    self.db.execute("INSERT OR REPLACE INTO prices(key, ts, ct, source) VALUES(?,?,?,?)",
+                                    (key, ts, round(ct, 4), "link"))
+                res[p.label or p.url] = {"ok": True, "ct": ct, "snippet": snippet}
+            except PriceError as exc:
+                res[p.label or p.url] = {"ok": False, "error": str(exc)}
+        st.update(ok=all(v["ok"] for v in res.values()) if res else None, results=res)
+        return dict(st)
+
+    async def check_all(self) -> dict:
+        cfg = self._cfg()
+        kinds = {p.kind for p in (*cfg.import_tariffs, *cfg.export_tariffs)}
+        if "market" in kinds:
+            await self.check()
+        if "spot" in kinds:
+            await self.check_spot()
+        if "url" in kinds:
+            await self.check_urls()
+        return {"market": self.status, "spot": self.spot_status, "url": self.url_status}
+
     async def run(self) -> None:
         while True:
-            cfg = self._cfg()
-            if cfg.export_source == "market":
-                try:
-                    await self.check()
-                except Exception:                   # nie die Schleife beenden
-                    log.exception("Marktpreisabfrage")
-            await asyncio.sleep(cfg.market_check_hours * 3600 if cfg.export_source == "market" else 3600)
+            try:
+                await self.check_all()
+            except Exception:                       # nie die Schleife beenden
+                log.exception("Abfrage der Online-Tarife")
+            await asyncio.sleep(self._cfg().market_check_hours * 3600)

@@ -90,7 +90,7 @@ def test_own_tariffs_feed_in_not_taken_from_prices(db):
     now = ts("2026-12-17", 13)
     # ohne eigenen Einspeisetarif: 0 ct, auch wenn „Strompreise“ 8 ct liefern würde
     r = calculate(db, EconomyConfig(investments=invs), price, TZ, now)
-    assert r["tariffs"]["export_now"] == 0 and r["tariffs"]["import_source"] == "aus Strompreise"
+    assert r["tariffs"]["export_now"] == 0 and r["tariffs"]["import_source"] == "wie unter Strompreise"
     assert r["measured_benefit"] == pytest.approx((10 * 0.30 - 2 * 0.30) * 365, rel=0.01)
     assert any("Einspeisetarif" in h for h in r["hints"])
     # eigener Stromtarif und Einspeisetarif, der sich zur Jahresmitte ändert
@@ -98,7 +98,8 @@ def test_own_tariffs_feed_in_not_taken_from_prices(db):
                         export_prices=[TariffPeriod(date="2025-01-01", ct=10.0),
                                        TariffPeriod(date="2026-06-17", ct=5.0)])
     r = calculate(db, cfg, price, TZ, now)
-    assert r["tariffs"] == {"import_now": 25.0, "export_now": 5.0, "import_source": "eigener Tarif"}
+    assert r["tariffs"]["import_now"] == 25.0 and r["tariffs"]["export_now"] == 5.0
+    assert r["tariffs"]["import_source"] == "Manueller Preis"
     days_hi = (date(2026, 6, 17) - date(2025, 12, 17)).days
     exp = (days_hi * 3 * 0.10 + (365 - days_hi) * 3 * 0.05)
     assert r["measured_benefit"] == pytest.approx((10 * 0.25 - 2 * 0.25) * 365 + exp, rel=0.01)

@@ -16,6 +16,7 @@ dependencies = [
     "aiomqtt>=2.0",
     "httpx>=0.25",
     "websockets>=12",
+    "pypdf>=4",
 ]
 
 [project.optional-dependencies]

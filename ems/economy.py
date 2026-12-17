@@ -65,45 +65,165 @@ def market_rows(db) -> list[tuple[int, float]]:
     return [(r["ts"], r["ct"]) for r in db.query("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (MARKET_KEY,))]
 
 
-def tariff_price(cfg: EconomyConfig, price, tz_name: str, market: list[tuple[int, float]] | None = None):
-    """Preisfunktion für die Wirtschaftlichkeit.
-    Bezug: eigene Tarifperioden, sonst die Preise aus „Strompreise“.
-    Einspeisung – absichtlich unabhängig von „Strompreise“:
-      manual: eigene Tarifperioden (ohne Eintrag 0 ct)
-      market: je Quartal der per Hand eingetragene tatsächliche Wert, sonst Marktpreis × Anteil (60-%-Regel);
-              ohne veröffentlichten Marktpreis gilt der letzte bekannte."""
+def spot_key(market: str) -> str:
+    return f"spot:{market}"
+
+
+def url_key(plan) -> str:
+    import hashlib
+    return "plan:" + hashlib.sha1(f"{plan.url}|{plan.anchor or ''}".encode()).hexdigest()[:12]
+
+
+def _rows(db, key) -> tuple[list[int], list[float]]:
+    rows = db.query("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (key,))
+    return [r["ts"] for r in rows], [r["ct"] for r in rows]
+
+
+def load_data(db, cfg: EconomyConfig) -> dict:
+    """Gespeicherte Daten der Online-Quellen, die die Tarife brauchen."""
+    plans = [*cfg.import_tariffs, *cfg.export_tariffs]
+    return {"market": market_rows(db),
+            "spot": {m: _rows(db, spot_key(m)) for m in {p.market for p in plans if p.kind == "spot"}},
+            "url": {url_key(p): _rows(db, url_key(p)) for p in plans if p.kind == "url"}}
+
+
+def active_plan(plans, d: date):
+    """Tarif am Tag d: der zuletzt begonnene, dessen Zeitraum d enthält."""
+    iso = d.isoformat()
+    best = None
+    for p in plans:
+        if p.from_date <= iso and (p.to_date is None or iso <= p.to_date):
+            if best is None or p.from_date >= best.from_date:
+                best = p
+    return best
+
+
+def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = None):
+    """Preisfunktion für die Wirtschaftlichkeit (ct/kWh).
+    Bezug: der Tarif, dessen Zeitraum passt; ohne Tarif die Preise aus „Strompreise“.
+    Einspeisung – absichtlich unabhängig von „Strompreise“: der passende Tarif, ohne Tarif 0 ct. Ein per Hand
+    eingetragener tatsächlich ausbezahlter Monatswert ersetzt den Rechenwert.
+    fn.missing sammelt Lücken (Monat → Text) für Hinweise."""
     tz = ZoneInfo(tz_name)
-    share = cfg.market_share_pct / 100
-    mk = ([t for t, _ in market or []], [c for _, c in market or []])
+    data = data or {"market": [], "spot": {}, "url": {}}
+    mk = ([t for t, _ in data["market"]], [c for _, c in data["market"]])
     actual = {p.date: p.ct for p in cfg.export_actual}
+    day_cache: dict = {}
+    missing: dict[str, str] = {}
 
-    def export_market(t):
-        d = datetime.fromtimestamp(t, tz).date()
-        mon = d.replace(day=1).isoformat()
-        if mon in actual:                           # tatsächlich ausbezahlt in diesem Monat
-            return actual[mon]
-        q = quarter_start(d)
-        if not mk[0]:
-            return 0.0
-        i = bisect.bisect_right(mk[0], datetime(q.year, q.month, 1, tzinfo=tz).timestamp()) - 1
-        return mk[1][max(i, 0)] * share
-
-    def steps(periods):
-        rows = sorted((datetime.fromisoformat(p.date).replace(tzinfo=tz).timestamp(), p.ct) for p in periods)
-        return [t for t, _ in rows], [c for _, c in rows]
-    imp, exp = steps(cfg.import_prices), steps(cfg.export_prices)
-
-    def at(st, t):
+    def last(st, t, max_age=None):
         i = bisect.bisect_right(st[0], t) - 1
-        return st[1][max(i, 0)]                     # vor dem ersten Eintrag: erster Preis
+        if i < 0:
+            return st[1][0] if st[1] and max_age is None else None
+        if max_age is not None and t - st[0][i] > max_age:
+            return None
+        return st[1][i]
+
+    def plan_value(p, key, t, d):
+        if p.kind == "fixed":
+            return p.ct
+        if p.kind == "prices":
+            return price(key, t)
+        if p.kind == "market":
+            if not mk[0]:
+                missing[d.strftime("%Y-%m")] = "kein Marktpreis abgerufen"
+                return 0.0
+            q = quarter_start(d)
+            return last(mk, datetime(q.year, q.month, 1, tzinfo=tz).timestamp()) * p.share_pct / 100
+        if p.kind == "spot":
+            v = last(data["spot"].get(p.market, ([], [])), t, max_age=7200)
+            if v is None:
+                missing[d.strftime("%Y-%m")] = "Börsenpreise fehlen"
+                return 0.0
+            return v * p.factor + p.add_ct
+        if p.kind == "url":
+            v = last(data["url"].get(url_key(p), ([], [])), t)
+            if v is None:
+                missing[d.strftime("%Y-%m")] = "Tarifseite noch nicht abgerufen"
+                return 0.0
+            return v * p.factor + p.add_ct
+        return 0.0
 
     def fn(key, t):
+        d = datetime.fromtimestamp(t, tz).date()
         if key == "grid_export":
-            if cfg.export_source == "market":
-                return export_market(t)
-            return at(exp, t) if exp[0] else 0.0
-        return at(imp, t) if imp[0] else price(key, t)
+            mon = d.replace(day=1).isoformat()
+            if mon in actual:                       # tatsächlich ausbezahlt in diesem Monat
+                return actual[mon]
+        ck = (key, d)
+        if ck not in day_cache:
+            day_cache[ck] = active_plan(cfg.export_tariffs if key == "grid_export" else cfg.import_tariffs, d)
+        p = day_cache[ck]
+        if p is None:
+            if key == "grid_export":
+                missing.setdefault(d.strftime("%Y-%m"), "kein Einspeisetarif für diesen Zeitraum")
+                return 0.0
+            return price(key, t)
+        return plan_value(p, key, t, d)
+    fn.missing = missing
+    fn.plan_value = plan_value
     return fn
+
+
+def plan_name(p) -> str:
+    if p is None:
+        return ""
+    names = {"fixed": "Manueller Preis", "market": "Marktpreis E-Control", "spot": "Börse",
+             "url": "Tarifseite", "prices": "wie unter Strompreise"}
+    return p.label or names.get(p.kind, p.kind)
+
+
+def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_name: str) -> tuple[dict, list]:
+    """Wirkung der Energiegemeinschaften je Monat (in €) und Zusammenfassung je Gemeinschaft.
+    Einspeisung an die Gemeinschaft wird mit deren Vergütung statt mit dem Einspeisetarif bewertet; Bezug aus der
+    Gemeinschaft ersetzt den Energiepreis des Lieferanten (zzgl. Netzentgelt-Ersparnis) und kostet den
+    Gemeinschaftspreis."""
+    tz = ZoneInfo(tz_name)
+    per: dict[str, float] = {}
+    summary = []
+    for c in cfg.communities:
+        tot = {"name": c.name, "kind": c.kind, "from_date": c.from_date, "to_date": c.to_date, "import_kwh": 0.0,
+               "export_kwh": 0.0, "paid": 0.0, "received": 0.0, "effect": 0.0, "months": len(c.months)}
+        for m in c.months:
+            b = buckets.get(m.month, {})
+            mid = datetime(int(m.month[:4]), int(m.month[5:7]), 15, 12, tzinfo=tz).timestamp()
+            exp_kwh = b.get("grid_export", 0.0) / 1000
+            plan_exp = (b.get("cost_export_revenue", 0.0) / exp_kwh) if exp_kwh > 0.5 else \
+                price("grid_export", mid) / 100                                     # € je kWh
+            ip = active_plan(cfg.import_tariffs, date(int(m.month[:4]), int(m.month[5:7]), 15))
+            energy = (ip.energy_ct if ip is not None and ip.energy_ct is not None else price("grid_import", mid)) / 100
+            received, paid = community_amounts(c, m)
+            eff = (received - m.export_kwh * plan_exp) + (m.import_kwh * (energy + c.grid_saving_ct / 100) - paid)
+            per[m.month] = per.get(m.month, 0.0) + eff
+            tot["import_kwh"] += m.import_kwh
+            tot["export_kwh"] += m.export_kwh
+            tot["paid"] += paid
+            tot["received"] += received
+            tot["effect"] += eff
+        summary.append({k: round(v, 2) if isinstance(v, float) else v for k, v in tot.items()})
+    return per, summary
+
+
+def community_amounts(c, m) -> tuple[float, float]:
+    """Gutschrift für die Einspeisung und Kosten für den Bezug eines Monats in € – laut Abrechnung, sonst
+    berechnet wie in den EG-Abrechnungen: Menge × (Preis − Servicegebühr), USt. auf Gebühren bzw. auf den Bezug.
+    Verschenkte kWh („Zero“) bringen nichts und kosten keine Gebühr."""
+    vat = c.vat_pct / 100
+    paid_kwh = max(0.0, m.export_kwh - m.export_free_kwh)
+    received = m.export_eur if m.export_eur is not None else \
+        paid_kwh * (c.export_ct - c.export_fee_ct * (1 + vat)) / 100
+    paid = m.import_eur if m.import_eur is not None else \
+        m.import_kwh * (c.import_ct + c.import_fee_ct) * (1 + vat) / 100
+    return received, paid
+
+
+def community_fee(cfg: EconomyConfig, ms: date, me: date) -> float:
+    """Mitgliedsbeiträge der Gemeinschaften für den Monat [ms, me)."""
+    fee = 0.0
+    for c in cfg.communities:
+        if c.from_date < me.isoformat() and (c.to_date is None or c.to_date >= ms.isoformat()):
+            fee += c.annual_fee / 12
+    return fee
 
 
 def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
@@ -112,8 +232,8 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
     invs = sorted(cfg.investments, key=lambda i: i.date)
     if not invs:
         return {"configured": False}
-    market = market_rows(db)
-    price = tariff_price(cfg, price, tz_name, market)
+    data = load_data(db, cfg)
+    price = tariff_price(cfg, price, tz_name, data)
     today = datetime.fromtimestamp(now, tz).date()
     first = date.fromisoformat(invs[0].date)
     m0 = first.replace(day=1)
@@ -127,20 +247,25 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
     data_start = row["b"] if row and row["b"] is not None else None
     measured: dict[str, float] = {}
     measured_total = 0.0
+    buckets: dict[str, dict] = {}
     if data_start is not None and now > ts(m0):
         rep = energy_report(db, ts(m0), now, "month", tz_name, price)
         for b in rep["buckets"]:
             v = b.get("cost_without_pv", 0.0) - b.get("cost_import_cost", 0.0) + b.get("cost_export_revenue", 0.0)
             measured[b["t"]] = v
+            buckets[b["t"]] = b
         measured_total = _benefit(rep.get("costs"))
+    # Energiegemeinschaften: Einspeisung und Bezug teilen sich auf Gemeinschaften und Tarif (Rest) auf
+    eg_month, eg_summary = community_effects(cfg, buckets, price, tz_name)
+    for k, v in eg_month.items():
+        if k in measured or (date.fromisoformat(k + "-01") <= today and k >= m0.strftime("%Y-%m")):
+            measured[k] = measured.get(k, 0.0) + v
+            measured_total += v
 
     # Vorteil je Jahr für die Prognose
     rate, basis, days = None, None, 0.0
     hints = []
-    if cfg.export_source == "market" and not market and not cfg.export_actual:
-        hints.append("Noch kein Marktpreis abgerufen und kein ausbezahlter Wert eingetragen – Einspeisung wird mit "
-                     "0 ct/kWh bewertet.")
-    if cfg.export_source == "manual" and not cfg.export_prices:
+    if not cfg.export_tariffs and not cfg.export_actual:
         hints.append("Kein Einspeisetarif eingetragen – eingespeiste Energie wird mit 0 ct/kWh bewertet.")
     if cfg.expected_benefit is not None:
         rate, basis = float(cfg.expected_benefit), "manuell eingetragen"
@@ -149,7 +274,12 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
         days = (now - w0) / 86400
         if days >= 7:
             rep = energy_report(db, w0, now, "month", tz_name, price)
-            rate = _benefit(rep.get("costs")) / days * 365
+            eg = 0.0
+            for k, v in eg_month.items():                   # Gemeinschaften im Zeitraum (anteilig im 1. Monat)
+                ms_ = date.fromisoformat(k + "-01")
+                a, b_ = ts(ms_), ts(_month_add(ms_, 1))
+                eg += v * max(0.0, min(b_, now) - max(a, w0)) / (b_ - a)
+            rate = (_benefit(rep.get("costs")) + eg) / days * 365
             basis = "gemessen, letzte 365 Tage" if days >= 360 else \
                 f"hochgerechnet aus {days:.0f} Tagen – saisonabhängig, nach einem vollen Jahr genauer"
     if rate is None:
@@ -182,7 +312,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
             part = (me - max(ms, today)).days / month_len if ms <= today else 1.0
             years_ahead = max(0.0, (ts(ms) - now) / YEAR_S)
             proj = rate / 12 * part * (1 + g) ** years_ahead
-        cost = cfg.annual_costs / 12
+        cost = cfg.annual_costs / 12 + community_fee(cfg, ms, me)
         net = ben + proj - cost - inv
         cum += net
         cum_inv += inv
@@ -209,7 +339,20 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
                    "reached": pd <= today}
 
     total_inv = sum(x.amount - x.subsidy for x in invs)
-    paid = measured_total + cfg.benefit_before - cfg.annual_costs * max(0.0, (now - ts(first)) / YEAR_S)
+    annual_cost = cfg.annual_costs + 12 * community_fee(cfg, today.replace(day=1), _month_add(today, 1))
+    for k, why in sorted(price.missing.items()):
+        if k <= today.strftime("%Y-%m"):
+            hints.append(f"{k}: {why} – betroffene Stunden sind mit 0 ct bewertet.")
+            if len(hints) > 12:
+                break
+    for month in sorted({mm.month for c in cfg.communities for mm in c.months}):
+        if buckets.get(month):
+            e_kwh = buckets[month].get("grid_export", 0.0) / 1000
+            if sum(x.export_kwh for cc in cfg.communities for x in cc.months if x.month == month) > e_kwh * 1.02 + 1:
+                hints.append(f"{month}: An die Gemeinschaften gemeldete Einspeisung ist größer als die gemessene "
+                             f"({e_kwh:.0f} kWh) – Werte prüfen.")
+    paid = measured_total + cfg.benefit_before - sum(m["costs"] for m in months if not m["future"]) + \
+        next((m["costs"] * (1 - (today.day - 1) / 30.4) for m in months if m["t"] == today.strftime("%Y-%m")), 0.0)
     r_m = irr(flows)
     years: dict[str, dict] = {}
     for m in months:
@@ -230,8 +373,8 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
         "amortized_pct": round(100 * paid / total_inv, 1) if total_inv > 0 else None,
         "annual_benefit": round(rate, 2) if rate is not None else None,
         "annual_basis": basis,
-        "annual_net": round(rate - cfg.annual_costs, 2) if rate is not None else None,
-        "roi_pct": round(100 * (rate - cfg.annual_costs) / total_inv, 2) if rate is not None and total_inv > 0
+        "annual_net": round(rate - annual_cost, 2) if rate is not None else None,
+        "roi_pct": round(100 * (rate - annual_cost) / total_inv, 2) if rate is not None and total_inv > 0
         else None,
         "irr_pct": round(100 * ((1 + r_m) ** 12 - 1), 2) if r_m is not None else None,
         "profit_end": months[-1]["cum"],
@@ -239,33 +382,64 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
         "data_start": int(data_start) if data_start is not None else None,
         "hints": hints,
         "tariffs": {"import_now": round(price("grid_import", now), 4), "export_now": round(price("grid_export", now), 4),
-                    "import_source": "eigener Tarif" if cfg.import_prices else "aus Strompreise"},
-        "export_months": export_months(cfg, market, tz_name, first, today),
-        "share_pct": cfg.market_share_pct,
+                    "import_source": plan_name(active_plan(cfg.import_tariffs, today)) or "wie unter Strompreise",
+                    "export_source": plan_name(active_plan(cfg.export_tariffs, today)) or "kein Tarif"},
+        "export_months": export_months(cfg, data, price, tz_name, first, today),
+        "split": split_months(cfg, buckets, first, today),
+        "communities": eg_summary,
         "months": months,
         "years": list(years.values()),
     }
 
 
-def export_months(cfg: EconomyConfig, market: list[tuple[int, float]], tz_name: str, first: date,
-                  today: date) -> list[dict]:
-    """Monate seit der ersten Investition (neueste zuerst): Marktpreis des Quartals, Anteil (z. B. 60 %),
-    tatsächlich ausbezahlt (je Monat per Hand) und der verwendete Wert."""
+def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: date, today: date) -> list[dict]:
+    """Monate seit der ersten Investition (neueste zuerst): gültiger Einspeisetarif, Rechenwert (Mitte des
+    Monats bzw. heute), Marktpreis des Quartals (bei Marktpreis-Tarif), tatsächlich ausbezahlt und verwendet."""
     tz = ZoneInfo(tz_name)
-    mk = {datetime.fromtimestamp(t, tz).date().isoformat(): c for t, c in market}
+    mk = {datetime.fromtimestamp(t, tz).date().isoformat(): c for t, c in data["market"]}
     actual = {p.date: p.ct for p in cfg.export_actual}
-    keys = sorted(mk)
     out, m = [], first.replace(day=1)
     while m <= today.replace(day=1):
+        ref = min(today, m.replace(day=15))
+        p = active_plan(cfg.export_tariffs, ref)
         q = quarter_start(m)
-        known = [k for k in keys if k <= q.isoformat()]
-        mp = mk.get(q.isoformat())
-        share = round(mk[known[-1]] * cfg.market_share_pct / 100, 4) if known else None
+        mp = mk.get(q.isoformat()) if p is not None and p.kind == "market" else None
+        auto = None
+        if p is not None:
+            if p.kind == "spot":                          # Mittel der Stundenpreise im Monat
+                st = data["spot"].get(p.market, ([], []))
+                a = datetime(m.year, m.month, 1, tzinfo=tz).timestamp()
+                b = datetime(_month_add(m, 1).year, _month_add(m, 1).month, 1, tzinfo=tz).timestamp()
+                vals = [c for t, c in zip(*st) if a <= t < b]
+                auto = round(sum(vals) / len(vals) * p.factor + p.add_ct, 4) if vals else None
+            else:
+                t = datetime(ref.year, ref.month, ref.day, 12, tzinfo=tz).timestamp()
+                auto = round(price.plan_value(p, "grid_export", t, ref), 4)
         k = m.isoformat()
         out.append({"month": m.strftime("%Y-%m"), "start": k, "quarter": f"{q.year}-Q{(q.month - 1) // 3 + 1}",
-                    "quarter_first": m == q, "market_ct": mp, "estimated": mp is None and bool(known),
-                    "share_ct": share, "actual_ct": actual.get(k),
-                    "used_ct": actual.get(k, share if share is not None else 0.0),
+                    "quarter_first": m == q, "plan": plan_name(p), "kind": p.kind if p else None,
+                    "market_ct": mp, "share_pct": p.share_pct if p is not None and p.kind == "market" else None,
+                    "auto_ct": auto, "actual_ct": actual.get(k),
+                    "used_ct": actual.get(k, auto if auto is not None else 0.0),
                     "current": m == today.replace(day=1)})
+        m = _month_add(m, 1)
+    return out[::-1]
+
+
+def split_months(cfg: EconomyConfig, buckets: dict[str, dict], first: date, today: date) -> list[dict]:
+    """Aufteilung je Monat (neueste zuerst): gemessene Einspeisung/Bezug, davon je Gemeinschaft, Rest über Tarif."""
+    out, m = [], first.replace(day=1)
+    while m <= today.replace(day=1):
+        k = m.strftime("%Y-%m")
+        b = buckets.get(k, {})
+        exp, imp = b.get("grid_export", 0.0) / 1000, b.get("grid_import", 0.0) / 1000
+        eg = []
+        for c in cfg.communities:
+            mm = next((x for x in c.months if x.month == k), None)
+            if mm is not None:
+                eg.append({"name": c.name, "export_kwh": mm.export_kwh, "import_kwh": mm.import_kwh})
+        out.append({"month": k, "export_kwh": round(exp, 1), "import_kwh": round(imp, 1), "communities": eg,
+                    "export_rest_kwh": round(exp - sum(e["export_kwh"] for e in eg), 1),
+                    "import_rest_kwh": round(imp - sum(e["import_kwh"] for e in eg), 1)})
         m = _month_add(m, 1)
     return out[::-1]

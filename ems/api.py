@@ -430,12 +430,32 @@ def create_app(ems: EmsApp) -> FastAPI:
         res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time())
         res["currency"] = ems.cfg.prices.currency
         res["market"] = ems.market.status
+        res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
         return res
 
     @app.post("/api/economy/market/check", dependencies=[Depends(admin)])
     async def economy_market_check():
-        """Marktpreis (Einspeisetarif) jetzt abrufen."""
-        return await ems.market.check()
+        """Online-Tarife (Marktpreis, Börse, Tarifseiten) jetzt abrufen."""
+        return await ems.market.check_all()
+
+    @app.post("/api/economy/invoice", dependencies=[Depends(admin)])
+    async def economy_invoice(request: Request):
+        """Abrechnung einer Energiegemeinschaft (PDF im Body) auslesen. Speichert nichts: Die Oberfläche zeigt die
+        Werte an und übernimmt sie erst beim Speichern. Die PDF-Datei selbst wird nicht aufbewahrt."""
+        import asyncio
+        from .eginvoice import parse_invoice, pdf_text
+        data = await request.body()
+        if not data or len(data) > 5_000_000:
+            raise HTTPException(400, "Bitte eine PDF-Datei bis 5 MB senden")
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, "Das ist keine PDF-Datei")
+        try:
+            text = await asyncio.to_thread(pdf_text, data)
+            return parse_invoice(text)
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(422, str(e))
+        except Exception:
+            raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
 
     # ------------------------------------------------------------------ Strompreise
     @app.get("/api/prices", dependencies=[Depends(viewer)])

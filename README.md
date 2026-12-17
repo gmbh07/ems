@@ -302,16 +302,30 @@ für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch
 und jede spätere Erweiterung (Speicher, Wallbox, zweites PV-Feld …) als eigene Zeile; ein Datum in der Zukunft gilt
 als geplante Investition. Dazu laufende Kosten je Jahr, ein Vorteil aus der Zeit vor der Aufzeichnung, optional ein
 erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
-- **Stromtarif (Bezug):** eigene Preise mit „gültig ab“-Datum oder – ohne Eintrag – die Preise unter Strompreise.
-- **Einspeisetarif:** eigene Angabe laut Einspeisevertrag, ebenfalls mit Datum für Änderungen. Er wird bewusst
-  *nicht* aus „Strompreise“ übernommen; ohne Eintrag wird Einspeisung mit 0 ct bewertet (mit Hinweis).
-  Alternativ **„Marktpreis je Quartal (E-Control)“**: Das EMS liest den Ökostrom-Marktpreis (§ 41 ÖSG) von der
-  E-Control-Seite – aktueller und voriger Wert aus dem Text, alle früheren Quartale aus den eingebundenen
-  Diagrammdaten – und prüft den Link zyklisch (Standard alle 24 h). Gerechnet wird mit einem Anteil vom Marktpreis
-  (Standard 60 %, Mindestvergütung). Der Marktpreis gilt für das ganze Quartal, die Tabelle hat aber eine Zeile je
-  **Monat**: dort lässt sich der **tatsächlich ausbezahlte** Wert je Monat eintragen, z. B. einmal im Jahr laut
-  Abrechnung; er ersetzt die 60 % nur für diesen Monat, und die gesamte Rechnung wird rückwirkend neu berechnet. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte
-  bekannte.
+- **Tarife mit Zeitraum (von – bis):** Für Einspeisung und Bezug beliebig viele Tarife, jeder mit Zeitraum und
+  einer Auswahl im Menü – Online-Portale oder manueller Preis. Sie lassen sich mischen, z. B. 4 Monate OeMAG,
+  2 Monate Börse, 1 Monat Fixpreis. Ein neuer Tarif beendet einen unbefristeten am Vortag; überschneiden sich
+  Zeiträume, gilt der später begonnene.
+  - Einspeisung: *Manueller Preis*, *OeMAG – Marktpreis E-Control je Quartal*, *Börsenpreis AT/DE je Stunde*
+    (Börse × Faktor + Aufschlag, Stundenpreise werden automatisch nachgeladen) oder *Tarifseite* (Link, täglich
+    gelesen). Der Einspeisetarif wird bewusst *nicht* aus „Strompreise“ übernommen; Zeiten ohne Tarif zählen 0 ct
+    (mit Hinweis).
+  - Bezug: *wie unter Strompreise*, *Manueller Preis*, *Börsenpreis AT/DE*, *Tarifseite* (z. B. E-Steiermark);
+    optional mit dem reinen Energiepreis, gegen den Bezug aus einer Energiegemeinschaft gerechnet wird.
+- **Marktpreis (E-Control):** Das EMS liest den Ökostrom-Marktpreis (§ 41 ÖSG) – aktueller und voriger Wert aus dem
+  Text, alle früheren Quartale aus den eingebundenen Diagrammdaten – und prüft zyklisch (Standard alle 24 h).
+  Gerechnet wird mit dem Anteil des Tarifs (Standard 60 %, Mindestvergütung). Die Tabelle „Einspeisevergütung je
+  Monat“ zeigt für jeden Monat den gültigen Tarif und den Rechenwert; der **tatsächlich ausbezahlte** Wert lässt sich
+  je Monat eintragen (z. B. einmal im Jahr laut Abrechnung) und ersetzt den Rechenwert – die Rechnung läuft
+  rückwirkend neu. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
+- **Energiegemeinschaften (EEG/BEG):** beliebig viele, je mit Mitgliedszeitraum, Preisen wie auf der Abrechnung
+  (Einspeisung, Bezug, Servicegebühr je kWh, USt.), Netzentgelt-Ersparnis und Mitgliedsbeitrag. Je Monat werden
+  Einspeisung an die Gemeinschaft (davon verschenkt, Tarif „Zero“), Gutschrift, Bezug und Kosten erfasst – von Hand
+  oder per **„Abrechnungen (PDF) einlesen“**: Gutschriften und Rechnungen im Layout von EG-Austria werden erkannt,
+  übernommen werden nur Monat, kWh, Preise, Beträge und Belegnummer (keine Namen, Adressen oder Zählpunkte; die
+  PDF wird nicht gespeichert). Die gemessene Einspeisung bzw. der Bezug teilt sich auf: die Mengen der
+  Gemeinschaften zählen mit deren Preisen, der Rest über den Tarif. Die Seite zeigt die Aufteilung je Monat und den
+  Vorteil jeder Gemeinschaft gegenüber dem Tarif.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
 die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Amortisationsdatum,
