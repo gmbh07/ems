@@ -67,6 +67,12 @@ class EmsApp:
         from .prices import PriceService
         self.prices = PriceService(self.db, lambda: self.cfg.prices, lambda: self.cfg.site.timezone)
         self.market = MarketService(self.db, lambda: self.cfg.economy, lambda: self.cfg.site.timezone)
+        from .egaustria import EgAustriaService
+
+        async def save_communities(comms):
+            await self.set_settings("economy", {**self.cfg.economy.model_dump(), "communities": comms})
+        self.egaustria = EgAustriaService(self.db, lambda: self.cfg.economy, lambda: self.cfg.site.timezone,
+                                          save_communities)
         from .updater import Updater
         self.updater = Updater()
         self.started_at = time.time()
@@ -145,6 +151,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.ctrl.run(), name="controller"))
         self._tasks.append(asyncio.create_task(self.prices.run(), name="prices"))
         self._tasks.append(asyncio.create_task(self.market.run(), name="market"))
+        self._tasks.append(asyncio.create_task(self.egaustria.run(), name="egaustria"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:

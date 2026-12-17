@@ -431,12 +431,32 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["currency"] = ems.cfg.prices.currency
         res["market"] = ems.market.status
         res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
+        res["eg_austria"] = ems.egaustria.info()
         return res
 
     @app.post("/api/economy/market/check", dependencies=[Depends(admin)])
     async def economy_market_check():
         """Online-Tarife (Marktpreis, Börse, Tarifseiten) jetzt abrufen."""
         return await ems.market.check_all()
+
+    @app.post("/api/economy/egaustria/connect", dependencies=[Depends(admin)])
+    async def egaustria_connect(body: dict):
+        """Mit dem EG-Austria-Portal verbinden. Der Token wird nur lokal gespeichert und nie zurückgegeben."""
+        from .egaustria import PortalError
+        try:
+            return await ems.egaustria.connect(str(body.get("token") or ""), bool(body.get("create_token", True)))
+        except PortalError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/api/economy/egaustria/sync", dependencies=[Depends(admin)])
+    async def egaustria_sync():
+        return await ems.egaustria.sync()
+
+    @app.delete("/api/economy/egaustria", dependencies=[Depends(admin)])
+    async def egaustria_disconnect():
+        """Zugang im EMS löschen (ein Zugangstoken bleibt im Portal gültig, bis er abläuft)."""
+        ems.egaustria.disconnect()
+        return ems.egaustria.info()
 
     @app.post("/api/economy/invoice", dependencies=[Depends(admin)])
     async def economy_invoice(request: Request):

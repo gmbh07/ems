@@ -1047,6 +1047,7 @@ function CommunityEditor({ list, onChange }) {
         const m = inv.direction === "export" ? { ...cur, export_kwh: inv.kwh, export_free_kwh: inv.free_kwh || 0, export_eur: inv.total_eur }
           : { ...cur, import_kwh: inv.kwh, import_eur: inv.total_eur };
         m.refs = [...new Set([...(cur.refs || []), ...(inv.number ? [inv.number] : [])])];
+        m.source = "pdf";
         c.months = [...c.months.filter(x => x.month !== inv.month), m].sort((a, b) => a.month.localeCompare(b.month));
         l = l.map((x, j) => j === i ? c : x);
         msgs.push(`✓ ${f.name}: ${c.name}, ${monthName(inv.month + "-01")}, ${inv.direction === "export" ? "Einspeisung" : "Bezug"} ${nf2.format(inv.kwh)} kWh${inv.free_kwh ? ` (davon ${nf2.format(inv.free_kwh)} kWh verschenkt)` : ""}, ${inv.total_eur != null ? money(inv.total_eur) : "Betrag berechnet"}`);
@@ -1074,15 +1075,55 @@ function CommunityEditor({ list, onChange }) {
           <input type="number" step="any" style="width:7em" aria-label=${l} value=${c[k]} onInput=${e => upd(i, { [k]: num(e.target.value) })} /></label>`)}
       </div>
       <details open=${!!open[i]} onToggle=${e => setOpen({ ...open, [i]: e.target.open })} style="margin-top:8px"><summary class="small">Monatswerte (${c.months.length} erfasst)</summary>
-        <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung kWh</th><th class="r">davon verschenkt</th><th class="r">Gutschrift €</th><th class="r">Bezug kWh</th><th class="r">Kosten €</th><th>Beleg</th></tr></thead><tbody>
+        <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung kWh</th><th class="r">davon verschenkt</th><th class="r">Gutschrift €</th><th class="r">Bezug kWh</th><th class="r">Kosten €</th><th>Quelle · Beleg</th></tr></thead><tbody>
           ${egMonths(c, today).map(mo => { const m = c.months.find(x => x.month === mo) || {};
             const f = (k, nullable) => html`<input type="number" step="any" style="width:6.5em" aria-label=${`${k} ${mo}`} placeholder=${nullable ? "berechnet" : "0"} value=${m[k] ?? ""}
-              onInput=${e => setMonth(i, mo, { [k]: e.target.value === "" ? (nullable ? null : 0) : num(e.target.value) })} />`;
+              onInput=${e => setMonth(i, mo, { [k]: e.target.value === "" ? (nullable ? null : 0) : num(e.target.value), source: "manual" })} />`;
             return html`<tr><td>${monthName(mo + "-01")}</td><td class="r">${f("export_kwh")}</td><td class="r">${f("export_free_kwh")}</td><td class="r">${f("export_eur", true)}</td>
-              <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${(m.refs || []).join(", ")}</td></tr>`; })}
+              <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? "Portal" : m.source === "pdf" ? "PDF" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
         </tbody></table></div>
         <p class="muted small">Beträge leer = aus kWh und Preisen berechnet (Einspeisung: (Preis − Gebühr × (1 + USt.)) je bezahlter kWh; Bezug: (Preis + Gebühr) × (1 + USt.)). Mit Betrag laut Abrechnung zählt genau dieser.</p></details>
     </div>`)}`;
+}
+
+// EG-Austria-Portal: Zugang verbinden, Monatswerte und Abrechnungen automatisch übernehmen
+function EgAustriaCard({ e, s, onSynced }) {
+  const st = e?.eg_austria || {};
+  const [tok, setTok] = useState("");
+  const [create, setCreate] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [help, setHelp] = useState(false);
+  const run = async (what, fn) => { setBusy(what); try { const r = await fn();
+      if (r && r.ok === false) toast(r.error, true); else toast(what === "trennen" ? "Verbindung gelöscht" : `Portal abgeglichen – ${r?.changed ?? 0} Monate aktualisiert`);
+      setTok(""); onSynced(); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const connect = () => run("verbinden", () => api("/api/economy/egaustria/connect", { method: "POST", body: { token: tok, create_token: create } }));
+  const days = st.expires ? Math.round((st.expires * 1000 - Date.now()) / 86400000) : null;
+  const eco = s?.economy;
+  const saveOpt = async (patch) => { try { await api("/api/settings/economy", { method: "PUT", body: { ...eco, ...patch } }); onSynced(); } catch (err) { toast(err.message, true); } };
+  return html`<div class="card"><h2>EG-Austria-Portal</h2>
+    <p class="muted small">Holt für alle Energiegemeinschaften im Mitgliederportal die Monatswerte (an die Gemeinschaft eingespeist, aus ihr bezogen) und die abgerechneten Beträge der Gutschriften und Rechnungen – automatisch, sobald sie im Portal sind. Monate, die von Hand oder aus einer PDF-Abrechnung eingetragen wurden, bleiben unverändert.</p>
+    ${st.connected ? html`
+      <p class="small">✓ Verbunden mit ${st.kind === "personal" ? "Zugangstoken (nur lesen)" : "Sitzungs-Cookie"}${days != null ? html` · gültig noch <strong style=${days < 30 ? "color:var(--critical-text)" : ""}>${days} Tage</strong>` : ""}${st.members > 1 ? ` · ${st.members} Mitglieder, verwendet wird das erste` : ""}</p>
+      <p class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : st.checked ? `zuletzt abgeglichen ${fmtTs(st.checked)}${st.communities?.length ? ` · ${st.communities.map(c => `${c.name} (${c.months} Monate)`).join(", ")}` : ""}` : "noch nicht abgeglichen"}</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button disabled=${!!busy} onClick=${() => run("abgleichen", () => api("/api/economy/egaustria/sync", { method: "POST" }))}>${busy === "abgleichen" ? "Gleiche ab …" : "Jetzt abgleichen"}</button>
+        <label class="small row" style="gap:6px"><input type="checkbox" checked=${eco?.eg_austria_sync} onChange=${ev => saveOpt({ eg_austria_sync: ev.target.checked })} /> automatisch alle</label>
+        <input type="number" aria-label="Abgleich alle Stunden" style="width:5em" min="6" value=${eco?.eg_austria_hours} onChange=${ev => saveOpt({ eg_austria_hours: Number(ev.target.value) || 24 })} /><span class="small">h</span>
+        <button class="ghost" disabled=${!!busy} onClick=${() => confirm("Zugang zum EG-Austria-Portal im EMS löschen? Die übernommenen Monatswerte bleiben.") && run("trennen", () => api("/api/economy/egaustria", { method: "DELETE" }))}>Verbindung löschen</button></div>`
+    : html`<p class="small">Noch nicht verbunden.</p>`}
+    <details open=${!st.connected} style="margin-top:8px"><summary class="small">${st.connected ? "Neu verbinden (z. B. wenn der Zugang abläuft)" : "Verbinden"}</summary>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
+        <label class="small" style="display:flex;flex-direction:column;gap:2px;flex:1;min-width:18em">Sitzungs-Cookie (portal.jwtToken) oder Zugangstoken (ecapi_…)
+          <input type="password" autocomplete="off" aria-label="Cookie oder Token" value=${tok} onInput=${ev => setTok(ev.target.value)} placeholder="einfügen" /></label>
+        <button class="primary" disabled=${!tok.trim() || !!busy} onClick=${connect}>${busy === "verbinden" ? "Verbinde …" : "Verbinden"}</button></div>
+      <label class="small row" style="gap:6px;margin-top:6px"><input type="checkbox" checked=${create} onChange=${ev => setCreate(ev.target.checked)} /> Aus dem Cookie einen Zugangstoken (nur lesen, 1 Jahr gültig) erstellen – empfohlen, sonst muss das Cookie jeden Monat neu eingefügt werden</label>
+      <button class="ghost small" onClick=${() => setHelp(!help)}>${help ? "Anleitung ausblenden" : "Wo finde ich das Cookie?"}</button>
+      ${help && html`<ol class="small">
+        <li>Am Computer im Browser unter portal.eg-austria.at anmelden (Anmeldelink kommt per E-Mail).</li>
+        <li>Entwicklertools öffnen (F12) → <em>Application</em> (Firefox: <em>Web-Speicher</em>) → <em>Cookies</em> → portal.eg-austria.at.</li>
+        <li>Den Wert von <code>portal.jwtToken</code> kopieren und hier einfügen.</li>
+        <li>Mit „Zugangstoken erstellen“ schickt EG-Austria eine E-Mail „Neuer Access-Token erstellt“ – das ist erwartet.</li></ol>
+        <p class="muted small">Das Cookie gibt vollen Zugriff auf das Portalkonto: nie weitergeben. Das EMS speichert nur den Zugangstoken bzw. das Cookie lokal in seiner Datenbank, zeigt ihn nie wieder an und liest nur. Die Schnittstelle ist nicht offiziell dokumentiert und kann sich ändern.</p>`}
+    </details></div>`;
 }
 
 // Aufteilung je Monat: gemessen = Gemeinschaften + Rest über den Tarif
@@ -1153,6 +1194,7 @@ function Economy({ user }) {
         <${ExportMonths} d=${d} setD=${setD} e=${e} reload=${reload} />
         <h3 style="margin-top:16px">Energiegemeinschaften</h3>
         <${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
+    ${admin && s && html`<${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} />`}
       <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen dieser Seite – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
         <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;

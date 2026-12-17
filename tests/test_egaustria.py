@@ -1,0 +1,144 @@
+"""EG-Austria-Portal: Token, Abfragen, Monatswerte, Abrechnungen, Übernahme – gegen ein simuliertes Portal."""
+import base64
+import json
+import time
+
+import httpx
+import pytest
+
+from ems.config import EconomyConfig
+from ems.db import Database
+from ems.egaustria import EgAustriaService, PortalError, parse_token, settled_amounts
+
+TZ = "Europe/Vienna"
+
+
+def jwt(exp):
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return f"{enc({'alg': 'HS256'})}.{enc({'exp': exp, 'sub': 'x'})}.c2ln"
+
+
+def test_parse_token():
+    t = jwt(int(time.time()) + 3600)
+    assert parse_token(f' "portal.jwtToken={t}; Path=/" ')[:2] == (t, "session")
+    assert parse_token("ecapi_abc123") == ("ecapi_abc123", "personal", None)
+    with pytest.raises(PortalError):
+        parse_token("passwort123")
+
+
+def test_settled_amounts_with_correction():
+    rows = [
+        {"description": "Einspeisevergütung August 2026", "amount": 9.53, "energyCommunityShortName": "BEG A"},
+        {"description": "Strombezug August 2026", "amount": -0.84, "energyCommunityShortName": "BEG A"},
+        {"description": "Einspeisevergütung Juli 2026", "amount": 5.00, "energyCommunityShortName": "BEG A"},
+        {"description": "Energierechnungskorrektur Juli 2026", "amount": -5.00, "energyCommunityShortName": "BEG A"},
+        {"description": "Einspeisevergütung Jänner 2026 (Zero-Tarif-Korrektur folgt)", "amount": 1.0,
+         "energyCommunityShortName": "EEG B"},
+        {"description": "Mitgliedsbeitrag", "amount": -20, "energyCommunityShortName": None},
+    ]
+    r = settled_amounts(rows)
+    assert r[("BEG A", "2026-08")] == {"export_eur": 9.53, "import_eur": 0.84}
+    assert ("BEG A", "2026-07") not in r                    # storniert → noch offen
+    assert r[("EEG B", "2026-01")] == {"export_eur": 1.0}
+
+
+METERING = [{"locationId": "L1", "memberMeteringpoints": [
+    {"id": 11, "number": "AT00X", "consumptionOrGeneration": "Generation", "activations": [
+        {"energyCommunityId": 1, "energyCommunityName": "BEG A", "energyCommunityType": "CC", "begin": "2026-07-01",
+         "end": None, "status": "ACTIVE"},
+        {"energyCommunityId": 2, "energyCommunityName": "EEG B", "energyCommunityType": "RC_R", "begin": "2026-08-01",
+         "end": None, "status": "ACTIVE"}]},
+    {"id": 12, "number": "AT00Y", "consumptionOrGeneration": "Consumption", "activations": [
+        {"energyCommunityId": 1, "energyCommunityName": "BEG A", "energyCommunityType": "CC", "begin": "2026-07-01",
+         "end": None, "status": "ACTIVE"}]}]}]
+
+
+def month_point(month, gen, cons):
+    t = f"{month}-01T00:00:00+02:00"
+    return ({"dateTimeFrom": t, "generation": gen * 3, "generationToCommunity": gen, "generationInExcess": 0},
+            {"dateTimeFrom": t, "consumption": cons * 5, "consumptionFromCommunity": cons, "consumptionInExcess": 0})
+
+
+@pytest.fixture
+def portal():
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path, dict(req.headers)))
+        p = req.url.path
+        if p.endswith("/portal-session/token") and req.method == "POST":
+            body = json.loads(req.content)
+            assert body["name"] == "EMS" and body["expiresAt"].endswith("Z")
+            return httpx.Response(200, json={"id": 7, "token": "ecapi_neu", "expiresAt": "2027-12-01T00:00:00.000Z"})
+        if p.endswith("/portal-session"):
+            return httpx.Response(200, json={"members": [{"memberId": 4711, "displayName": "X"}]})
+        if p.endswith("/metering-point"):
+            return httpx.Response(200, json=METERING)
+        if p.endswith("/analysis-data"):
+            cid = req.url.params.get_list("energyCommunityIds")
+            gen, cons = [], []
+            for mo, (g, c) in {"2026-07": (100.0, 5.0), "2026-08": (177.1, 7.056)}.items():
+                if cid == ["2"]:
+                    g, c = (17.44, 0.0) if mo == "2026-08" else (0, 0)
+                a, b = month_point(mo, g, c)
+                gen.append(a)
+                cons.append(b)
+            return httpx.Response(200, json={"generationDataPoints": gen, "consumptionDataPoints": cons})
+        if p.endswith("/billing/transactions"):
+            return httpx.Response(200, json=[
+                {"description": "Einspeisevergütung August 2026", "amount": 9.53, "energyCommunityShortName": "BEG A"},
+                {"description": "Strombezug August 2026", "amount": -0.84, "energyCommunityShortName": "BEG A"}])
+        return httpx.Response(404)
+    return handler, calls
+
+
+def service(tmp_path, handler, cfg_holder):
+    db = Database(str(tmp_path / "e.db"))
+
+    async def save(comms):
+        cfg_holder[0] = EconomyConfig.model_validate({**cfg_holder[0].model_dump(), "communities": comms})
+    svc = EgAustriaService(db, lambda: cfg_holder[0], lambda: TZ, save)
+    svc.http_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    svc.pause = 0
+    return svc, db
+
+
+async def test_connect_creates_token_and_imports(tmp_path, portal):
+    handler, calls = portal
+    holder = [EconomyConfig(communities=[{"name": "BEG A", "from_date": "2026-07-01", "export_ct": 8.95,
+                                           "months": [{"month": "2026-07", "export_kwh": 99, "source": "pdf"}]}])]
+    svc, db = service(tmp_path, handler, holder)
+    info = await svc.connect(jwt(int(time.time()) + 3600), create_token=True)
+    assert info["ok"] and info["connected"] and info["kind"] == "personal"
+    assert "ecapi_neu" not in json.dumps(info) and "4711" not in json.dumps(info)      # nie Token oder Mitglied
+    assert db.get_meta("egaustria.token") == "ecapi_neu"
+    # danach nur noch mit dem Zugangstoken (Bearer), nie mehr mit dem Cookie
+    after = calls[[c[1] for c in calls].index("/api/v1/portal/portal-session/token") + 1:]
+    assert all(h.get("authorization") == "Bearer ecapi_neu" and "cookie" not in h for _, _, h in after)
+    assert all(m == "GET" for m, _, _ in after)
+    cs = {c.name: c for c in holder[0].communities}
+    a, b = cs["BEG A"], cs["EEG B"]
+    assert a.portal_id == 1 and b.portal_id == 2 and b.kind == "eeg_regional" and b.from_date == "2026-08-01"
+    m = {x.month: x for x in a.months}
+    assert m["2026-07"].export_kwh == 99 and m["2026-07"].source == "pdf"         # PDF-Werte bleiben
+    assert (m["2026-08"].export_kwh, m["2026-08"].import_kwh, m["2026-08"].export_eur, m["2026-08"].import_eur,
+            m["2026-08"].source) == (177.1, 7.056, 9.53, 0.84, "portal")
+    assert {x.month: x.export_kwh for x in b.months} == {"2026-08": 17.44}
+    # zweiter Abgleich ändert nichts
+    info = await svc.sync()
+    assert info["ok"] and info["changed"] == 0
+
+
+async def test_rejected_token_and_disconnect(tmp_path):
+    holder = [EconomyConfig()]
+    svc, db = service(tmp_path, lambda req: httpx.Response(401, json={"detail": "jwt expired"}), holder)
+    with pytest.raises(PortalError, match="abgelaufen"):
+        await svc.connect("ecapi_alt")
+    assert not db.get_meta("egaustria.token")
+    db.set_meta("egaustria.token", "ecapi_x")
+    db.set_meta("egaustria.kind", "personal")
+    db.set_meta("egaustria.member", "1")
+    info = await svc.sync()
+    assert info["ok"] is False and "neu verbinden" in info["error"]
+    svc.disconnect()
+    assert not svc.info()["connected"]

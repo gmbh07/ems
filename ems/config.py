@@ -373,6 +373,7 @@ class CommunityMonth(BaseModel):
     export_free_kwh: float = Field(0.0, ge=0)              # davon verschenkt (Tarif „Zero“, 0 ct)
     export_eur: float | None = None                        # Gutschrift laut Abrechnung (leer = berechnet)
     refs: list[str] = Field(default_factory=list)          # übernommene Rechnungs-/Gutschriftnummern
+    source: Literal["manual", "pdf", "portal"] = "manual"  # Herkunft; das Portal überschreibt nur eigene Werte
 
     @field_validator("month")
     @classmethod
@@ -392,6 +393,7 @@ class EnergyCommunity(BaseModel):
     vat_pct: float = Field(0.0, ge=0, le=30)                # USt. auf Bezug und Gebühren (BEG meist 20 %, EEG oft 0)
     grid_saving_ct: float = Field(0.0, ge=0, le=100)        # Ersparnis Netzentgelte je bezogener kWh (EEG lokal/regional)
     annual_fee: float = Field(0.0, ge=0)                    # Mitgliedsbeitrag je Jahr
+    portal_id: int | None = None                            # Gemeinschaft im EG-Austria-Portal
     months: list[CommunityMonth] = Field(default_factory=list)
 
     _from = field_validator("from_date")(TariffPlan._from.__func__)
@@ -414,6 +416,8 @@ class EconomyConfig(BaseModel):
     market_url: str = "https://www.e-control.at/de/marktteilnehmer/oeko-energie/marktpreis"
     market_check_hours: float = Field(24.0, ge=1, le=720)
     communities: list[EnergyCommunity] = Field(default_factory=list)
+    eg_austria_sync: bool = True                           # Monatswerte regelmäßig aus dem EG-Austria-Portal holen
+    eg_austria_hours: float = Field(24.0, ge=6, le=720)
     annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
     benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
     expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten

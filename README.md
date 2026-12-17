@@ -326,6 +326,14 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   PDF wird nicht gespeichert). Die gemessene Einspeisung bzw. der Bezug teilt sich auf: die Mengen der
   Gemeinschaften zählen mit deren Preisen, der Rest über den Tarif. Die Seite zeigt die Aufteilung je Monat und den
   Vorteil jeder Gemeinschaft gegenüber dem Tarif.
+- **EG-Austria-Portal (automatisch):** In der Karte „EG-Austria-Portal“ das Sitzungs-Cookie `portal.jwtToken` aus dem
+  Browser (oder einen Zugangstoken `ecapi_…`) einfügen. Aus dem Cookie erstellt das EMS auf Wunsch einen
+  Zugangstoken, der nur lesen darf und ein Jahr gilt. Danach holt es regelmäßig (Standard alle 24 h) für jede
+  Gemeinschaft die Monatswerte (an die Gemeinschaft eingespeist, aus ihr bezogen) und die abgerechneten Beträge;
+  Gemeinschaften werden bei Bedarf angelegt. Monate aus einer PDF-Abrechnung oder von Hand bleiben unverändert.
+  Token, Mitgliedsnummer und Zählpunkte bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt.
+  Die Schnittstelle ist nicht offiziell dokumentiert (Beschreibung aus dem MIT-Projekt ha-eg-austria, kein Code
+  übernommen, siehe THIRD_PARTY_NOTICES.md) und kann sich ändern.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
 die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Amortisationsdatum,

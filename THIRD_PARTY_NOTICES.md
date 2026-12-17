@@ -27,3 +27,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## EG-Austria-Portal (`ems/egaustria.py`)
+
+Die Anbindung an das Mitgliederportal von EG-Austria ist eine eigene Umsetzung. Die Beschreibung der nicht
+offiziell dokumentierten Portal-Schnittstelle (Adressen, Feldnamen, Ablauf der Anmeldung und der Abrechnungen)
+stammt aus dem Projekt [ha-eg-austria](https://github.com/magicdude4eva/ha-eg-austria) (MIT-Lizenz). Daraus wurde
+kein Quellcode übernommen; der Hinweis dient der Nennung der Quelle.
