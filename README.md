@@ -305,6 +305,13 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
 - **Stromtarif (Bezug):** eigene Preise mit „gültig ab“-Datum oder – ohne Eintrag – die Preise unter Strompreise.
 - **Einspeisetarif:** eigene Angabe laut Einspeisevertrag, ebenfalls mit Datum für Änderungen. Er wird bewusst
   *nicht* aus „Strompreise“ übernommen; ohne Eintrag wird Einspeisung mit 0 ct bewertet (mit Hinweis).
+  Alternativ **„Marktpreis je Quartal (E-Control)“**: Das EMS liest den Ökostrom-Marktpreis (§ 41 ÖSG) von der
+  E-Control-Seite – aktueller und voriger Wert aus dem Text, alle früheren Quartale aus den eingebundenen
+  Diagrammdaten – und prüft den Link zyklisch (Standard alle 24 h). Gerechnet wird mit einem Anteil vom Marktpreis
+  (Standard 60 %, Mindestvergütung). In der Quartalstabelle lässt sich je Quartal der **tatsächlich ausbezahlte**
+  Wert eintragen, z. B. einmal im Jahr laut Abrechnung; er ersetzt die 60 % für dieses Quartal, und die gesamte
+  Rechnung wird rückwirkend neu berechnet. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte
+  bekannte.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
 die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Amortisationsdatum,

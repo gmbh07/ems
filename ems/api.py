@@ -429,7 +429,13 @@ def create_app(ems: EmsApp) -> FastAPI:
         ems.recorder.flush()
         res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time())
         res["currency"] = ems.cfg.prices.currency
+        res["market"] = ems.market.status
         return res
+
+    @app.post("/api/economy/market/check", dependencies=[Depends(admin)])
+    async def economy_market_check():
+        """Marktpreis (Einspeisetarif) jetzt abrufen."""
+        return await ems.market.check()
 
     # ------------------------------------------------------------------ Strompreise
     @app.get("/api/prices", dependencies=[Depends(viewer)])

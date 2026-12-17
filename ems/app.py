@@ -63,8 +63,10 @@ class EmsApp:
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
         self.discovery = Discovery(boot.profile_dirs, self.db)
+        from .market import MarketService
         from .prices import PriceService
         self.prices = PriceService(self.db, lambda: self.cfg.prices, lambda: self.cfg.site.timezone)
+        self.market = MarketService(self.db, lambda: self.cfg.economy, lambda: self.cfg.site.timezone)
         from .updater import Updater
         self.updater = Updater()
         self.started_at = time.time()
@@ -115,6 +117,9 @@ class EmsApp:
             self.recorder.history_days = model.history_days
         if section == "mqtt":
             self._restart_mqtt()
+        if section == "economy" and model.export_source == "market" and \
+                (old.export_source != "market" or old.market_url != model.market_url):
+            self._tasks.append(asyncio.create_task(self.market.check()))
         if section == "prices":
             for k in ("grid_import", "grid_export"):     # geänderte Quelle gleich übernehmen
                 self._tasks.append(asyncio.create_task(self.prices.check(k)))
@@ -139,6 +144,7 @@ class EmsApp:
             await self.set_demo(False, save=False)    # z. B. nach "ems demo off"
         self._tasks.append(asyncio.create_task(self.ctrl.run(), name="controller"))
         self._tasks.append(asyncio.create_task(self.prices.run(), name="prices"))
+        self._tasks.append(asyncio.create_task(self.market.run(), name="market"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:

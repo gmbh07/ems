@@ -54,11 +54,40 @@ def irr(flows: list[float]) -> float | None:
     return (lo + hi) / 2
 
 
-def tariff_price(cfg: EconomyConfig, price, tz_name: str):
+MARKET_KEY = "export_market"         # Marktpreise je Quartal in der Tabelle prices (ts = Quartalsbeginn)
+
+
+def quarter_start(d: date) -> date:
+    return date(d.year, (d.month - 1) // 3 * 3 + 1, 1)
+
+
+def market_rows(db) -> list[tuple[int, float]]:
+    return [(r["ts"], r["ct"]) for r in db.query("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (MARKET_KEY,))]
+
+
+def tariff_price(cfg: EconomyConfig, price, tz_name: str, market: list[tuple[int, float]] | None = None):
     """Preisfunktion für die Wirtschaftlichkeit.
-    Bezug: eigene Tarifperioden, sonst die Preise aus „Strompreise“. Einspeisung: nur die eigenen Tarifperioden
-    (ohne Eintrag 0 ct) – absichtlich unabhängig von „Strompreise“."""
+    Bezug: eigene Tarifperioden, sonst die Preise aus „Strompreise“.
+    Einspeisung – absichtlich unabhängig von „Strompreise“:
+      manual: eigene Tarifperioden (ohne Eintrag 0 ct)
+      market: je Quartal der per Hand eingetragene tatsächliche Wert, sonst Marktpreis × Anteil (60-%-Regel);
+              ohne veröffentlichten Marktpreis gilt der letzte bekannte."""
     tz = ZoneInfo(tz_name)
+    share = cfg.market_share_pct / 100
+    mk = ([t for t, _ in market or []], [c for _, c in market or []])
+    actual = {p.date: p.ct for p in cfg.export_actual}
+
+    def q_of(t):
+        return quarter_start(datetime.fromtimestamp(t, tz).date())
+
+    def export_market(t):
+        q = q_of(t)
+        if q.isoformat() in actual:
+            return actual[q.isoformat()]
+        if not mk[0]:
+            return 0.0
+        i = bisect.bisect_right(mk[0], datetime(q.year, q.month, 1, tzinfo=tz).timestamp()) - 1
+        return mk[1][max(i, 0)] * share
 
     def steps(periods):
         rows = sorted((datetime.fromisoformat(p.date).replace(tzinfo=tz).timestamp(), p.ct) for p in periods)
@@ -71,6 +100,8 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str):
 
     def fn(key, t):
         if key == "grid_export":
+            if cfg.export_source == "market":
+                return export_market(t)
             return at(exp, t) if exp[0] else 0.0
         return at(imp, t) if imp[0] else price(key, t)
     return fn
@@ -82,7 +113,8 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
     invs = sorted(cfg.investments, key=lambda i: i.date)
     if not invs:
         return {"configured": False}
-    price = tariff_price(cfg, price, tz_name)
+    market = market_rows(db)
+    price = tariff_price(cfg, price, tz_name, market)
     today = datetime.fromtimestamp(now, tz).date()
     first = date.fromisoformat(invs[0].date)
     m0 = first.replace(day=1)
@@ -106,7 +138,10 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
     # Vorteil je Jahr für die Prognose
     rate, basis, days = None, None, 0.0
     hints = []
-    if not cfg.export_prices:
+    if cfg.export_source == "market" and not market and not cfg.export_actual:
+        hints.append("Noch kein Marktpreis abgerufen und kein ausbezahlter Wert eingetragen – Einspeisung wird mit "
+                     "0 ct/kWh bewertet.")
+    if cfg.export_source == "manual" and not cfg.export_prices:
         hints.append("Kein Einspeisetarif eingetragen – eingespeiste Energie wird mit 0 ct/kWh bewertet.")
     if cfg.expected_benefit is not None:
         rate, basis = float(cfg.expected_benefit), "manuell eingetragen"
@@ -206,6 +241,30 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
         "hints": hints,
         "tariffs": {"import_now": round(price("grid_import", now), 4), "export_now": round(price("grid_export", now), 4),
                     "import_source": "eigener Tarif" if cfg.import_prices else "aus Strompreise"},
+        "quarters": quarters(cfg, market, tz_name, first, today),
+        "share_pct": cfg.market_share_pct,
         "months": months,
         "years": list(years.values()),
     }
+
+
+def quarters(cfg: EconomyConfig, market: list[tuple[int, float]], tz_name: str, first: date, today: date) -> list[dict]:
+    """Quartale seit der ersten Investition: Marktpreis, Anteil (z. B. 60 %), tatsächlich ausbezahlt, verwendet."""
+    tz = ZoneInfo(tz_name)
+    mk = {datetime.fromtimestamp(t, tz).date().isoformat(): c for t, c in market}
+    actual = {p.date: p.ct for p in cfg.export_actual}
+    keys = sorted(mk)
+    out, q = [], quarter_start(first)                       # ab der ersten Investition
+    last = quarter_start(today)
+    for k in keys:                                          # auch bereits veröffentlichte künftige Quartale
+        last = max(last, date.fromisoformat(k))
+    while q <= last:
+        k = q.isoformat()
+        known = [m for m in keys if m <= k]
+        m = mk.get(k)
+        share = round(mk[known[-1]] * cfg.market_share_pct / 100, 4) if known else None
+        out.append({"quarter": f"{q.year}-Q{(q.month - 1) // 3 + 1}", "start": k, "market_ct": m,
+                    "estimated": m is None and bool(known), "share_ct": share, "actual_ct": actual.get(k),
+                    "used_ct": actual.get(k, share if share is not None else 0.0), "current": q == quarter_start(today)})
+        q = _month_add(q, 3)
+    return out

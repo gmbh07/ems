@@ -914,6 +914,34 @@ function TariffEditor({ title, help, list, onChange, fallback }) {
     <div class="row" style="margin:8px 0"><button onClick=${add}>${list.length ? "+ Preisänderung" : fallback ? "Eigenen Tarif eintragen" : "+ Tarif eintragen"}</button></div>`;
 }
 
+// Einspeisung nach Marktpreis: Quartalswerte automatisch, gerechnet mit Anteil (60-%-Regel), je Quartal überschreibbar
+function MarketEditor({ d, setD, e, reload }) {
+  const [busy, setBusy] = useState(false);
+  const st = e?.market || {};
+  const act = Object.fromEntries((d.export_actual || []).map(x => [x.date, x.ct]));
+  const setAct = (start, v) => {
+    const rest = (d.export_actual || []).filter(x => x.date !== start);
+    setD({ ...d, export_actual: v === "" ? rest : [...rest, { date: start, ct: Number(String(v).replace(",", ".")) }].sort((a, b) => a.date.localeCompare(b.date)) });
+  };
+  const check = async () => { setBusy(true); try { const r = await api("/api/economy/market/check", { method: "POST" });
+    toast(r.ok ? `Marktpreis: ${r.count} Quartale gelesen` : r.error, !r.ok); reload(); } catch (err) { toast(err.message, true); } finally { setBusy(false); } };
+  const share = d.market_share_pct ?? 60;
+  return html`<${Fields} fields=${[
+      ["market_url", "Link zum Marktpreis", "text", { help: "wird zyklisch abgerufen; neue Quartale werden automatisch übernommen" }],
+      ["market_share_pct", "Gerechnet mit Anteil vom Marktpreis", "num", { unit: "%", nullable: false, help: "z. B. 60 % (Mindestvergütung laut Vertrag). Gilt, solange für das Quartal kein tatsächlicher Wert eingetragen ist." }],
+      ["market_check_hours", "Abrufen alle", "num", { unit: "h", nullable: false }]]} data=${d} onChange=${(pp, v) => setD(set(d, pp, v))} />
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Marktpreis jetzt abrufen"}</button>
+      <span class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : st.checked ? `zuletzt geprüft ${fmtTs(st.checked)}${st.latest ? ` · neuestes Quartal ${st.latest.quarter}: ${nf2.format(st.latest.ct)} ct/kWh` : ""}` : "noch nicht abgerufen"}</span></div>
+    ${!e?.quarters?.length ? html`<p class="muted small">Quartale erscheinen nach dem Speichern bzw. dem ersten Abruf.</p>` : html`<div class="scroll"><table><thead><tr><th>Quartal</th><th class="r">Marktpreis</th><th class="r">davon ${nf0.format(e.share_pct ?? share)} %</th><th class="r">tatsächlich ausbezahlt</th><th class="r">gerechnet</th></tr></thead><tbody>
+      ${[...e.quarters].reverse().map(q => html`<tr><td>${q.quarter}${q.current ? html` <span class="badge">aktuell</span>` : ""}</td>
+        <td class="r">${q.market_ct != null ? nf2.format(q.market_ct) : "–"}</td>
+        <td class="r">${q.share_ct != null ? html`${nf2.format(q.share_ct)}${q.estimated ? html`<span class="muted" title="noch kein Marktpreis veröffentlicht – letzter bekannter Wert"> *</span>` : ""}` : "–"}</td>
+        <td class="r"><input type="number" step="any" style="width:7em" aria-label=${`tatsächlich ausbezahlt ${q.quarter}`} placeholder="ct/kWh" value=${act[q.start] ?? ""} onInput=${ev => setAct(q.start, ev.target.value)} /></td>
+        <td class="r"><strong>${act[q.start] != null ? nf2.format(act[q.start]) : q.share_ct != null ? nf2.format(q.share_ct) : "0,00"}</strong></td></tr>`)}
+      </tbody></table></div>
+      <p class="muted small">Alle Werte in ct/kWh. Gerechnet wird mit ${nf0.format(share)} % des Marktpreises, außer ein tatsächlich ausbezahlter Wert ist eingetragen (z. B. einmal im Jahr laut Abrechnung). Nach dem Speichern wird die gesamte Rechnung rückwirkend neu berechnet. * noch kein Marktpreis veröffentlicht, letzter bekannter Wert.</p>`}`;
+}
+
 function Economy({ user }) {
   const admin = user.role === "admin";
   const [e, reload] = usePoll(() => api("/api/economy"), 300000);
@@ -954,8 +982,12 @@ function Economy({ user }) {
           <div><${TariffEditor} title="Stromtarif (Bezug)" list=${d.import_prices} onChange=${l => setD({ ...d, import_prices: l })}
             help="Preis je kWh brutto inkl. Netzkosten und Abgaben. Ohne eigene Angabe gelten die Preise unter Regelung → Strompreise (Link, fest oder Börse)."
             fallback="Es gelten die Preise unter Regelung → Strompreise." /></div>
-          <div><${TariffEditor} title="Einspeisetarif" list=${d.export_prices} onChange=${l => setD({ ...d, export_prices: l })}
-            help="Vergütung je eingespeister kWh laut Einspeisevertrag – eigene Angabe nur für die Wirtschaftlichkeit, wird nicht aus Regelung → Strompreise übernommen. Bei Änderungen eine Zeile mit neuem Datum ergänzen." /></div>
+          <div><h3 class="small" style="margin-top:12px">Einspeisetarif</h3>
+            <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen.</p>
+            <${Fields} fields=${[["export_source", "Vergütung nach", "sel", { options: [["manual", "festem Tarif (eigene Preise mit Datum)"], ["market", "Marktpreis je Quartal (E-Control)"]] }]]} data=${d} onChange=${(pp, v) => setD(set(d, pp, v))} />
+            ${d.export_source === "market" ? html`<${MarketEditor} d=${d} setD=${setD} e=${e} reload=${reload} />`
+              : html`<${TariffEditor} title="" list=${d.export_prices} onChange=${l => setD({ ...d, export_prices: l })}
+                help="Vergütung je eingespeister kWh laut Einspeisevertrag. Bei Änderungen eine Zeile mit neuem Datum ergänzen." />`}</div>
         </div>`} />`}
       <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit dem Stromtarif und dem Einspeisetarif dieser Seite; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>

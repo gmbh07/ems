@@ -313,7 +313,33 @@ class EconomyConfig(BaseModel):
     # Stromtarif für die Wirtschaftlichkeit: leer = Preise aus „Strompreise“ (Link, fest, Börse)
     import_prices: list[TariffPeriod] = Field(default_factory=list)
     # Einspeisetarif: eigene Angabe, wird bewusst NICHT aus „Strompreise“ übernommen
+    #   manual: Tarifperioden export_prices
+    #   market: Marktpreis je Quartal (E-Control, Ökostrom-Marktpreis) × market_share_pct, je Quartal per Hand
+    #           überschreibbar mit dem tatsächlich ausbezahlten Wert (export_actual, Datum = Quartalsbeginn)
+    export_source: Literal["manual", "market"] = "manual"
     export_prices: list[TariffPeriod] = Field(default_factory=list)
+    market_url: str = "https://www.e-control.at/de/marktteilnehmer/oeko-energie/marktpreis"
+    market_share_pct: float = Field(60.0, ge=0, le=200)
+    market_check_hours: float = Field(24.0, ge=1, le=720)
+    export_actual: list[TariffPeriod] = Field(default_factory=list)
+
+    @field_validator("market_url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        if not str(v).startswith(("http://", "https://")):
+            raise ValueError("Link muss mit http:// oder https:// beginnen")
+        return v
+
+    @field_validator("export_actual")
+    @classmethod
+    def _quarter(cls, v: list[TariffPeriod]) -> list[TariffPeriod]:
+        from datetime import date
+        out = {}
+        for p in v:                                         # auf Quartalsbeginn setzen, je Quartal ein Wert
+            d = date.fromisoformat(p.date)
+            q = date(d.year, (d.month - 1) // 3 * 3 + 1, 1).isoformat()
+            out[q] = TariffPeriod(date=q, ct=p.ct)
+        return [out[k] for k in sorted(out)]
     annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
     benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
     expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten
