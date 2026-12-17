@@ -193,6 +193,31 @@ class BatteryControlConfig(BaseModel):
     grid_charge_power_w: float = 3000.0
 
 
+# ============================================================================ PV-Prognose
+class PvPlane(BaseModel):
+    name: str = "Dach"
+    kwp: float = Field(default=0.0, ge=0, le=10000)
+    tilt: float = Field(default=30.0, ge=0, le=90)          # Neigung (0 = flach, 90 = senkrecht)
+    azimuth: float = Field(default=0.0, ge=-180, le=180)    # Ausrichtung: 0 = Süd, -90 = Ost, 90 = West
+
+
+class ForecastConfig(BaseModel):
+    enabled: bool = False
+    address: str = ""
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    planes: list[PvPlane] = Field(default_factory=list)
+    efficiency_pct: float = Field(default=86.0, ge=30, le=100)   # Systemwirkungsgrad (Kabel, WR, Verschmutzung)
+    ac_limit_kw: float | None = Field(default=None, ge=0)       # Wechselrichter-Höchstleistung gesamt
+    calibrate: bool = True                   # an gemessener PV-Erzeugung angleichen
+    base_load_w: float = Field(default=400.0, ge=0)   # Verbrauch, solange noch kein Profil gemessen wurde
+    safety_pct: float = Field(default=80.0, ge=10, le=150)  # Anteil der Prognose, mit dem geplant wird
+    # Regelstrategie
+    adapt_grid_charge: bool = True          # Netzladen: Platz für erwarteten PV-Überschuss freihalten
+    adapt_charge_delay: bool = False        # Laden verzögern, solange der restliche Überschuss den Speicher füllt
+    delay_margin_pct: float = Field(default=30.0, ge=0, le=200)  # Reserve: Überschuss muss Speicherlücke + x % sein
+
+
 class ExternalConfig(BaseModel):
     timeout_s: float = 120.0             # externe Vorgabe verfällt nach dieser Zeit
     fallback: Literal["hold", "release", "fixed"] = "fixed"
@@ -527,6 +552,7 @@ class Config(BaseModel):
     system: SystemConfig = Field(default_factory=SystemConfig)
     prices: PriceConfig = Field(default_factory=PriceConfig)
     economy: EconomyConfig = Field(default_factory=EconomyConfig)
+    forecast: ForecastConfig = Field(default_factory=ForecastConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -545,7 +571,7 @@ class Config(BaseModel):
 SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
-    "prices": PriceConfig, "economy": EconomyConfig,
+    "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig,
 }
 
 

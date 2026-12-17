@@ -77,6 +77,9 @@ class EmsApp:
         self.eginfo = EgInfoService(self.db, lambda: self.cfg.economy, lambda: self.cfg.site.timezone, save_communities)
         from .smart1 import Smart1Service
         self.smart1 = Smart1Service(self.db, lambda: self.cfg.site.timezone)
+        from .forecast import ForecastService
+        self.forecast = ForecastService(self.db, lambda: self.cfg.forecast, lambda: self.cfg.site.timezone)
+        self.ctrl.forecast = self.forecast
         from .updater import Updater
         self.updater = Updater()
         self.started_at = time.time()
@@ -130,6 +133,8 @@ class EmsApp:
         if section == "economy" and (old.import_tariffs != model.import_tariffs or
                                      old.export_tariffs != model.export_tariffs or old.market_url != model.market_url):
             self._tasks.append(asyncio.create_task(self.market.check_all()))   # neue Online-Tarife gleich laden
+        if section == "forecast" and model != old:
+            self.forecast.wake()                         # Prognose mit neuem Standort/Flächen gleich laden
         if section == "prices":
             for k in ("grid_import", "grid_export"):     # geänderte Quelle gleich übernehmen
                 self._tasks.append(asyncio.create_task(self.prices.check(k)))
@@ -158,6 +163,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.egaustria.run(), name="egaustria"))
         self._tasks.append(asyncio.create_task(self.eginfo.run(), name="eginfo"))
         self._tasks.append(asyncio.create_task(self.smart1.run(), name="smart1"))
+        self._tasks.append(asyncio.create_task(self.forecast.run(), name="forecast"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:

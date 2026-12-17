@@ -488,6 +488,27 @@ def create_app(ems: EmsApp) -> FastAPI:
         ems.eginfo.disconnect()
         return ems.eginfo.info()
 
+    # ------------------------------------------------------------------ PV-Prognose
+    @app.get("/api/forecast", dependencies=[Depends(viewer)])
+    def forecast_status():
+        return {**ems.forecast.status(), "control": ems.ctrl.forecast_info}
+
+    @app.post("/api/forecast/geocode", dependencies=[Depends(admin)])
+    async def forecast_geocode(body: dict):
+        from .forecast import ForecastError
+        try:
+            return {"results": await ems.forecast.geocode(str(body.get("address") or ""))}
+        except ForecastError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/api/forecast/refresh", dependencies=[Depends(admin)])
+    async def forecast_refresh():
+        from .forecast import ForecastError
+        try:
+            return await ems.forecast.refresh()
+        except ForecastError as e:
+            raise HTTPException(400, str(e)) from None
+
     # ------------------------------------------------------------------ Schnittstellen: smart1-Portal
     def _smart1_call(fn):
         from .smart1 import Smart1Error

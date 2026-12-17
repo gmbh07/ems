@@ -92,6 +92,9 @@ class Controller:
         self.flex = FlexResult()
         self.hooks: list = []             # Aufrufe nach jedem Zyklus: hook(ctrl, dt)
         self._last_cycle_ts: float | None = None
+        self.forecast = None              # ForecastService (PV-Prognose), von der Anwendung gesetzt
+        self.forecast_info: dict | None = None
+        self._fc_plan: tuple[float, dict] | None = None
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -256,29 +259,92 @@ class Controller:
         now = datetime.now(ZoneInfo(self.cfg.site.timezone))
         return (now.hour, now.minute) < (hh, mm)
 
+    # ------------------------------------------------------------------ PV-Prognose
+    def _battery_energy(self) -> dict | None:
+        """Kapazität, Energie bis max_soc und über min_soc der steuerbaren Speicher (Wh)."""
+        cap = free = usable = 0.0
+        for d in self.devices:
+            if not d.can_control_battery:
+                continue
+            c, soc = d.cfg.battery.capacity_wh or 0.0, d.v("battery_soc")
+            if c <= 0 or soc is None:
+                continue
+            cap += c
+            free += max(0.0, d.cfg.battery.max_soc - soc) / 100 * c
+            usable += max(0.0, soc - d.cfg.battery.min_soc) / 100 * c
+        if cap <= 0:
+            return None
+        min_soc = sum(d.cfg.battery.min_soc * (d.cfg.battery.capacity_wh or 0) for d in self.devices
+                      if d.can_control_battery) / cap
+        max_soc = sum(d.cfg.battery.max_soc * (d.cfg.battery.capacity_wh or 0) for d in self.devices
+                      if d.can_control_battery) / cap
+        return {"capacity_wh": cap, "free_wh": free, "usable_wh": usable, "min_soc": min_soc, "max_soc": max_soc}
+
+    def _forecast_plan(self) -> dict | None:
+        fc = self.forecast
+        if fc is None or not fc.active:
+            return None
+        now = time.time()
+        if self._fc_plan is None or now - self._fc_plan[0] > 60:
+            self._fc_plan = (now, fc.plan(now))
+        return self._fc_plan[1]
+
+    def _grid_charge_target(self, configured: float, plan: dict | None, energy: dict | None) -> float:
+        """Netzladeziel mit Prognose: nur so weit laden, dass der Bedarf bis zum nächsten PV-Überschuss
+        gedeckt ist, und Platz für den erwarteten Überschuss freihalten (höchstens das eingestellte Ziel)."""
+        fcfg = self.cfg.forecast
+        if not plan or not energy or not fcfg.adapt_grid_charge:
+            return configured
+        cap = energy["capacity_wh"]
+        need = energy["min_soc"] + plan["bridge_need"] / cap * 100
+        room = energy["max_soc"] - plan["next_surplus"] / cap * 100
+        return round(max(0.0, min(configured, max(need, room))), 1)
+
+    def _forecast_delay(self, soc: float | None, plan: dict | None, energy: dict | None) -> str | None:
+        """Laden verzögern, solange der restliche PV-Überschuss des Tages den Speicher sicher füllt."""
+        fcfg, bc = self.cfg.forecast, self.cfg.battery_control
+        if not plan or not energy or not fcfg.adapt_charge_delay or soc is None or soc < bc.charge_delay_min_soc:
+            return None
+        free = energy["free_wh"]
+        if free <= 0 or plan["remaining_surplus"] < free * (1 + fcfg.delay_margin_pct / 100):
+            return None
+        return (f"Laden verzögert: Prognose {plan['remaining_surplus'] / 1000:.1f} kWh Überschuss, "
+                f"Speicher braucht {free / 1000:.1f} kWh")
+
     def _tariff_and_delay(self, total: float, grid: float, actual: float) -> float:
         """Eigenverbrauch ergänzen: Netzladen in günstigen Stunden, verzögertes Laden am Morgen."""
         bc = self.cfg.battery_control
         soc = self.site.get("battery_soc")
         self._delay_active = False
+        plan = self._forecast_plan()
+        energy = self._battery_energy() if plan else None
+        target = self._grid_charge_target(bc.grid_charge_target_soc, plan, energy)
+        fc_delay = self._forecast_delay(soc, plan, energy) if total > 0 else None
+        self.forecast_info = {"plan": plan, "grid_charge_target_soc": target,
+                              "delay": fc_delay is not None,
+                              "capacity_missing": energy is None} if plan else None
         cheap = False
         if bc.tariff == "manual":
             cheap = self.tariff.price_now() == 0.0          # innerhalb der Niedertarifzeit
         elif bc.tariff != "none" and (bc.grid_charge_hours > 0 or bc.grid_charge_max_price_ct is not None):
             cheap = self.tariff.cheapest_now(bc.grid_charge_hours, max_price=bc.grid_charge_max_price_ct)
         self.tariff.cheap = cheap
-        if cheap and soc is not None and soc < bc.grid_charge_target_soc and bc.grid_charge_power_w > 0:
+        if cheap and soc is not None and soc < target and bc.grid_charge_power_w > 0:
             price = self.tariff.price_now()
-            self.battery_note = (f"Netzladen bis {bc.grid_charge_target_soc:.0f} % (günstiger Tarif"
-                                 + (f", {price:.1f} ct/kWh)" if price is not None else ")"))
+            self.battery_note = (f"Netzladen bis {target:.0f} % (günstiger Tarif"
+                                 + (f", {price:.1f} ct/kWh" if price is not None else "")
+                                 + (", Prognose" if target < bc.grid_charge_target_soc else "") + ")")
             return max(total, bc.grid_charge_power_w)
-        if total > 0 and self._charge_delayed(soc):
+        if cheap and plan and target < bc.grid_charge_target_soc and soc is not None and soc < bc.grid_charge_target_soc:
+            self.battery_note = (f"Netzladen nur bis {target:.0f} %: Prognose füllt den Speicher "
+                                 f"({plan['next_surplus'] / 1000:.1f} kWh Überschuss erwartet)")
+        if total > 0 and (self._charge_delayed(soc) or fc_delay):
             self._delay_active = True
             limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.cfg.site.max_export_w
             export_without = -grid + actual          # Einspeisung, wenn der Speicher nicht lädt
             allowed = max(0.0, export_without - limit) if limit is not None else 0.0
-            self.battery_note = f"Laden verzögert bis {bc.charge_delay_until}" + (
-                f" (lädt nur Einspeisung über {limit:.0f} W)" if limit is not None else "")
+            note = fc_delay if fc_delay and not self._charge_delayed(soc) else f"Laden verzögert bis {bc.charge_delay_until}"
+            self.battery_note = note + (f" (lädt nur Einspeisung über {limit:.0f} W)" if limit is not None else "")
             return min(total, allowed)
         return total
 
@@ -290,6 +356,7 @@ class Controller:
         release = {d.id: None for d in all_batt}
         self._batt_charge_reserve = 0.0
         self.battery_note = None
+        self.forecast_info = None
         self._delay_active = False
         if bc.mode == "off" or not ctrl:
             self.targets["battery_total_w"] = None
@@ -464,6 +531,7 @@ class Controller:
             },
             "external": self.external.to_dict(self.cfg.external.timeout_s),
             "battery_note": self.battery_note,
+            "forecast": self.forecast_info,
             "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,
             "flex": {"surplus_w": self.flex.surplus_w, "delta_w": round(self.flex.delta_w),
                      "battery_first": self.flex.battery_first,

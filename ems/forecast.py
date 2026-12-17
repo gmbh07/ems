@@ -1,0 +1,330 @@
+"""PV-Prognose aus Standort und Dachflächen, Verbrauchsprofil und Hilfen für die Regelung.
+
+Ablauf:
+  * Adresse -> Koordinaten über OpenStreetMap Nominatim (nur auf Knopfdruck, max. 1 Anfrage/s)
+  * Einstrahlung auf die geneigte Fläche (GTI) und Lufttemperatur stündlich von Open-Meteo,
+    je Dachfläche eine Abfrage (Neigung, Ausrichtung). Die letzten Tage werden mitgeladen.
+  * PV-Leistung = GTI × kWp × Systemwirkungsgrad × Temperaturfaktor, optional begrenzt (WR-Leistung)
+  * Kalibrierung: gemessene PV-Erzeugung der letzten 14 Tage gegen die Prognose für dieselben Stunden.
+    Verwendet wird ein oberes Quantil der Stundenverhältnisse, damit abgeregelte Stunden
+    (Einspeisegrenze) den Faktor nicht nach unten ziehen. Faktor 0,5 … 1,5.
+  * Verbrauchsprofil: durchschnittlicher Hausverbrauch je Stunde (Werktag/Wochenende) der letzten 14 Tage
+
+Die Regelung fragt nur bereits berechnete Werte ab (keine Netzwerkzugriffe im Regelzyklus).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+USER_AGENT = "ems-pv-prognose/1.0"
+GEOCODE_URL = "https://nominatim.openstreetmap.org/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+PAST_DAYS = 14
+FORECAST_DAYS = 3
+TEMP_COEFF = -0.004          # Leistungsänderung je °C Zelltemperatur über 25 °C
+CALIB_DAYS = 14
+CALIB_QUANTILE = 0.7
+REFRESH_S = 3600
+
+
+class ForecastError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------- Berechnung
+def plane_power(gti: float | None, temp: float | None, kwp: float, efficiency: float) -> float:
+    """Erwartete DC-/AC-Leistung einer Fläche in W aus Einstrahlung (W/m²) und Lufttemperatur."""
+    if not gti or gti <= 0 or kwp <= 0:
+        return 0.0
+    t_cell = (temp if temp is not None else 15.0) + gti / 800.0 * 25.0
+    factor = max(0.5, 1.0 + TEMP_COEFF * (t_cell - 25.0))
+    return gti * kwp * efficiency * factor
+
+
+def combine(planes: list[dict], series: list[dict], efficiency: float, ac_limit_w: float | None) -> dict[int, float]:
+    """Summe aller Flächen je Stunde. series[i] = {"time": [...], "gti": [...], "temp": [...]} (Open-Meteo).
+
+    Open-Meteo liefert Strahlungswerte als Mittel der vorangegangenen Stunde: der Wert zum Zeitpunkt T gilt
+    für T-1h … T. Schlüssel ist der Stundenbeginn (wie in der Energietabelle).
+    """
+    out: dict[int, float] = {}
+    for plane, s in zip(planes, series):
+        for t, g, tmp in zip(s["time"], s["gti"], s["temp"]):
+            b = int(t) - 3600
+            out[b] = out.get(b, 0.0) + plane_power(g, tmp, plane["kwp"], efficiency)
+    if ac_limit_w:
+        out = {k: min(v, ac_limit_w) for k, v in out.items()}
+    return out
+
+
+def calibration(forecast: dict[int, float], measured: dict[int, float], kwp: float,
+                now: float | None = None) -> tuple[float, int]:
+    """Kalibrierfaktor aus gemessener PV-Energie (Wh je Stunde) und Rohprognose. Liefert (Faktor, Stunden)."""
+    now = now or time.time()
+    limit = max(50.0, kwp * 150.0)       # nur aussagekräftige Stunden (≥ 15 % der Nennleistung)
+    ratios = sorted(measured[b] / forecast[b] for b in forecast
+                    if b in measured and b + 3600 <= now and forecast[b] >= limit and measured[b] > 0)
+    if len(ratios) < 12:
+        return 1.0, len(ratios)
+    q = ratios[min(len(ratios) - 1, int(len(ratios) * CALIB_QUANTILE))]
+    return round(min(1.5, max(0.5, q)), 3), len(ratios)
+
+
+def consumption_profile(rows: list[dict], tz: ZoneInfo, base_w: float) -> dict[tuple[bool, int], float]:
+    """Durchschnittlicher Verbrauch (W) je (Wochenende, Stunde). rows = energy-Zeilen site:home."""
+    acc: dict[tuple[bool, int], list[float]] = {}
+    for r in rows:
+        dt = datetime.fromtimestamp(r["bucket"], tz)
+        acc.setdefault((dt.weekday() >= 5, dt.hour), []).append(r["wh"])
+    prof = {}
+    for we in (False, True):
+        for h in range(24):
+            vals = acc.get((we, h)) or acc.get((not we, h))
+            prof[(we, h)] = sum(vals) / len(vals) if vals else base_w
+    return prof
+
+
+def plan_battery(hours: list[tuple[int, float, float]], now: float, tz: ZoneInfo, safety: float) -> dict:
+    """Energiebilanz für die Speicherstrategie.
+
+    hours: (Stundenbeginn, PV-Prognose Wh, Verbrauch Wh), sortiert.
+    Liefert in Wh:
+      remaining_surplus – PV-Überschuss (über dem Verbrauch) bis Tagesende, ab jetzt
+      bridge_need       – Bedarf, den der Speicher bis zum nächsten PV-Überschuss decken muss
+      next_surplus      – Überschuss des nächsten Überschussblocks (Tag), der den Speicher wieder füllt
+    Prognosen werden mit dem Sicherheitsfaktor (< 1 = vorsichtig) multipliziert.
+    """
+    today = datetime.fromtimestamp(now, tz).date()
+    remaining = bridge = nxt = 0.0
+    surplus_day = None
+    for b, pv, load in hours:
+        if b + 3600 <= now:
+            continue
+        frac = 1.0 if b >= now else (b + 3600 - now) / 3600.0      # angebrochene Stunde anteilig
+        if b >= now + 36 * 3600:
+            break
+        net = (pv * safety - load) * frac
+        day = datetime.fromtimestamp(b, tz).date()
+        if day == today and net > 0:
+            remaining += net
+        if surplus_day is None:
+            if net > 0 and pv * safety > load * 1.1:
+                surplus_day = day
+                nxt += net
+            else:
+                bridge += max(0.0, -net)
+        elif day == surplus_day:
+            nxt += max(0.0, net)
+    return {"remaining_surplus": round(remaining), "bridge_need": round(bridge), "next_surplus": round(nxt)}
+
+
+# ---------------------------------------------------------------------------- Dienst
+class ForecastService:
+    def __init__(self, db, get_cfg, get_tz):
+        self.db = db
+        self.get_cfg = get_cfg            # -> ForecastConfig
+        self.get_tz = get_tz
+        self.client_factory = lambda: httpx.AsyncClient(timeout=20, follow_redirects=True,
+                                                        headers={"User-Agent": USER_AGENT})
+        self.raw: dict[int, float] = {}   # Rohprognose W je Stundenbeginn
+        self.factor = 1.0
+        self.calib_hours = 0
+        self.profile: dict[tuple[bool, int], float] = {}
+        self.fetched: float | None = None
+        self.error: str | None = None
+        self._wake = asyncio.Event()
+        self._last_geocode = 0.0
+        self._load_cache()
+
+    # -------------------------------------------------------------- Cache
+    def _load_cache(self) -> None:
+        try:
+            c = json.loads(self.db.get_meta("forecast.cache") or "{}")
+        except ValueError:
+            return
+        if not isinstance(c, dict) or not c:
+            return
+        self.raw = {int(k): float(v) for k, v in c.get("raw", {}).items()}
+        self.factor = c.get("factor", 1.0)
+        self.calib_hours = c.get("calib_hours", 0)
+        self.fetched = c.get("fetched")
+        self.error = c.get("error")
+        self.profile = {(bool(int(k[0])), int(k[2:])): v for k, v in c.get("profile", {}).items()}
+
+    def _save_cache(self) -> None:
+        self.db.set_meta("forecast.cache", json.dumps({
+            "raw": {str(k): round(v, 1) for k, v in self.raw.items()}, "factor": self.factor,
+            "calib_hours": self.calib_hours, "fetched": self.fetched, "error": self.error,
+            "profile": {f"{int(we)}:{h}": round(v, 1) for (we, h), v in self.profile.items()}}))
+
+    @property
+    def active(self) -> bool:
+        cfg = self.get_cfg()
+        return bool(cfg.enabled and self.raw)
+
+    # -------------------------------------------------------------- Netzwerk
+    async def geocode(self, address: str) -> list[dict]:
+        address = (address or "").strip()
+        if len(address) < 3:
+            raise ForecastError("Bitte eine Adresse eingeben")
+        wait = 1.1 - (time.monotonic() - self._last_geocode)    # Nutzungsbedingungen: max. 1 Anfrage/s
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_geocode = time.monotonic()
+        try:
+            async with self.client_factory() as c:
+                r = await c.get(GEOCODE_URL, params={"q": address, "format": "jsonv2", "limit": 5,
+                                                     "accept-language": "de"})
+        except httpx.HTTPError as e:
+            raise ForecastError(f"Adresssuche nicht erreichbar ({type(e).__name__})") from e
+        if r.status_code != 200:
+            raise ForecastError(f"Adresssuche: HTTP {r.status_code}")
+        out = []
+        for it in r.json():
+            try:
+                out.append({"name": it.get("display_name", ""), "lat": round(float(it["lat"]), 5),
+                            "lon": round(float(it["lon"]), 5)})
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not out:
+            raise ForecastError("Adresse nicht gefunden")
+        return out
+
+    async def _weather(self, client, lat: float, lon: float, tilt: float, azimuth: float) -> dict:
+        params = {"latitude": lat, "longitude": lon, "hourly": "global_tilted_irradiance,temperature_2m",
+                  "tilt": tilt, "azimuth": azimuth, "timeformat": "unixtime", "timezone": "GMT",
+                  "past_days": PAST_DAYS, "forecast_days": FORECAST_DAYS}
+        try:
+            r = await client.get(FORECAST_URL, params=params)
+        except httpx.HTTPError as e:
+            raise ForecastError(f"Wetterdienst nicht erreichbar ({type(e).__name__})") from e
+        if r.status_code != 200:
+            try:
+                reason = r.json().get("reason", "")
+            except ValueError:
+                reason = ""
+            raise ForecastError(f"Wetterdienst: HTTP {r.status_code} {reason}".strip())
+        h = r.json().get("hourly") or {}
+        if "time" not in h or "global_tilted_irradiance" not in h:
+            raise ForecastError("Wetterdienst: unerwartete Antwort")
+        return {"time": h["time"], "gti": h["global_tilted_irradiance"],
+                "temp": h.get("temperature_2m") or [None] * len(h["time"])}
+
+    async def refresh(self) -> dict:
+        cfg = self.get_cfg()
+        if cfg.latitude is None or cfg.longitude is None:
+            raise ForecastError("Standort fehlt (Adresse suchen oder Koordinaten eingeben)")
+        planes = [p.model_dump() for p in cfg.planes if p.kwp > 0]
+        if not planes:
+            raise ForecastError("Keine PV-Fläche mit Leistung (kWp) angelegt")
+        try:
+            async with self.client_factory() as c:
+                series = [await self._weather(c, cfg.latitude, cfg.longitude, p["tilt"], p["azimuth"])
+                          for p in planes]
+        except ForecastError as e:
+            self.error = str(e)
+            self._save_cache()
+            raise
+        ac = cfg.ac_limit_kw * 1000 if cfg.ac_limit_kw else None
+        self.raw = combine(planes, series, cfg.efficiency_pct / 100.0, ac)
+        self.fetched = time.time()
+        self.error = None
+        await self.db.run(self._update_history)
+        self._save_cache()
+        log.info("PV-Prognose aktualisiert: heute %.1f kWh, morgen %.1f kWh (Faktor %.2f)",
+                 self.day_kwh(0), self.day_kwh(1), self.factor)
+        return self.status()
+
+    def _update_history(self) -> None:
+        """Kalibrierung und Verbrauchsprofil aus der Energietabelle (läuft im Thread)."""
+        cfg = self.get_cfg()
+        tz = ZoneInfo(self.get_tz())
+        since = int(time.time()) - CALIB_DAYS * 86400
+        pv = {r["bucket"]: r["wh"] for r in self.db.query(
+            "SELECT bucket, wh FROM energy WHERE key = 'site:pv' AND bucket >= ?", (since,))}
+        if cfg.calibrate:
+            self.factor, self.calib_hours = calibration(self.raw, pv, sum(p.kwp for p in cfg.planes))
+        else:
+            self.factor, self.calib_hours = 1.0, 0
+        rows = self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:home' AND bucket >= ? "
+                             "AND bucket < ?", (since, int(time.time()) // 3600 * 3600))
+        self.profile = consumption_profile(rows, tz, cfg.base_load_w)
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    async def run(self) -> None:
+        await asyncio.sleep(20)
+        while True:
+            cfg = self.get_cfg()
+            if cfg.enabled and cfg.latitude is not None and cfg.planes:
+                try:
+                    await self.refresh()
+                except ForecastError as e:
+                    log.warning("PV-Prognose: %s", e)
+                except Exception:                       # pragma: no cover
+                    log.exception("PV-Prognose fehlgeschlagen")
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), REFRESH_S)
+            except asyncio.TimeoutError:
+                pass
+
+    # -------------------------------------------------------------- Abfragen (schnell, ohne I/O)
+    def power_at(self, bucket: int) -> float:
+        return self.raw.get(bucket, 0.0) * self.factor
+
+    def load_at(self, bucket: int) -> float:
+        dt = datetime.fromtimestamp(bucket, ZoneInfo(self.get_tz()))
+        return self.profile.get((dt.weekday() >= 5, dt.hour), self.get_cfg().base_load_w)
+
+    def day_kwh(self, offset: int, now: float | None = None) -> float:
+        tz = ZoneInfo(self.get_tz())
+        day = (datetime.fromtimestamp(now or time.time(), tz) + timedelta(days=offset)).date()
+        return round(sum(self.power_at(b) for b in self.raw
+                         if datetime.fromtimestamp(b, tz).date() == day) / 1000, 2)
+
+    def hours(self, now: float | None = None, span_h: int = 48) -> list[tuple[int, float, float]]:
+        now = now or time.time()
+        start = int(now) // 3600 * 3600
+        return [(b, self.power_at(b), self.load_at(b)) for b in range(start, start + span_h * 3600, 3600)]
+
+    def plan(self, now: float | None = None) -> dict:
+        now = now or time.time()
+        return plan_battery(self.hours(now), now, ZoneInfo(self.get_tz()), self.get_cfg().safety_pct / 100.0)
+
+    def status(self, now: float | None = None) -> dict:
+        now = now or time.time()
+        cfg = self.get_cfg()
+        tz = ZoneInfo(self.get_tz())
+        start = datetime.fromtimestamp(now, tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        t0 = int(start.timestamp())
+        series = [{"t": b, "pv_w": round(self.power_at(b)), "load_w": round(self.load_at(b))}
+                  for b in range(t0, t0 + 48 * 3600, 3600)] if self.raw else []
+        return {
+            "enabled": cfg.enabled, "fetched": self.fetched, "error": self.error,
+            "factor": self.factor, "calib_hours": self.calib_hours,
+            "today_kwh": self.day_kwh(0, now) if self.raw else None,
+            "tomorrow_kwh": self.day_kwh(1, now) if self.raw else None,
+            "remaining_kwh": round(sum(self.power_at(b) * (1.0 if b >= now else (b + 3600 - now) / 3600)
+                                       for b in self.raw if b + 3600 > now
+                                       and datetime.fromtimestamp(b, tz).date() == start.date()) / 1000, 2)
+            if self.raw else None,
+            "plan": self.plan(now) if self.raw else None,
+            "series": series,
+            "attribution": "Wetterdaten: Open-Meteo.com (CC BY 4.0)",
+        }
+
+
+def soc_from_wh(wh: float, capacity_wh: float) -> float:
+    return wh / capacity_wh * 100.0 if capacity_wh > 0 else math.inf

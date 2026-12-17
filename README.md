@@ -403,6 +403,30 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
 
+### PV-Prognose (Regelung → PV-Prognose)
+
+Aus der **Adresse** (Suche über OpenStreetMap/Nominatim, gespeichert werden nur die Koordinaten) und den
+**Dachflächen** (kWp, Neigung, Ausrichtung: 0° = Süd, −90° = Ost, 90° = West) rechnet das EMS stündlich eine
+PV-Prognose für heute und morgen. Wetterdaten: [Open-Meteo](https://open-meteo.com) (Einstrahlung auf die
+geneigte Fläche und Temperatur, CC BY 4.0, ohne Schlüssel).
+
+* **Kalibrierung:** Die Prognose wird mit der gemessenen PV-Erzeugung der letzten 14 Tage verglichen
+  (Faktor 0,5–1,5). Abgeregelte Stunden ziehen den Faktor nicht nach unten.
+* **Verbrauchsprofil:** durchschnittlicher Hausverbrauch je Stunde, getrennt nach Werktag und Wochenende
+  (letzte 14 Tage). Gerechnet wird mit dem **Überschuss** = Prognose − Verbrauch, damit der Eigenbedarf
+  möglichst vollständig gedeckt bleibt.
+* **Netzladen anpassen:** Bei günstigem Tarif wird nur so weit aus dem Netz geladen, wie der Verbrauch bis zum
+  nächsten PV-Überschuss braucht, und Platz für den erwarteten Überschuss freigehalten – höchstens bis
+  „Netzladen bis SOC“.
+* **Laden verzögern (sonnige Tage):** Solange der restliche Überschuss des Tages die Speicherlücke plus Reserve
+  sicher füllt, lädt der Speicher nur Einspeisung über der Einspeisegrenze – weniger Abregelung zu Mittag,
+  abends trotzdem voll.
+* „Mit diesem Anteil der Prognose planen“ (Standard 80 %) macht die Planung vorsichtig.
+* Für beide Anpassungen muss beim Speicher die **Kapazität** eingetragen sein.
+
+Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
+API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.
+
 ## Home Assistant
 
 Das EMS meldet sich per **MQTT Discovery** in Home Assistant an – ohne YAML und ohne eigene Integration.

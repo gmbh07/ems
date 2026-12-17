@@ -152,7 +152,7 @@ function LineChart({ series, height = 260, unit = "W", range }) {
       axes: [{ ...axis, values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min) || 1;
         return vals.map(v => { const d = new Date(v * 1000); return span > 800 * 86400 ? String(d.getFullYear()) : span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`) }],
       series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : unit === "€" ? new Date(v * 1000).toLocaleDateString("de-DE", { month: "2-digit", year: "numeric" }) : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
-        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: false, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
+        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
     };
     plot.current?.destroy();
     plot.current = new uPlot(opts, [ts, ...cols], ref.current);
@@ -315,7 +315,7 @@ const SETTINGS = {
     ["tariff_manual", "Niedertarifzeiten", "text", { placeholder: "22:00-06:00", help: "mehrere mit Komma trennen, z. B. 22:00-06:00, 13:00-15:00", show: d => d.mode === "self_consumption" && d.tariff === "manual" }],
     ["grid_charge_hours", "Aus dem Netz laden in den günstigsten", "num", { unit: "h", help: "Anzahl der billigsten Stunden in den nächsten 24 h; 0 = nur Preisgrenze", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
     ["grid_charge_max_price_ct", "… oder wenn Preis höchstens", "num", { unit: "ct/kWh", show: d => d.mode === "self_consumption" && d.tariff?.startsWith("awattar") }],
-    ["grid_charge_target_soc", "Netzladen bis SOC", "num", { unit: "%", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
+    ["grid_charge_target_soc", "Netzladen bis SOC", "num", { unit: "%", help: "mit PV-Prognose wird ggf. weniger geladen (Platz für Sonnenstrom)", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
     ["grid_charge_power_w", "Ladeleistung aus dem Netz", "num", { unit: "W", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
   ] },
   economy: { title: "Investitionen und Annahmen", fields: [
@@ -346,6 +346,17 @@ const SETTINGS = {
     ["grid_export.add_ct", "Einspeisung: Aufschlag", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: "z. B. Netzentgelte, Abgaben, Händleraufschlag – wird zum ermittelten Preis addiert", show: d => d.grid_export?.source !== "fixed" }],
     ["check_hours", "Links prüfen alle", "num", { unit: "h", help: "Ändert sich der Preis, gilt der neue ab dem Tag der Prüfung; vergangene Tage behalten ihren Preis" }],
     ["currency", "Währung", "text"],
+  ] },
+  forecast: { title: "PV-Prognose", fields: [
+    ["enabled", "PV-Prognose aktivieren", "bool", { help: "Wetterdaten von Open-Meteo, stündlich aktualisiert" }],
+    ["efficiency_pct", "Systemwirkungsgrad", "num", { unit: "%", nullable: false, help: "Verluste durch Wechselrichter, Kabel, Verschmutzung; üblich 80–90 %", show: d => d.enabled }],
+    ["ac_limit_kw", "Wechselrichter-Leistung gesamt", "num", { unit: "kW", help: "Prognose wird darauf begrenzt; leer = keine Grenze", show: d => d.enabled }],
+    ["calibrate", "An gemessener PV-Erzeugung angleichen (letzte 14 Tage)", "bool", { show: d => d.enabled }],
+    ["base_load_w", "Grundverbrauch ohne Messdaten", "num", { unit: "W", nullable: false, help: "gilt, bis genug Verbrauchsdaten aufgezeichnet sind; danach zählt der durchschnittliche Verbrauch je Stunde (Werktag/Wochenende)", show: d => d.enabled }],
+    ["safety_pct", "Mit diesem Anteil der Prognose planen", "num", { unit: "%", nullable: false, help: "unter 100 % = vorsichtig, damit der Eigenbedarf auch bei schlechterem Wetter gedeckt bleibt", show: d => d.enabled }],
+    ["adapt_grid_charge", "Netzladen an Prognose und Verbrauch anpassen", "bool", { help: "lädt aus dem Netz nur so weit, wie der Verbrauch bis zum nächsten PV-Überschuss braucht, und hält Platz für den erwarteten Überschuss frei (höchstens bis „Netzladen bis SOC“)", show: d => d.enabled }],
+    ["adapt_charge_delay", "Laden an sonnigen Tagen verzögern", "bool", { help: "solange der restliche Überschuss des Tages den Speicher sicher füllt, geht der Strom zuerst ins Netz bzw. lädt nur über der Einspeisegrenze – weniger Abregelung zu Mittag", show: d => d.enabled }],
+    ["delay_margin_pct", "… Reserve", "num", { unit: "%", nullable: false, help: "Überschuss muss die Speicherlücke um so viel übersteigen", show: d => d.enabled && d.adapt_charge_delay }],
   ] },
   external: { title: "Externe Vorgaben", fields: [
     ["timeout_s", "Vorgabe gilt für", "num", { unit: "s", help: "danach greift das Rückfallverhalten" }],
@@ -422,6 +433,7 @@ function Overview({ user }) {
   const [st] = usePoll(() => api("/api/status"), 2000);
   const [today] = usePoll(() => api("/api/energy?group=hour"), 60000);
   const [hist] = usePoll(() => api(`/api/history?keys=site:pv,site:grid,site:battery,site:home&start=${isoLocal(startOf(new Date(), "day"))}`), 60000);
+  const [fc] = usePoll(() => api("/api/forecast").catch(() => null), 300000);
   if (!st) return html`<p class="muted">Lade …</p>`;
   const s = st.site, admin = user.role === "admin";
   const devs = st.devices;
@@ -429,6 +441,8 @@ function Overview({ user }) {
   const limits = Object.entries(st.flex?.limits || {});
   const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
   const series = hist ? Object.entries(hist.series).map(([k, v]) => ({ key: k.slice(5), label: METRIC[k.slice(5)], t: v.t, v: v.avg })) : [];
+  const fcDay = fc?.enabled ? fc.series.filter(x => x.t < +addUnit(startOf(new Date(), "day"), "day", 1) / 1000) : [];
+  if (fcDay.length && series.length) series.push({ key: "pv", label: "PV-Prognose", t: fcDay.map(x => x.t + 1800), v: fcDay.map(x => x.pv_w), dash: [6, 4], span: true });
   return html`
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
     ${s.grid_power == null && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid") ? "der Netzzähler antwortet nicht." : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
@@ -443,6 +457,8 @@ function Overview({ user }) {
         <div class="sub">davon Wallbox ${W(s.ev_power)}, Heizstab ${W(s.heater_power)}</div></div>
       ${st.tariff?.price_ct != null && html`<div class="tile"><div class="label">Strompreis jetzt</div><div class="value">${nf1.format(st.tariff.price_ct)} ct</div>
         <div class="sub">${st.tariff.cheap_now ? "günstige Stunde – Netzladen erlaubt" : st.tariff.min_ct != null ? `heute ab ${nf1.format(st.tariff.min_ct)} ct/kWh` : ""}</div></div>`}
+      ${fc?.enabled && fc.today_kwh != null && html`<div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Prognose</div><div class="value">${nf1.format(fc.today_kwh)} kWh</div>
+        <div class="sub">heute noch ${nf1.format(fc.remaining_kwh)} kWh · morgen ${nf1.format(fc.tomorrow_kwh)} kWh</div></div>`}
       ${today && html`<div class="tile"><div class="label">Autarkie heute</div><div class="value">${pct(today.kpi.self_sufficiency)}</div>
         <div class="sub">PV ${kWh(today.site.pv)} · Bezug ${kWh(today.site.grid_import)}</div></div>`}
     </div>
@@ -938,12 +954,77 @@ function Integrations() {
 }
 
 // ---------------------------------------------------------------------- Regelung / Einstellungen
+// ====================================================================== PV-Prognose
+const AZ = [[-90, "Ost"], [-45, "Südost"], [0, "Süd"], [45, "Südwest"], [90, "West"], [180, "Nord"]];
+function ForecastSetup({ d, setD }) {
+  const [q, setQ] = useState(d.address || "");
+  const [hits, setHits] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setQ(d.address || ""), [d.address]);
+  const search = async () => {
+    setBusy(true);
+    try { const r = await api("/api/forecast/geocode", { method: "POST", body: { address: q } }); setHits(r.results); if (r.results.length === 1) pick(r.results[0]); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const pick = (h) => { setD({ ...d, address: q, latitude: h.lat, longitude: h.lon }); setHits(null); };
+  const planes = d.planes || [];
+  const upd = (i, k, v) => setD({ ...d, planes: planes.map((p, j) => j === i ? { ...p, [k]: v } : p) });
+  const num = (v) => v === "" ? 0 : Number(v);
+  if (!d.enabled) return null;
+  return html`<h3 class="small" style="margin-top:12px">Standort</h3>
+    <div class="row"><input aria-label="Adresse" style="flex:1;min-width:220px" value=${q} placeholder="Straße Hausnummer, PLZ Ort"
+        onInput=${e => setQ(e.target.value)} onKeyDown=${e => e.key === "Enter" && search()} />
+      <button disabled=${busy || q.trim().length < 3} onClick=${search}>${busy ? "Suche …" : "Adresse suchen"}</button></div>
+    ${hits && hits.length > 1 && html`<div class="card" style="margin:8px 0;padding:8px">${hits.map(h => html`<div><button class="ghost small" onClick=${() => pick(h)}>${h.name}</button></div>`)}</div>`}
+    <div class="fields"><label class="f"><span>Breitengrad</span><input type="number" step="any" aria-label="Breitengrad" value=${d.latitude ?? ""} onInput=${e => setD({ ...d, latitude: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+      <label class="f"><span>Längengrad</span><input type="number" step="any" aria-label="Längengrad" value=${d.longitude ?? ""} onInput=${e => setD({ ...d, longitude: e.target.value === "" ? null : Number(e.target.value) })} /></label></div>
+    <p class="muted small">Die Adresse wird nur zur Suche an OpenStreetMap (Nominatim) gesendet; gespeichert werden die Koordinaten. ${d.latitude != null && html`<a href=${`https://www.openstreetmap.org/?mlat=${d.latitude}&mlon=${d.longitude}#map=17/${d.latitude}/${d.longitude}`} target="_blank" rel="noopener">Auf der Karte prüfen</a>`}</p>
+    <h3 class="small" style="margin-top:12px">Dachflächen</h3>
+    <div class="scroll"><table><thead><tr><th>Bezeichnung</th><th class="r">kWp</th><th class="r">Neigung °</th><th>Ausrichtung</th><th></th></tr></thead><tbody>
+      ${planes.map((p, i) => html`<tr>
+        <td><input aria-label="Bezeichnung" value=${p.name} onInput=${e => upd(i, "name", e.target.value)} /></td>
+        <td class="r"><input type="number" aria-label="kWp" style="width:6em" min="0" step="0.01" value=${p.kwp} onInput=${e => upd(i, "kwp", num(e.target.value))} /></td>
+        <td class="r"><input type="number" aria-label="Neigung" style="width:5em" min="0" max="90" value=${p.tilt} onInput=${e => upd(i, "tilt", num(e.target.value))} /></td>
+        <td><select aria-label="Ausrichtung" value=${AZ.some(a => a[0] === p.azimuth) ? p.azimuth : "x"} onChange=${e => e.target.value !== "x" && upd(i, "azimuth", Number(e.target.value))}>
+            ${AZ.map(([v, l]) => html`<option value=${v}>${l} (${v}°)</option>`)}${!AZ.some(a => a[0] === p.azimuth) && html`<option value="x">${p.azimuth}°</option>`}</select>
+          <input type="number" aria-label="Azimut" style="width:5em;margin-left:4px" min="-180" max="180" value=${p.azimuth} title="0 = Süd, -90 = Ost, 90 = West" onInput=${e => upd(i, "azimuth", num(e.target.value))} /></td>
+        <td class="r"><button class="ghost small" title="Fläche löschen" onClick=${() => confirm(`Fläche „${p.name}“ löschen?`) && setD({ ...d, planes: planes.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
+    </tbody></table></div>
+    <div class="row" style="margin:8px 0"><button onClick=${() => setD({ ...d, planes: [...planes, { name: planes.length ? `Fläche ${planes.length + 1}` : "Dach", kwp: 0, tilt: 30, azimuth: 0 }] })}>+ Dachfläche</button>
+      <span class="muted small">Ausrichtung: 0° = Süd, −90° = Ost, 90° = West. Ost/West-Dächer als zwei Flächen anlegen.</span></div>`;
+}
+
+function ForecastCard({ admin }) {
+  const [f, reload] = usePoll(() => api("/api/forecast"), 60000);
+  const [busy, setBusy] = useState(false);
+  if (!f || !f.enabled) return null;
+  const refresh = async () => { setBusy(true); try { await api("/api/forecast/refresh", { method: "POST" }); toast("Prognose aktualisiert"); reload(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const t = f.series.map(x => x.t + 1800);
+  const series = f.series.length ? [{ key: "pv", label: "PV-Prognose", t, v: f.series.map(x => x.pv_w), span: true },
+    { key: "home", label: "Ø Verbrauch", t, v: f.series.map(x => x.load_w), dash: [6, 4], span: true }] : [];
+  const c = f.control, p = f.plan;
+  return html`<div class="card"><h2>PV-Prognose</h2>
+    ${f.error && html`<div class="alert warn">${f.error}</div>`}
+    ${f.today_kwh != null ? html`<div class="tiles">
+      <div class="tile"><div class="label">Heute</div><div class="value">${nf1.format(f.today_kwh)} kWh</div><div class="sub">noch ${nf1.format(f.remaining_kwh)} kWh</div></div>
+      <div class="tile"><div class="label">Morgen</div><div class="value">${nf1.format(f.tomorrow_kwh)} kWh</div><div class="sub">${f.calib_hours ? `Korrektur ×${nf2.format(f.factor)} (${f.calib_hours} h gemessen)` : "noch nicht kalibriert"}</div></div>
+      ${p && html`<div class="tile"><div class="label">Überschuss über Verbrauch</div><div class="value">${kWh(p.remaining_surplus)}</div><div class="sub">heute noch · nächster Tag ${kWh(p.next_surplus)}</div></div>`}
+    </div>` : html`<p class="muted">Noch keine Prognose – Standort und Dachflächen eintragen und speichern.</p>`}
+    <${LineChart} series=${series} height=${220} range=${[+startOf(new Date(), "day"), +addUnit(startOf(new Date(), "day"), "day", 2)]} />
+    ${c && html`<p class="small" style="margin-top:8px"><strong>Auswirkung auf die Regelung:</strong>
+      ${c.capacity_missing ? html` <span class="muted">Speicherkapazität fehlt – bitte beim Speicher (Geräte → Bearbeiten) die Kapazität eintragen.</span>` : html`
+      Netzladen bis ${pct(c.grid_charge_target_soc)} · Bedarf bis zum nächsten Überschuss ${kWh(p?.bridge_need)}${c.delay ? " · Laden wird verzögert" : ""}`}</p>`}
+    <div class="row" style="margin-top:8px">${admin && html`<button disabled=${busy} onClick=${refresh}>${busy ? "Lade …" : "Jetzt aktualisieren"}</button>`}
+      <span class="muted small">${f.fetched ? `Stand ${new Date(f.fetched * 1000).toLocaleString("de-DE")} · ` : ""}${f.attribution}</span></div></div>`;
+}
+
 function Control() {
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
   if (!s) return html`<p class="muted">Lade …</p>`;
   return html`<h1>Regelung</h1>
     <p class="muted">Wallboxen, Heizstäbe und Schalter werden im jeweiligen Gerät eingestellt (Geräte → Bearbeiten). Lastgrenzen legt man am Zähler fest.</p>
     <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>
+    <div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`} /><${ForecastCard} admin=${true} /></div>
     <div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload}
       extra=${(d, setD) => Object.keys(PRICE_NAME).filter(k => d[k]?.source === "url").map(k => html`<${PricePicker} key=${k} name=${PRICE_NAME[k]} src=${d[k]}
         onPick=${c => setD({ ...d, [k]: { ...d[k], pick_heading: c?.heading ?? null, pick_context: c?.context ?? null, pick_index: c?.index ?? null, ...(c ? { pattern: null, anchor: null } : {}) } })} />`)} /><${PriceCard} /></div>`;
