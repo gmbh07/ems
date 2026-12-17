@@ -29,7 +29,21 @@ SUNSPEC_BASES = (40000, 0, 50000)
 MODBUS_PORTS = (502, 1502)
 
 
+_SUBNET_CACHE: tuple[float, list[str]] = (0.0, [])
+
+
 def local_subnets() -> list[str]:
+    """Netze aller eigenen Schnittstellen (zwischengespeichert, da der Status jede Sekunde abgefragt wird)."""
+    global _SUBNET_CACHE
+    now = time.monotonic()
+    if _SUBNET_CACHE[1] and now - _SUBNET_CACHE[0] < 60:
+        return list(_SUBNET_CACHE[1])
+    nets = _detect_subnets()
+    _SUBNET_CACHE = (now, nets)
+    return list(nets)
+
+
+def _detect_subnets() -> list[str]:
     """Netze aller eigenen Schnittstellen (je höchstens /24 um die eigene Adresse)."""
     nets: set[str] = set()
     try:                                       # alle Schnittstellen, auch weitere VLANs der VM
@@ -141,10 +155,15 @@ class Discovery:
         if self.running:
             raise RuntimeError("Suche läuft bereits")
         hosts = _hosts(target)
+        loop = asyncio.get_running_loop()      # vor dem Umschalten auf "läuft" prüfen
         self.running, self.progress, self.results, self.error = True, 0.0, [], None
         self.started, self.target = time.time(), target.strip()
+        try:
+            self._task = loop.create_task(self._run(hosts, extra_ports or []))
+        except Exception:
+            self.running = False
+            raise
         self._remember(self.target)
-        self._task = asyncio.create_task(self._run(hosts, extra_ports or []))
 
     async def _run(self, hosts: list[str], extra_ports: list[int]) -> None:
         try:

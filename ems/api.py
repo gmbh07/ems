@@ -321,11 +321,12 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     # ------------------------------------------------------------------ Discovery
     @app.get("/api/discovery", dependencies=[Depends(admin)])
-    def discovery_status():
+    async def discovery_status():
         return ems.discovery.status()
 
+    # async: die Suche wird als Task im Event-Loop gestartet (nicht im Thread-Pool)
     @app.post("/api/discovery", dependencies=[Depends(admin)])
-    def discovery_start(body: DiscoveryIn):
+    async def discovery_start(body: DiscoveryIn):
         try:
             ems.discovery.start(body.target, body.ports)
         except (ValueError, RuntimeError) as exc:

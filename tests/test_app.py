@@ -220,3 +220,20 @@ async def test_confirm_unverified_profile(client, ems):
     assert (await client.put(f"/api/devices/{dev['id']}", json={"config": cfg}, headers=H)).status_code == 200
     dev = next(d for d in (await client.get("/api/devices")).json() if d["id"] == dev["id"])
     assert not dev["config"].get("values_confirmed")
+
+
+async def test_discovery_start_via_api_with_several_networks(client):
+    """Start über die API (Event-Loop) – früher blieb die Suche bei 0 % hängen."""
+    await login_admin(client)
+    r = await client.post("/api/discovery", json={"target": "127.0.0.1/32, 127.0.0.2-3"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["running"] is True
+    for _ in range(50):
+        await asyncio.sleep(0.2)
+        s = (await client.get("/api/discovery")).json()
+        if not s["running"]:
+            break
+    assert s["running"] is False and s["progress"] == 1.0 and s["error"] is None
+    # ungültige Eingabe: Fehlermeldung, Suche bleibt startbar
+    assert (await client.post("/api/discovery", json={"target": "192.168.1.0/16"}, headers=H)).status_code == 400
+    assert (await client.get("/api/discovery")).json()["running"] is False

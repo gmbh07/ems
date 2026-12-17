@@ -637,7 +637,8 @@ function DiscoveryStep({ catalog, onPick, onManual }) {
   const [st, setSt] = useState(null);
   const [target, setTarget] = useState("");
   useEffect(() => { api("/api/discovery").then(s => { setSt(s); setTarget(t => t || s.target || s.subnets[0] || ""); }).catch(() => {}); }, []);
-  useEffect(() => { if (!st?.running) return; const t = setTimeout(() => api("/api/discovery").then(setSt), 1000); return () => clearTimeout(t); }, [st]);
+  // Abfrage läuft weiter, auch wenn eine einzelne Anfrage fehlschlägt
+  useEffect(() => { if (!st?.running) return; const t = setTimeout(() => api("/api/discovery").then(setSt).catch(() => setSt(s => ({ ...s }))), 1000); return () => clearTimeout(t); }, [st]);
   const start = async () => { try { setSt(await api("/api/discovery", { method: "POST", body: { target } })); } catch (e) { toast(e.message, true); } };
   const chips = st ? [...new Set([...(st.subnets || []), ...(st.recent || [])])] : [];
   const addChip = (c) => setTarget(t => { const parts = t.split(/[,; ]+/).filter(Boolean); return parts.includes(c) ? t : [...parts, c].join(", "); });
