@@ -139,9 +139,13 @@ class Discovery:
             self.running = False
 
     def _add(self, host, port, unit_id, driver, name, kind, detail="") -> None:
-        if any(r["host"] == host and r["port"] == port and r["unit_id"] == unit_id and r["driver"] == driver
-               for r in self.results):
+        same = [r for r in self.results if r["host"] == host and r["port"] == port and r["unit_id"] == unit_id]
+        if any(r["driver"] == driver for r in same):
             return
+        hint = "Solar API gefunden"
+        if detail.startswith(hint) and same:
+            return                                   # per Modbus schon genauer erkannt
+        self.results = [r for r in self.results if not (r in same and r["detail"].startswith(hint))]
         self.results.append({"host": host, "port": port, "unit_id": unit_id, "driver": driver,
                              "name": name, "kind": kind, "detail": detail})
 
@@ -152,7 +156,8 @@ class Discovery:
             for unit in SUNSPEC_UNITS:
                 hit = await self._sunspec(conn, unit)
                 if hit:
-                    self._add(host, port, unit, "sunspec", hit["name"], hit["kind"], hit["detail"])
+                    self._add(host, port, unit, hit.get("driver", "sunspec"), hit["name"], hit["kind"],
+                              hit["detail"])
             if port == 502:
                 for pid, prof in list_profiles(self.profile_dirs).items():
                     for probe in prof.get("discovery") or []:
@@ -191,7 +196,11 @@ class Discovery:
                     if mid in (124, 802):
                         kind = "hybrid"
                     addr += 2 + ln
-                return {"name": f"{vendor} {model}".strip() or "SunSpec-Gerät", "kind": kind,
+                driver = "sunspec"
+                if "fronius" in vendor.lower():
+                    driver = ("fronius_smart_meter" if kind == "meter" else
+                              "fronius_gen24" if "gen24" in model.lower().replace(" ", "") else "fronius_symo")
+                return {"name": f"{vendor} {model}".strip() or "SunSpec-Gerät", "kind": kind, "driver": driver,
                         "detail": f"SunSpec, Unit {unit}"}
             except Exception:
                 return {"name": "SunSpec-Gerät", "kind": "inverter", "detail": f"SunSpec, Unit {unit}"}
@@ -247,7 +256,7 @@ class Discovery:
                     if r2.status_code == 200 and (r2.json().get("Body", {}).get("Data") or {}):
                         self._add(host, 80, None, "fronius_ohmpilot_solarapi", "Fronius Ohmpilot (Solar API)",
                                   "heater", "nur Anzeige – Steuerung über Modbus-Profil")
-                    self._add(host, 502, 1, "sunspec", "Fronius Wechselrichter", "inverter",
+                    self._add(host, 502, 1, "fronius_symo", "Fronius Wechselrichter", "inverter",
                               "Solar API gefunden – Modbus TCP (SunSpec) im Wechselrichter aktivieren")
             except Exception:
                 pass

@@ -10,6 +10,9 @@ Unterstützt (sofern vom Gerät angeboten):
   160      Multiple MPPT (PV-Strings; bei Fronius Gen24 auch Batterie-Lade-/Entlade-Module)
   201-204  Zähler (Integer + SF), 211-214 Zähler (Float)
 
+Bei Fronius (Symo/Primo mit Datamanager, Symo/Primo GEN24 Plus) ist im Float-Modus nur das Wechselrichter-
+und Zählermodell float; 120-124 und 160 bleiben int+SF – beides wird hier passend gelesen.
+
 Typische Geräte: Fronius (Symo, Primo, Gen24, Smart Meter an Unit 200), SolarEdge,
 SMA (Unit 126), Kostal Plenticore (Port 1502, Unit 71), KACO, ABB/FIMER, Huawei-SunSpec-Firmware.
 """
@@ -56,7 +59,7 @@ class SunSpecDriver(Driver):
         self.unit_id = unit_id
         self.models: dict[int, tuple[int, int]] = {}  # id -> (Startadresse der Daten, Länge)
         self.base: int | None = None
-        self.revert_s = int(self.options.get("revert_timeout_s", 300))  # Gerät hebt Vorgabe nach x s selbst auf
+        self.revert_s = int(self.options.get("revert_timeout_s") or 300)  # Gerät hebt Vorgabe nach x s selbst auf
         self.storage_wcha_max: float | None = None
         self._storage_sf: dict[str, int] = {}
         self._limit_sf: int = 0
@@ -114,11 +117,21 @@ class SunSpecDriver(Driver):
                 out["energy_total_wh"] = wh
                 out["pv_power"] = _scaled(regs, 29, 30)
                 out["temperature"] = _scaled(regs, 31, 35) if len(regs) > 35 else None
+                out["frequency"] = _scaled(regs, 14, 15, "u16")
+                for i, ph in enumerate(("l1", "l2", "l3")):
+                    out[f"current_{ph}"] = _scaled(regs, 1 + i, 4, "u16")
+                    out[f"voltage_{ph}"] = _scaled(regs, 8 + i, 11, "u16")
+                out["status"] = None if len(regs) <= 36 or regs[36] == 0xFFFF else regs[36]
             else:
                 out["ac_power"] = decode(regs[20:22], "f32")
                 out["energy_total_wh"] = decode(regs[30:32], "f32")
                 out["pv_power"] = decode(regs[36:38], "f32")
                 out["temperature"] = decode(regs[38:40], "f32") if len(regs) >= 40 else None
+                out["frequency"] = decode(regs[22:24], "f32")
+                for i, ph in enumerate(("l1", "l2", "l3")):
+                    out[f"current_{ph}"] = decode(regs[2 + 2 * i:4 + 2 * i], "f32")
+                    out[f"voltage_{ph}"] = decode(regs[14 + 2 * i:16 + 2 * i], "f32")
+                out["status"] = None if len(regs) <= 46 or regs[46] == 0xFFFF else regs[46]
 
         if 120 in self.models:
             start, _ = self.models[120]
@@ -145,17 +158,29 @@ class SunSpecDriver(Driver):
         meter = next((m for m in METER_INT + METER_FLOAT if m in self.models), None)
         if meter:
             start, length = self.models[meter]
-            regs = await self.conn.read(start, min(length, 53), self.unit_id)
+            regs = await self.conn.read(start, min(length, 53 if meter in METER_INT else 68), self.unit_id)
             if meter in METER_INT:
                 w = _scaled(regs, 16, 20)
+                out["frequency"] = _scaled(regs, 14, 15)
                 for i, ph in enumerate(("l1", "l2", "l3")):
                     out[f"current_{ph}"] = _scaled(regs, 1 + i, 4)
+                    out[f"voltage_{ph}"] = _scaled(regs, 6 + i, 13)
                     out[f"power_{ph}"] = _scaled(regs, 17 + i, 20)
                 if len(regs) >= 53:
                     out["energy_export_wh"] = _scaled(regs, 36, 52, "acc32")
                     out["energy_import_wh"] = _scaled(regs, 44, 52, "acc32")
             else:
+                # Modelle 211-213: A(0) AphA-C(2,4,6) PhV(8) PhVphA-C(10,12,14) ... Hz(24) W(26) WphA-C(28,30,32)
+                # ... TotWhExp(58) ... TotWhImp(66), jeweils float32
                 w = decode(regs[26:28], "f32")
+                out["frequency"] = decode(regs[24:26], "f32")
+                for i, ph in enumerate(("l1", "l2", "l3")):
+                    out[f"current_{ph}"] = decode(regs[2 + 2 * i:4 + 2 * i], "f32")
+                    out[f"voltage_{ph}"] = decode(regs[10 + 2 * i:12 + 2 * i], "f32")
+                    out[f"power_{ph}"] = decode(regs[28 + 2 * i:30 + 2 * i], "f32")
+                if len(regs) >= 68:
+                    out["energy_export_wh"] = decode(regs[58:60], "f32")
+                    out["energy_import_wh"] = decode(regs[66:68], "f32")
             # SunSpec-Zähler: + = Bezug (Zähler am Einspeisepunkt). Sonst Vorzeichen umkehren.
             out["power"] = w
             out["grid_power"] = w
@@ -225,6 +250,8 @@ class SunSpecDriver(Driver):
         # OutWRte(10), InWRte(11), WinTms(12), RvrtTms(13)
         await self.conn.write(start + 10, encode(out_rte / sf, "i16") + encode(in_rte / sf, "i16")
                               + [0, self.revert_s], self.unit_id)
+        if pct > 0 and self.options.get("allow_grid_charge"):
+            await self.conn.write(start + 15, [1], self.unit_id)  # ChaGriSet = GRID (Laden aus dem Netz erlaubt)
         await self.conn.write(start + 3, [3], self.unit_id)  # StorCtl_Mod: Lade- und Entladegrenze aktiv
 
 

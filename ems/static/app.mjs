@@ -541,7 +541,7 @@ function deviceFields(kind, entry, devices, selfId) {
     ["host", "IP-Adresse / Hostname", "text", { placeholder: "192.168.1.50" }],
     ["port", "Port", "num", { placeholder: String(entry?.port || "") }],
     ...(modbus ? [["unit_id", "Modbus Unit-ID", "num", { placeholder: String(entry?.unit_id ?? 1) }]] : []),
-    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help }]),
+    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "bool" ? "bool" : p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help }]),
   ];
   const by = {
     inverter: [["rated_power_w", "Nennleistung überschreiben", "num", { unit: "W" }], ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],

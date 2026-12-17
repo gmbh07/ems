@@ -17,10 +17,53 @@ SUNSPEC_ENTRY = {
     "params": {}, "phase_switch": False, "controls": ["pv_limit", "battery_power"],
 }
 
+# Herstellerspezifische Einträge, die den SunSpec-Treiber mit passenden Voreinstellungen nutzen.
+# Modelltyp "float" (111-113, 211-213) und "int+SF" (101-103, 201-203) werden automatisch erkannt.
+_FRONIUS_SRC = "Fronius Modbus TCP & RTU / SunSpec-Dokumentation"
+SUNSPEC_VARIANTS: dict[str, dict] = {
+    "fronius_symo": {
+        "name": "Symo / Primo / Eco (Datamanager, SunSpec)", "vendor": "Fronius", "kind": "inverter",
+        "port": 502, "unit_id": 1, "controls": ["pv_limit"], "options": {"battery_control": False},
+        "params": {"revert_timeout_s": {"type": "int", "default": 300, "label": "Rückfallzeit der Vorgaben",
+                                        "help": "Sekunden; der Wechselrichter hebt Vorgaben danach selbst auf"}},
+        "hint": "Datamanager-Weboberfläche → Einstellungen → Modbus: Datenausgabe über Modbus = TCP, Port 502, "
+                "SunSpec Model Type = float (int+SF geht auch), 'Wechselrichter-Steuerung über Modbus' "
+                "einschalten (für die Leistungsbegrenzung). Unit-ID = Wechselrichter-Nummer (meist 1). "
+                "Der Fronius Smart Meter ist dann als eigenes Gerät mit Unit-ID 240 erreichbar.",
+    },
+    "fronius_gen24": {
+        "name": "Symo GEN24 Plus / Primo GEN24 Plus (SunSpec)", "vendor": "Fronius", "kind": "hybrid",
+        "port": 502, "unit_id": 1, "controls": ["pv_limit", "battery_power"], "options": {},
+        "params": {
+            "allow_grid_charge": {"type": "bool", "label": "Speicher darf aus dem Netz laden",
+                                  "help": "setzt ChaGriSet bei Ladevorgaben (z. B. günstiger Nachtstrom)"},
+            "revert_timeout_s": {"type": "int", "default": 300, "label": "Rückfallzeit der Vorgaben",
+                                 "help": "Sekunden; der Wechselrichter hebt Vorgaben danach selbst auf"},
+        },
+        "hint": "Web-Interface des Wechselrichters → Kommunikation → Modbus: 'Slave als Modbus TCP' ein, Port 502, "
+                "Zähleradresse 200, SunSpec Model Type = float, 'Wechselrichter-Steuerung' erlauben. "
+                "Für Batterievorgaben unter Energiemanagement keine widersprechenden Zeitpläne setzen; "
+                "Laden aus dem Netz nur, wenn dort erlaubt und unten freigegeben. "
+                "Den Smart Meter als eigenes Gerät mit Unit-ID 200 anlegen.",
+    },
+    "fronius_smart_meter": {
+        "name": "Smart Meter (über Wechselrichter, SunSpec)", "vendor": "Fronius", "kind": "meter",
+        "port": 502, "unit_id": 200, "controls": [], "options": {},
+        "hint": "IP-Adresse des Wechselrichters verwenden. Unit-ID 200 bei GEN24/Tauro, 240 bei Symo/Primo mit "
+                "Datamanager. Als Netzanschlusspunkt einsetzen, wenn der Zähler am Einspeisepunkt sitzt.",
+    },
+}
+
 
 def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
     """Alle Treiber mit Metadaten für die Geräteauswahl."""
     out = [SUNSPEC_ENTRY]
+    for name, v in SUNSPEC_VARIANTS.items():
+        out.append({
+            "id": name, "name": v["name"], "vendor": v["vendor"], "kind": v["kind"], "protocol": "modbus",
+            "port": v["port"], "unit_id": v["unit_id"], "verified": True, "source": _FRONIUS_SRC,
+            "hint": v["hint"], "params": v.get("params", {}), "phase_switch": False, "controls": v["controls"],
+        })
     for name, p in list_profiles(profile_dirs).items():
         d = p.get("defaults") or {}
         out.append({
@@ -46,10 +89,12 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
 def create_driver(cfg: DeviceConfig, pool: ConnectionPool, profile_dirs: list[str] | None = None) -> Driver:
     if cfg.driver in HTTP_DRIVERS:
         return HTTP_DRIVERS[cfg.driver]["cls"](cfg.host, cfg.port or HTTP_DRIVERS[cfg.driver]["port"], cfg.options)
-    if cfg.driver == "sunspec":
+    if cfg.driver == "sunspec" or cfg.driver in SUNSPEC_VARIANTS:
+        v = SUNSPEC_VARIANTS.get(cfg.driver, {})
         delay = (cfg.request_delay_ms or 0) / 1000
-        conn = pool.get(cfg.host, cfg.port or 502, cfg.timeout_s, delay)
-        return SunSpecDriver(conn, cfg.unit_id if cfg.unit_id is not None else 1, cfg.options)
+        conn = pool.get(cfg.host, cfg.port or v.get("port", 502), cfg.timeout_s, delay)
+        unit = cfg.unit_id if cfg.unit_id is not None else v.get("unit_id", 1)
+        return SunSpecDriver(conn, unit, {**v.get("options", {}), **(cfg.options or {})})
     profile = load_profile(find_profile(cfg.driver, profile_dirs))
     d = profile.get("defaults") or {}
     delay_ms = cfg.request_delay_ms if cfg.request_delay_ms is not None else d.get("request_delay_ms", 0)

@@ -48,8 +48,8 @@ Prometheus `/metrics`
 
 | Typ | Geräte |
 |---|---|
-| Wechselrichter / Hybrid | SunSpec mit Auto-Erkennung (Fronius, SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, Victron GX, Deye/Sunsynk |
-| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, SunSpec-Zähler (z. B. Fronius Smart Meter), Shelly Pro 3EM/EM |
+| Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, Victron GX, Deye/Sunsynk |
+| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
 | Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), go-eCharger (HTTP) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
 | Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
@@ -60,6 +60,19 @@ Vor dem Freischalten der Steuerung deshalb mit der aktuellen Modbus-Dokumentatio
 Der **Fronius Ohmpilot** wird wie in einer von Anwendern erprobten Loxone-Konfiguration angesteuert: Leistungsvorgabe
 in Register 40599 (int32, W) plus aktuelle Unixzeit in 40399 (uint64), beides per FC16 und alle 5 s wiederholt.
 Vom Hersteller ist das nicht dokumentiert. Eine parallele Ohmpilot-Regelung durch den Fronius-WR muss aus sein.
+
+### Fronius (Symo, GEN24 Plus)
+
+| | Symo / Primo / Eco (Datamanager) | Symo / Primo GEN24 Plus |
+|---|---|---|
+| Einstellung am Gerät | Datamanager → Modbus: *Datenausgabe über Modbus* = TCP, Port 502, *SunSpec Model Type* = **float**, *Wechselrichter-Steuerung über Modbus* ein | Web-Interface → Kommunikation → Modbus: *Slave als Modbus TCP* ein, Port 502, Zähleradresse 200, *SunSpec Model Type* = **float**, *Wechselrichter-Steuerung* erlauben |
+| Eintrag in der Geräteliste | Fronius · Symo / Primo / Eco (Unit-ID = WR-Nummer, meist 1) | Fronius · Symo GEN24 Plus / Primo GEN24 Plus (Unit-ID 1) |
+| Smart Meter | Fronius · Smart Meter, Unit-ID **240** | Fronius · Smart Meter, Unit-ID **200** |
+| Werte | AC-/PV-Leistung, Zählerstand, Ströme, Spannungen, Frequenz, Status, Temperatur (falls geliefert) | dazu Speicherleistung (Modell 160), Ladestand und Ladegrenzen (Modell 124) |
+| Steuerung | Leistungsbegrenzung (Modell 123) | Leistungsbegrenzung, Speicher laden/entladen (Modell 124); Laden aus dem Netz nur mit Freigabe im Assistenten |
+
+Im Float-Modus sind nur das Wechselrichter- (111–113) und das Zählermodell (211–213) float, die Modelle 120–124 und
+160 bleiben int+SF; beides wird automatisch erkannt. Die automatische Suche ordnet Fronius-Geräte selbst zu.
 
 ## Installation auf Proxmox (automatisch, mit Menü)
 
