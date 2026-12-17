@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -443,8 +443,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         key = zero_key(comm, month)
         if body.get("paid"):
             d = str(body.get("date") or datetime.now().date().isoformat())
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
-                raise HTTPException(400, "Datum im Format JJJJ-MM-TT")
+            try:
+                d = date.fromisoformat(d).isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) else ""
+            except ValueError:
+                d = ""
+            if not d:
+                raise HTTPException(400, "Ungültiges Datum (JJJJ-MM-TT)")
             paid[key] = d
         else:
             paid.pop(key, None)

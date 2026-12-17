@@ -1421,9 +1421,10 @@ function ZeroCard({ s, cur = "€", admin = false }) {
   const [rep, reload] = usePoll(() => api(`/api/economy/zero${year ? `?year=${year}` : ""}`), 0, [year]);
   useEffect(() => { reload(); }, [s]);
   useEffect(() => { if (rep && year && rep.years.length && !rep.years.includes(Number(year))) setYear(String(rep.years[0])); }, [rep]);
-  const setPaid = async (r, on) => {
+  // Abhaken ohne Datum = heutiges Datum; ein eingetragenes Datum markiert den Monat als bezahlt bzw. ändert das Datum
+  const setPaid = async (r, on, date = null) => {
     if (!on && !confirm(`${monthName(r.month + "-01")} (${r.community}) wieder als offen markieren?`)) return;
-    try { await api("/api/economy/zero/paid", { method: "PUT", body: { community: r.community, month: r.month, paid: on } }); reload(); }
+    try { await api("/api/economy/zero/paid", { method: "PUT", body: { community: r.community, month: r.month, paid: on, ...(date ? { date } : {}) } }); reload(); }
     catch (e) { toast(e.message, true); }
   };
   if (!rep || (!rep.rows.length && !rep.years.length)) return null;
@@ -1439,8 +1440,10 @@ function ZeroCard({ s, cur = "€", admin = false }) {
         ${rep.rows.filter(r => r.community === t.community).map(r => html`<tr><td>${monthName(r.month + "-01")}</td><td class="r">${nf3.format(r.kwh)}</td><td class="r">${r.share_pct != null ? `${nf1.format(r.share_pct)} %` : "–"}</td>
           <td class="r">${r.ct != null ? `${nf2.format(r.ct)} ct` : html`<span class="muted">—</span>`}</td><td class="r">${money(r.amount, cur)}</td><td class="r">${money(r.lost, cur)}</td>
           <td class="small">${r.basis === "Beleg" ? html`<span class="badge"><i class="dot good"></i>lt. Beleg</span> ${r.refs.join(", ")}` : html`<span class="badge"><i class="dot warn"></i>geschätzt</span>`}</td>
-          <td class="small"><label class="check" style="margin:0"><input type="checkbox" aria-label=${`${monthName(r.month + "-01")} bezahlt`} checked=${!!r.paid} disabled=${!admin} onChange=${e => setPaid(r, e.target.checked)} />
-            <span>${r.paid ? fmtDate(r.paid) : html`<span class="muted">offen</span>`}</span></label></td></tr>`)}
+          <td class="small"><div class="row" style="gap:6px;flex-wrap:nowrap"><input type="checkbox" aria-label=${`${monthName(r.month + "-01")} bezahlt`} checked=${!!r.paid} disabled=${!admin} onChange=${e => setPaid(r, e.target.checked)} />
+            ${admin ? html`<input type="date" style="width:auto" aria-label=${`${monthName(r.month + "-01")} bezahlt am`} title="Zahlungsdatum – leer lassen: Datum des Abhakens" value=${r.paid || ""}
+                onChange=${e => e.target.value && e.target.value !== r.paid && setPaid(r, true, e.target.value)} />${!r.paid && html`<span class="muted">offen</span>`}`
+              : html`<span>${r.paid ? fmtDate(r.paid) : html`<span class="muted">offen</span>`}</span>`}</div></td></tr>`)}
         <tr><th>Summe</th><th class="r">${nf3.format(t.kwh)}</th><th class="r">${t.share_pct != null ? `${nf1.format(t.share_pct)} %` : "–"}</th><th></th><th class="r">${money(t.amount, cur)}</th><th class="r">${money(t.lost, cur)}</th><th></th>
           <th class="small">${t.open_amount > 0 ? `offen ${money(t.open_amount, cur)}` : t.amount > 0 ? "alles bezahlt" : ""}</th></tr>
       </tbody></table></div>`)}
