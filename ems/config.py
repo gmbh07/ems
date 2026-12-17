@@ -391,6 +391,7 @@ class EnergyCommunity(BaseModel):
     import_fee_ct: float = Field(0.0, ge=0, le=50)          # Servicegebühr je bezogener kWh
     export_fee_ct: float = Field(0.0, ge=0, le=50)          # Servicegebühr je eingespeister kWh
     vat_pct: float = Field(0.0, ge=0, le=30)                # USt. auf Bezug und Gebühren (BEG meist 20 %, EEG oft 0)
+    export_vat_pct: float = Field(0.0, ge=0, le=30)         # USt. auf die Einspeisevergütung (z. B. 13 % pauschaliert, § 22 UStG)
     grid_saving_ct: float = Field(0.0, ge=0, le=100)        # Ersparnis Netzentgelte je bezogener kWh (EEG lokal/regional)
     annual_fee: float = Field(0.0, ge=0)                    # Mitgliedsbeitrag je Jahr
     portal_id: int | None = None                            # Gemeinschaft im EG-Austria-Portal

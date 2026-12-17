@@ -211,7 +211,7 @@ def community_amounts(c, m) -> tuple[float, float]:
     vat = c.vat_pct / 100
     paid_kwh = max(0.0, m.export_kwh - m.export_free_kwh)
     received = m.export_eur if m.export_eur is not None else \
-        paid_kwh * (c.export_ct - c.export_fee_ct * (1 + vat)) / 100
+        paid_kwh * (c.export_ct * (1 + c.export_vat_pct / 100) - c.export_fee_ct * (1 + vat)) / 100
     paid = m.import_eur if m.import_eur is not None else \
         m.import_kwh * (c.import_ct + c.import_fee_ct) * (1 + vat) / 100
     return received, paid

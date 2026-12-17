@@ -321,7 +321,9 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
 - **Energiegemeinschaften (EEG/BEG):** beliebig viele, je mit Mitgliedszeitraum, Preisen wie auf der Abrechnung
   (Einspeisung, Bezug, Servicegebühr je kWh, USt.), Netzentgelt-Ersparnis und Mitgliedsbeitrag. Je Monat werden
   Einspeisung an die Gemeinschaft (davon verschenkt, Tarif „Zero“), Gutschrift, Bezug und Kosten erfasst – von Hand
-  oder per **„Abrechnungen (PDF) einlesen“**: Gutschriften und Rechnungen im Layout von EG-Austria werden erkannt,
+  oder per **„Abrechnungen (PDF) einlesen“**: erkannt werden Monatsabrechnungen (Gutschrift bzw. Rechnung, z. B.
+  EG-Austria) und Sammelabrechnungen mit Zeilen „an EG“/„von EG“ je Monat (z. B. Quartalsabrechnungen mit
+  13 % pauschalierter USt. auf die Vergütung nach § 22 UStG – dafür gibt es das Feld „USt. auf Vergütung“);
   übernommen werden nur Monat, kWh, Preise, Beträge und Belegnummer (keine Namen, Adressen oder Zählpunkte; die
   PDF wird nicht gespeichert). Die gemessene Einspeisung bzw. der Bezug teilt sich auf: die Mengen der
   Gemeinschaften zählen mit deren Preisen, der Rest über den Tarif. Die Seite zeigt die Aufteilung je Monat und den

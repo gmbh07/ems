@@ -31,6 +31,33 @@ def pdf_text(data: bytes) -> str:
     return "\n".join((p.extract_text() or "") for p in reader.pages)
 
 
+LINE = re.compile(r"\b(an|von)\s+EG\s+(\d{2})\.(\d{2})\.(\d{4})\s*-\s*\d{2}\.\d{2}\.\d{4}\s+" + NUM + r"\s+" + NUM +
+                  r"\s+€\s*" + NUM + r"\s+(\d{1,2})\s*%\s+€\s*" + NUM)
+
+
+def parse_invoices(text: str) -> list[dict]:
+    """Alle Monatswerte einer Abrechnung. Zwei Layouts werden erkannt:
+    - Monatsabrechnung je Richtung (Gutschrift bzw. Rechnung, z. B. EG-Austria) → ein Eintrag;
+    - Sammelabrechnung mit Zeilen „an EG“/„von EG“ je Monat (z. B. Quartalsabrechnung) → je Monat und Richtung."""
+    lines = LINE.findall(text)
+    if not lines:
+        return [parse_invoice(text)]
+    name = _one(r"^\s*([^|\n]{3,80}?)\s*\|[^\n]*(?:ZVR|E-Mail)", text, re.MULTILINE) or ""
+    number = _one(r"Rechnungsnummer:?\s*([A-Z0-9][A-Z0-9-]{4,40})", text, 0)
+    out: dict[tuple[str, str], dict] = {}
+    for d, a, mo, y, qty, ct, _net, vat, gross in lines:
+        direction = "export" if d == "an" else "import"
+        e = out.setdefault((f"{y}-{mo}", direction), {
+            "community": name.strip(), "direction": direction, "month": f"{y}-{mo}", "full_month": a == "01",
+            "kwh": 0.0, "free_kwh": 0.0, "price_ct": None, "fee_ct": 0.0, "vat_pct": None, "export_vat_pct": None,
+            "total_eur": 0.0, "number": number})
+        e["kwh"] = round(e["kwh"] + _f(qty), 3)
+        e["total_eur"] = round(e["total_eur"] + abs(_f(gross)), 2)
+        e["price_ct"] = _f(ct)
+        e["vat_pct" if direction == "import" else "export_vat_pct"] = float(vat)
+    return sorted(out.values(), key=lambda e: (e["month"], e["direction"]))
+
+
 def parse_invoice(text: str) -> dict:
     """Wichtige Werte einer EG-Abrechnung aus deren Text. Wirft ValueError, wenn es keine solche Abrechnung ist."""
     period = re.search(r"Abrechnungszeitraum:?\s*(\d{2})\.(\d{2})\.(\d{4})\s*[–-]\s*(\d{2})\.(\d{2})\.(\d{4})", text)
@@ -67,7 +94,8 @@ def parse_invoice(text: str) -> dict:
         "free_kwh": round(free, 3),
         "price_ct": round(abs(energy[1]) * 100, 4) if energy else None,
         "fee_ct": round(abs(fee[1]) * 100, 4) if fee else 0.0,
-        "vat_pct": float(vat) if vat else 0.0,
+        "vat_pct": float(vat) if vat else 0.0,                   # USt. auf Bezug bzw. Gebühren
+        "export_vat_pct": None,
         "total_eur": round(_f(total), 2) if total else None,
         "number": number,
     }

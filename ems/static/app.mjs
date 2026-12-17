@@ -1022,26 +1022,31 @@ function CommunityEditor({ list, onChange }) {
     const empty = !next.import_kwh && !next.export_kwh && next.import_eur == null && next.export_eur == null && !next.export_free_kwh;
     upd(i, { months: [...c.months.filter(x => x.month !== month), ...(empty ? [] : [next])].sort((a, b) => a.month.localeCompare(b.month)) });
   };
-  const add = () => onChange([...list, { name: "", kind: "eeg_local", from_date: today.slice(0, 8) + "01", to_date: null, import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, grid_saving_ct: 0, annual_fee: 0, months: [] }]);
+  const add = () => onChange([...list, { name: "", kind: "eeg_local", from_date: today.slice(0, 8) + "01", to_date: null, import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, export_vat_pct: 0, grid_saving_ct: 0, annual_fee: 0, months: [] }]);
   // PDF-Abrechnungen einlesen: Gemeinschaft nach Namen zuordnen (oder anlegen), Monat und Beträge eintragen
   const upload = async (files) => {
     setBusy(true); let l = list; const msgs = [];
     for (const f of files) {
       try {
         const r = await fetch("/api/economy/invoice", { method: "POST", body: f, headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems" }, credentials: "same-origin" });
-        const inv = await r.json();
-        if (!r.ok) throw new Error(inv.detail || r.statusText);
+        const res = await r.json();
+        if (!r.ok) throw new Error(res.detail || r.statusText);
+        for (const inv of (Array.isArray(res) ? res : [res])) {
         let i = l.findIndex(c => normName(c.name) && normName(c.name) === normName(inv.community));
         if (i < 0) i = l.findIndex(c => normName(c.name) && (normName(inv.community).includes(normName(c.name)) || normName(c.name).includes(normName(inv.community))));
         if (i < 0) {
           l = [...l, { name: inv.community || "Energiegemeinschaft", kind: /beg/i.test(inv.community) ? "beg" : "eeg_regional", from_date: inv.month + "-01", to_date: null,
-            import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: inv.vat_pct || 0, grid_saving_ct: 0, annual_fee: 0, months: [] }];
+            import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, export_vat_pct: 0, grid_saving_ct: 0, annual_fee: 0, months: [] }];
           i = l.length - 1;
         }
         const c = { ...l[i] };
-        if (inv.price_ct != null) c[inv.direction === "export" ? "export_ct" : "import_ct"] = inv.price_ct;
-        c[inv.direction === "export" ? "export_fee_ct" : "import_fee_ct"] = inv.fee_ct || 0;
-        if (inv.vat_pct) c.vat_pct = inv.vat_pct;
+        const newest = !c.months.some(x => x.month > inv.month);          // Preise nur aus der neuesten Abrechnung übernehmen
+        if (newest) {
+          if (inv.price_ct != null) c[inv.direction === "export" ? "export_ct" : "import_ct"] = inv.price_ct;
+          c[inv.direction === "export" ? "export_fee_ct" : "import_fee_ct"] = inv.fee_ct || 0;
+          if (inv.vat_pct) c.vat_pct = inv.vat_pct;
+          if (inv.export_vat_pct != null) c.export_vat_pct = inv.export_vat_pct;
+        }
         if (inv.month + "-01" < c.from_date) c.from_date = inv.month + "-01";
         const cur = c.months.find(x => x.month === inv.month) || { month: inv.month, import_kwh: 0, import_eur: null, export_kwh: 0, export_free_kwh: 0, export_eur: null, refs: [] };
         const m = inv.direction === "export" ? { ...cur, export_kwh: inv.kwh, export_free_kwh: inv.free_kwh || 0, export_eur: inv.total_eur }
@@ -1051,15 +1056,16 @@ function CommunityEditor({ list, onChange }) {
         c.months = [...c.months.filter(x => x.month !== inv.month), m].sort((a, b) => a.month.localeCompare(b.month));
         l = l.map((x, j) => j === i ? c : x);
         msgs.push(`✓ ${f.name}: ${c.name}, ${monthName(inv.month + "-01")}, ${inv.direction === "export" ? "Einspeisung" : "Bezug"} ${nf2.format(inv.kwh)} kWh${inv.free_kwh ? ` (davon ${nf2.format(inv.free_kwh)} kWh verschenkt)` : ""}, ${inv.total_eur != null ? money(inv.total_eur) : "Betrag berechnet"}`);
+        }
       } catch (err) { msgs.push(`✕ ${f.name}: ${err.message}`); }
     }
     onChange(l); setLog(msgs); setBusy(false);
   };
-  return html`<p class="muted small">Die Einspeisung und der Bezug teilen sich auf: was laut Abrechnung an bzw. von der Gemeinschaft ging, wird mit deren Preisen bewertet, der Rest mit dem Einspeise- bzw. Stromtarif oben. Preise netto wie auf der Abrechnung; USt. gilt für den Bezug und für die Gebühren.</p>
+  return html`<p class="muted small">Die Einspeisung und der Bezug teilen sich auf: was laut Abrechnung an bzw. von der Gemeinschaft ging, wird mit deren Preisen bewertet, der Rest mit dem Einspeise- bzw. Stromtarif oben. Preise netto wie auf der Abrechnung. „USt. auf Vergütung“ ist die Steuer, die die Gemeinschaft zur Einspeisevergütung dazuzahlt (z. B. 13 % pauschaliert für Landwirte nach § 22 UStG, sonst meist 0); „USt. Bezug/Gebühren“ gilt für den Bezug und die Gebühren.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0"><label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${busy}
         onChange=${e => { upload([...e.target.files]); e.target.value = ""; }} />${busy ? "Lese Abrechnungen …" : "Abrechnungen (PDF) einlesen"}</label>
       <button onClick=${add}>+ Energiegemeinschaft</button>
-      <span class="muted small">Gutschriften und Rechnungen von EG-Austria werden erkannt; übernommen werden nur Monat, kWh, Preise und Beträge. Danach Speichern.</span></div>
+      <span class="muted small">Erkannt werden Monatsabrechnungen (z. B. EG-Austria) und Sammelabrechnungen mit Zeilen je Monat (z. B. Quartalsabrechnung). Übernommen werden nur Monat, kWh, Preise und Beträge. Danach Speichern.</span></div>
     ${log.length > 0 && html`<div class="small" style="margin:6px 0">${log.map(x => html`<div style=${x.startsWith("✕") ? "color:var(--critical-text)" : ""}>${x}</div>`)}</div>`}
     ${list.map((c, i) => html`<div class="card" style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
@@ -1070,7 +1076,7 @@ function CommunityEditor({ list, onChange }) {
         <button class="ghost small" title="Gemeinschaft löschen" onClick=${() => confirm(`„${c.name || "Gemeinschaft"}“ samt Monatswerten löschen?`) && onChange(list.filter((_, j) => j !== i))}>✕</button>
       </div>
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
-        ${[["export_ct", "Einspeisung ct/kWh"], ["export_fee_ct", "Gebühr Einspeisung ct/kWh"], ["import_ct", "Bezug ct/kWh"], ["import_fee_ct", "Gebühr Bezug ct/kWh"], ["vat_pct", "USt. %"],
+        ${[["export_ct", "Einspeisung ct/kWh"], ["export_fee_ct", "Gebühr Einspeisung ct/kWh"], ["export_vat_pct", "USt. auf Vergütung %"], ["import_ct", "Bezug ct/kWh"], ["import_fee_ct", "Gebühr Bezug ct/kWh"], ["vat_pct", "USt. Bezug/Gebühren %"],
            ["grid_saving_ct", "Netzentgelt-Ersparnis ct/kWh"], ["annual_fee", "Mitgliedsbeitrag €/Jahr"]].map(([k, l]) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${l}
           <input type="number" step="any" style="width:7em" aria-label=${l} value=${c[k]} onInput=${e => upd(i, { [k]: num(e.target.value) })} /></label>`)}
       </div>
@@ -1082,7 +1088,7 @@ function CommunityEditor({ list, onChange }) {
             return html`<tr><td>${monthName(mo + "-01")}</td><td class="r">${f("export_kwh")}</td><td class="r">${f("export_free_kwh")}</td><td class="r">${f("export_eur", true)}</td>
               <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? "Portal" : m.source === "pdf" ? "PDF" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
         </tbody></table></div>
-        <p class="muted small">Beträge leer = aus kWh und Preisen berechnet (Einspeisung: (Preis − Gebühr × (1 + USt.)) je bezahlter kWh; Bezug: (Preis + Gebühr) × (1 + USt.)). Mit Betrag laut Abrechnung zählt genau dieser.</p></details>
+        <p class="muted small">Beträge leer = aus kWh und Preisen berechnet (Einspeisung: (Preis × (1 + USt. auf Vergütung) − Gebühr × (1 + USt.)) je bezahlter kWh; Bezug: (Preis + Gebühr) × (1 + USt.)). Mit Betrag laut Abrechnung zählt genau dieser.</p></details>
     </div>`)}`;
 }
 

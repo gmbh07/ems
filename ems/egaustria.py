@@ -267,7 +267,8 @@ def zero_kwh(c: dict, export_kwh: float, export_eur: float | None) -> float:
     in „an die Gemeinschaft eingespeist“ mit, vergütet sie aber nicht. Aus der Gutschrift lässt sich die bezahlte
     Menge zurückrechnen: bezahlt = Gutschrift ÷ (Preis − Gebühr × (1 + USt.)); Zero = gesamt − bezahlt.
     Kleine Abweichungen (Rundung, MAT der EEG) werden ignoriert. Ohne Abrechnung oder Preis: 0."""
-    net = (c.get("export_ct") or 0) - (c.get("export_fee_ct") or 0) * (1 + (c.get("vat_pct") or 0) / 100)
+    net = (c.get("export_ct") or 0) * (1 + (c.get("export_vat_pct") or 0) / 100) - \
+        (c.get("export_fee_ct") or 0) * (1 + (c.get("vat_pct") or 0) / 100)
     if export_eur is None or net <= 0 or export_kwh <= 0:
         return 0.0
     free = export_kwh - export_eur * 100 / net

@@ -173,7 +173,7 @@ def test_parse_community_invoices():
     from ems.eginvoice import parse_invoice
     r = parse_invoice(INVOICE_EXPORT)
     assert r == {"community": "Muster - BEG", "direction": "export", "month": "2026-07", "full_month": True,
-                 "kwh": 1200.5, "free_kwh": 200.0, "price_ct": 9.8, "fee_ct": 1.0, "vat_pct": 20.0,
+                 "kwh": 1200.5, "free_kwh": 200.0, "price_ct": 9.8, "fee_ct": 1.0, "vat_pct": 20.0, "export_vat_pct": None,
                  "total_eur": 86.03, "number": "C0001-20260815-0001"}
     r = parse_invoice(INVOICE_IMPORT)
     assert (r["community"], r["direction"], r["month"], r["kwh"], r["price_ct"], r["fee_ct"], r["total_eur"]) == \
@@ -192,3 +192,38 @@ def test_community_amounts_like_invoice():
     rec, paid = community_amounts(c, m)
     assert rec == pytest.approx(1000.5 * (0.098 - 0.012), abs=0.01)     # 86,04 – wie Gutschrift (86,03)
     assert paid == pytest.approx(1.2)
+
+
+INVOICE_QUARTER = """Muster EEG
+Rechnungsnummer: 99-RE2026000001
+STROMABRECHNUNG
+Abrechnungszeitraum: 01.01.2026 - 31.03.2026
+Detailansicht
+Lieferung
+Zählpunktnummer Bemerkung Zeitraum Menge
+AT0000000000000000000000000000001
+an EG 01.01.2026 - 31.01.2026 400,00 9,25 € -37,00 13% € -41,81
+an EG 01.02.2026 - 28.02.2026 1.200,50 9,00 € -108,05 13% € -122,09
+Durchschnittssteuersatz 13% gem. § 22 UStG.
+Verbrauch
+von EG 01.01.2026 - 31.01.2026 2,00 12,25 € 0,25 20% € 0,29
+Muster EEG | ZVR-Zahl: 1
+"""
+
+
+def test_parse_quarter_invoice_with_monthly_lines():
+    from ems.eginvoice import parse_invoices
+    r = parse_invoices(INVOICE_QUARTER)
+    assert [(e["month"], e["direction"], e["kwh"], e["total_eur"]) for e in r] == [
+        ("2026-01", "export", 400.0, 41.81), ("2026-01", "import", 2.0, 0.29), ("2026-02", "export", 1200.5, 122.09)]
+    assert r[0]["community"] == "Muster EEG" and r[0]["export_vat_pct"] == 13 and r[1]["vat_pct"] == 20
+    assert r[2]["price_ct"] == 9.0 and r[0]["number"] == "99-RE2026000001"
+    assert len(parse_invoices(INVOICE_EXPORT)) == 1                      # Monatsabrechnung: ein Eintrag
+
+
+def test_export_vat_on_feed_in():
+    from ems.config import EnergyCommunity
+    from ems.economy import community_amounts
+    c = EnergyCommunity(name="E", from_date="2026-01-01", export_ct=9.25, export_vat_pct=13)
+    m = EnergyCommunity.model_validate({**c.model_dump(), "months": [{"month": "2026-01", "export_kwh": 400}]}).months[0]
+    assert community_amounts(c, m)[0] == pytest.approx(400 * 0.0925 * 1.13)

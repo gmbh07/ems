@@ -463,7 +463,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         """Abrechnung einer Energiegemeinschaft (PDF im Body) auslesen. Speichert nichts: Die Oberfläche zeigt die
         Werte an und übernimmt sie erst beim Speichern. Die PDF-Datei selbst wird nicht aufbewahrt."""
         import asyncio
-        from .eginvoice import parse_invoice, pdf_text
+        from .eginvoice import parse_invoices, pdf_text
         data = await request.body()
         if not data or len(data) > 5_000_000:
             raise HTTPException(400, "Bitte eine PDF-Datei bis 5 MB senden")
@@ -471,7 +471,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(400, "Das ist keine PDF-Datei")
         try:
             text = await asyncio.to_thread(pdf_text, data)
-            return parse_invoice(text)
+            return parse_invoices(text)
         except (ValueError, RuntimeError) as e:
             raise HTTPException(422, str(e))
         except Exception:
