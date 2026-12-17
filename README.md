@@ -357,6 +357,10 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Zugangstoken, der nur lesen darf und ein Jahr gilt. Danach holt es regelmäßig (Standard alle 24 h) für jede
   Gemeinschaft die Monatswerte (an die Gemeinschaft eingespeist, aus ihr bezogen) und die abgerechneten Beträge;
   Gemeinschaften werden bei Bedarf angelegt. Monate aus einer PDF-Abrechnung oder von Hand bleiben unverändert.
+  Zu jeder Buchung lädt es außerdem den Beleg (Gutschrift bzw. Rechnung als PDF) und liest daraus die genauen kWh,
+  die verschenkten Zero-kWh, Preis, Gebühr, Umsatzsteuer und die Belegnummer; die Preise der Gemeinschaft folgen dem
+  neuesten Beleg. Jeder Beleg wird nur einmal geladen (höchstens 60 je Abgleich), Vorschauen werden übersprungen.
+  Abschaltbar mit „Belege (PDF) laden und auswerten“.
   Token, Mitgliedsnummer und Zählpunkte bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt.
   Die Schnittstelle ist nicht offiziell dokumentiert (Beschreibung aus dem MIT-Projekt ha-eg-austria, kein Code
   übernommen, siehe THIRD_PARTY_NOTICES.md) und kann sich ändern.

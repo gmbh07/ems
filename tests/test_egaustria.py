@@ -149,3 +149,52 @@ async def test_rejected_token_and_disconnect(tmp_path):
     assert info["ok"] is False and "neu verbinden" in info["error"]
     svc.disconnect()
     assert not svc.info()["connected"]
+
+
+PDF_EXPORT = """GUTSCHRIFT
+Stromeinspeisung: 177,101 kWh
+Abrechnungszeitraum: 01.08.2026 – 31.08.2026
+Energieertrag 11,03
+Rechnungsnummer C0001-20260915-0007
+Stromvergütung Fix 123,056 kWh 0,08950 11,01
+Stromvergütung Zero 54,045 kWh 0,00000 0,00
+Servicegebühr Fix 123,056 kWh -0,01000 -1,23
+Umsatzsteuer 20% -0,25
+Deine Gesamtvergütung inkl. USt. 9,53
+Muster - BEG | Musterweg 1, 1010 Wien | E-Mail: rechnung@example.at | ZVR: 1
+"""
+
+
+async def test_invoice_pdfs_from_portal(tmp_path, portal, monkeypatch):
+    from ems import egaustria
+    base, calls = portal
+    monkeypatch.setattr(egaustria, "pdf_text", lambda data: PDF_EXPORT if data == b"%PDF-beleg" else "")
+
+    def handler(req):
+        p = req.url.path
+        if p.endswith("/billing/transactions"):
+            calls.append(("GET", p, {}))
+            return httpx.Response(200, json=[
+                {"description": "Einspeisevergütung August 2026", "amount": 9.53, "energyCommunityShortName": "BEG A",
+                 "invoiceNumber": "C0001-20260915-0007", "preview": False,
+                 "document": {"id": 55, "name": "Gutschrift", "fileName": "Gutschrift August.pdf",
+                              "fileSize": 1000, "mimeType": "application/pdf"}},
+                {"description": "Strombezug August 2026", "amount": -0.84, "energyCommunityShortName": "BEG A",
+                 "preview": True, "document": {"id": 56, "fileName": "x.pdf", "mimeType": "application/pdf"}}])
+        if "/billing/documents/" in p:
+            calls.append(("GET", p, {}))
+            assert req.url.raw_path == b"/api/v1/portal/member/4711/billing/documents/55/download/Gutschrift%20August.pdf"
+            return httpx.Response(200, content=b"%PDF-beleg", headers={"content-type": "application/pdf"})
+        return base(req)
+    holder = [EconomyConfig(communities=[{"name": "BEG A", "from_date": "2026-07-01"}])]
+    svc, _db = service(tmp_path, handler, holder)
+    info = await svc.connect("ecapi_testtoken", create_token=False)
+    assert info["ok"] and info["invoices"] == 1
+    a = next(c for c in holder[0].communities if c.name == "BEG A")
+    m = {x.month: x for x in a.months}["2026-08"]
+    assert (m.export_kwh, m.export_free_kwh, m.export_eur, m.refs) == (177.101, 54.045, 9.53, ["C0001-20260915-0007"])
+    assert a.export_ct == pytest.approx(8.95) and a.export_fee_ct == pytest.approx(1.0) and a.vat_pct == 20
+    # Belege werden nur einmal geladen; die Vorschau (56) nie
+    n = sum(1 for c in calls if "/documents/" in c[1])
+    await svc.sync()
+    assert sum(1 for c in calls if "/documents/" in c[1]) == n == 1

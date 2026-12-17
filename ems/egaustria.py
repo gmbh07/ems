@@ -23,13 +23,17 @@ import re
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from .eginvoice import parse_invoices, pdf_text
+
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://portal.eg-austria.at/api"
+MAX_DOCS_PER_SYNC = 60            # Belege je Abgleich (schont das Portal; der Rest folgt beim nächsten Mal)
 USER_AGENT = "ems-energiegemeinschaft/1.0"
 COOKIE = "portal.jwtToken"
 P_SESSION = "/v1/portal/portal-session"
@@ -37,6 +41,7 @@ P_TOKEN = "/v1/portal/portal-session/token"
 P_METERING = "/v1/portal/member/{member}/metering-point"
 P_ANALYSIS = "/v1/portal/member/{member}/analysis-data"
 P_TRANSACTIONS = "/v1/portal/member/{member}/billing/transactions"
+P_DOCUMENT = "/v1/portal/member/{member}/billing/documents/{doc}/download/{name}"
 
 META = "egaustria."           # Schlüssel in der Tabelle meta
 KIND_NAMES = {"CC": "beg", "RC_R": "eeg_regional", "RC_L": "eeg_local"}
@@ -147,6 +152,28 @@ class PortalClient:
         if not isinstance(raw, list):
             raise PortalError("Unerwartete Antwort bei den Abrechnungen")
         return raw
+
+    async def document(self, member, doc_id, file_name: str) -> bytes:
+        """Beleg (Rechnungs-PDF) einer Buchung herunterladen."""
+        if not re.fullmatch(r"\d{1,20}", str(doc_id)):
+            raise PortalError("Ungültige Beleg-Nummer")
+        path = P_DOCUMENT.format(member=self._member(member), doc=doc_id, name=quote(str(file_name or "beleg.pdf"), safe=""))
+        wait = self._last + self.pause - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last = time.monotonic()
+        try:
+            r = await self.http.get(BASE_URL + path, headers={**self._headers(), "Accept": "application/pdf,*/*"},
+                                    follow_redirects=False, timeout=60)
+        except httpx.HTTPError as e:
+            raise PortalError(f"Portal nicht erreichbar ({type(e).__name__})") from None
+        if r.status_code in (401, 403):
+            raise PortalError("Anmeldung abgelehnt – Cookie bzw. Token abgelaufen oder widerrufen. Bitte neu verbinden.")
+        if r.status_code >= 300:
+            raise PortalError(f"Beleg nicht abrufbar (HTTP {r.status_code})")
+        if len(r.content) > 10_000_000 or not r.content.startswith(b"%PDF"):
+            raise PortalError("Beleg ist keine PDF-Datei")
+        return r.content
 
     async def create_token(self, name: str, days: int = 365) -> tuple[str, float]:
         """Aus einem Sitzungs-Cookie einen Zugangstoken (nur lesen) erstellen. Ergebnis: (Token, Ablauf)."""
@@ -262,6 +289,50 @@ def settled_amounts(rows: list[dict]) -> dict[tuple[str, str], dict[str, float]]
     return out
 
 
+def invoice_documents(rows: list[dict]) -> dict[str, dict]:
+    """PDF-Belege aus den Buchungen: Beleg-ID → Dateiname, Gemeinschaft (Kurzname wie bei den Beträgen),
+    Rechnungsnummer. Vorschauen (noch nicht endgültig) werden übersprungen."""
+    out: dict[str, dict] = {}
+    for r in rows:
+        if not isinstance(r, dict) or r.get("preview"):
+            continue
+        doc = r.get("document")
+        if not isinstance(doc, dict) or not isinstance(doc.get("id"), int):
+            continue
+        name = str(doc.get("fileName") or "")
+        if "pdf" not in str(doc.get("mimeType") or "").lower() and not name.lower().endswith(".pdf"):
+            continue
+        out.setdefault(str(doc["id"]), {"file": name, "community": str(r.get("energyCommunityShortName") or ""),
+                                        "number": str(r.get("invoiceNumber") or "")})
+    return out
+
+
+def invoiced_from(cache: dict[str, dict]) -> dict[tuple[str, str], dict]:
+    """Ausgelesene Belege je (Gemeinschaft, Monat) zusammenfassen: kWh, Zero-kWh, Beträge, Preise, Belegnummern."""
+    out: dict[tuple[str, str], dict] = {}
+    for doc in cache.values():
+        for e in doc.get("entries") or []:
+            key = (doc.get("community") or e.get("community") or "", e["month"])
+            v = out.setdefault(key, {"refs": set()})
+            d = e["direction"]
+            v[f"{d}_kwh"] = round(v.get(f"{d}_kwh", 0.0) + (e.get("kwh") or 0.0), 3)
+            if e.get("total_eur") is not None:
+                v[f"{d}_eur"] = round(v.get(f"{d}_eur", 0.0) + e["total_eur"], 2)
+            if d == "export":
+                v["export_free_kwh"] = round(v.get("export_free_kwh", 0.0) + (e.get("free_kwh") or 0.0), 3)
+            if e.get("price_ct") is not None:
+                v[f"{d}_ct"] = e["price_ct"]
+            if e.get("fee_ct") is not None:
+                v[f"{d}_fee_ct"] = e["fee_ct"]
+            if e.get("vat_pct"):
+                v["vat_pct"] = e["vat_pct"]
+            if e.get("export_vat_pct") is not None:
+                v["export_vat_pct"] = e["export_vat_pct"]
+            if e.get("number") or doc.get("number"):
+                v["refs"].add(e.get("number") or doc["number"])
+    return out
+
+
 def zero_kwh(c: dict, export_kwh: float, export_eur: float | None) -> float:
     """Verschenkte kWh (Zero) eines abgerechneten Monats. Das Portal liefert sie nicht direkt: Es zählt Zero-kWh
     in „an die Gemeinschaft eingespeist“ mit, vergütet sie aber nicht. Aus der Gutschrift lässt sich die bezahlte
@@ -299,7 +370,7 @@ def norm(s: str) -> str:
 
 
 def merge_into(communities: list[dict], portal: dict[int, dict], kwh: dict[int, dict], money: dict,
-               today: date) -> tuple[list[dict], int]:
+               today: date, invoiced: dict | None = None) -> tuple[list[dict], int]:
     """Portalwerte in die Gemeinschaften der Einstellungen übernehmen. Monate, die von Hand oder aus einer
     PDF-Abrechnung stammen, bleiben unverändert. Ergebnis: (neue Liste, Anzahl geänderter Monate)."""
     out = [dict(c, months=[dict(m) for m in c.get("months", [])]) for c in communities]
@@ -320,7 +391,13 @@ def merge_into(communities: list[dict], portal: dict[int, dict], kwh: dict[int, 
         if pc["from"] and (not c.get("from_date") or pc["from"].isoformat() < c["from_date"]):
             c["from_date"] = pc["from"].isoformat()
         months = {m["month"]: m for m in c["months"]}
-        keys = set(kwh.get(cid, {})) | {mo for (n, mo) in money if norm(n) == norm(pc["name"])}
+        inv = {mo: v for (n, mo), v in (invoiced or {}).items() if norm(n) == norm(pc["name"])}
+        # Preise der Gemeinschaft aus dem neuesten Beleg (vor der Zero-Berechnung der übrigen Monate)
+        for field in ("export_ct", "export_fee_ct", "import_ct", "import_fee_ct", "vat_pct", "export_vat_pct"):
+            latest = max((mo for mo, v in inv.items() if v.get(field) is not None), default=None)
+            if latest:
+                c[field] = inv[latest][field]
+        keys = set(kwh.get(cid, {})) | {mo for (n, mo) in money if norm(n) == norm(pc["name"])} | set(inv)
         for mo in sorted(keys):
             if mo > today.strftime("%Y-%m") or (pc["from"] and mo < pc["from"].strftime("%Y-%m")):
                 continue
@@ -329,14 +406,19 @@ def merge_into(communities: list[dict], portal: dict[int, dict], kwh: dict[int, 
                 continue
             k = kwh.get(cid, {}).get(mo, {})
             amt = next((v for (n, mm), v in money.items() if mm == mo and norm(n) == norm(pc["name"])), {})
-            new = {"month": mo, "export_kwh": round(k.get("export_kwh", 0.0), 3),
-                   "import_kwh": round(k.get("import_kwh", 0.0), 3),
-                   "export_free_kwh": zero_kwh(c, k.get("export_kwh", 0.0), amt.get("export_eur")),
-                   "export_eur": amt.get("export_eur"), "import_eur": amt.get("import_eur"),
-                   "refs": [], "source": "portal"}
-            if cur is None and not (new["export_kwh"] or new["import_kwh"] or amt):
+            iv = inv.get(mo, {})
+            exp_kwh = iv.get("export_kwh", k.get("export_kwh", 0.0))
+            exp_eur = amt.get("export_eur", iv.get("export_eur"))
+            new = {"month": mo, "export_kwh": round(exp_kwh, 3),
+                   "import_kwh": round(iv.get("import_kwh", k.get("import_kwh", 0.0)), 3),
+                   "export_free_kwh": iv["export_free_kwh"] if "export_free_kwh" in iv and "export_kwh" in iv
+                   else zero_kwh(c, exp_kwh, exp_eur),
+                   "export_eur": exp_eur, "import_eur": amt.get("import_eur", iv.get("import_eur")),
+                   "refs": sorted(iv.get("refs", [])), "source": "portal"}
+            if cur is None and not (new["export_kwh"] or new["import_kwh"] or amt or iv):
                 continue
-            if cur is None or any(cur.get(f) != new[f] for f in ("export_kwh", "import_kwh", "export_eur", "import_eur", "export_free_kwh")):
+            if cur is None or any(cur.get(f) != new[f] for f in ("export_kwh", "import_kwh", "export_eur", "import_eur",
+                                                                  "export_free_kwh", "refs")):
                 months[mo] = new
                 changed += 1
         c["months"] = sorted(months.values(), key=lambda m: m["month"])
@@ -369,7 +451,7 @@ class EgAustriaService:
                 "enabled": self._cfg().eg_austria_sync}
 
     def disconnect(self) -> None:
-        for k in ("token", "kind", "exp", "member", "members"):
+        for k in ("token", "kind", "exp", "member", "members", "invoice_data"):
             self._set(k, None)
         self.status.update(ok=None, error=None, communities=[])
 
@@ -423,16 +505,36 @@ class EgAustriaService:
                             acc.update(monthly_kwh(await cl.analysis(member, s, e, [cid], pc["mps"]), tz))
                             s = e + timedelta(days=1)
                         kwh[cid] = acc
-                    money = settled_amounts(await cl.transactions(member))
+                    rows = await cl.transactions(member)
+                    money = settled_amounts(rows)
+                    cache = json.loads(self._get("invoice_data") or "{}")
+                    if self._cfg().eg_austria_pdfs:
+                        loaded = 0
+                        for doc_id, d in invoice_documents(rows).items():
+                            if doc_id in cache or loaded >= MAX_DOCS_PER_SYNC:
+                                continue
+                            loaded += 1
+                            try:
+                                entries = parse_invoices(pdf_text(await cl.document(member, doc_id, d["file"])))
+                            except (ValueError, RuntimeError, PortalError) as err:
+                                if isinstance(err, PortalError) and not str(err).startswith("Beleg"):
+                                    raise
+                                log.warning("EG-Austria: Beleg %s nicht auswertbar: %s", doc_id, err)
+                                entries = []
+                            cache[doc_id] = {"community": d["community"], "number": d["number"], "entries": entries}
+                            self._set("invoice_data", json.dumps(cache))
             except PortalError as e:
                 st.update(ok=False, error=str(e))
                 log.warning("EG-Austria: %s", e)
                 return self.info()
             cfg = self._cfg()
-            comms, changed = merge_into([c.model_dump() for c in cfg.communities], portal, kwh, money, today)
-            if changed or len(comms) != len(cfg.communities):
+            invoiced = invoiced_from(cache) if cfg.eg_austria_pdfs else {}
+            before = [c.model_dump() for c in cfg.communities]
+            comms, changed = merge_into(before, portal, kwh, money, today, invoiced)
+            if changed or comms != before:
                 await self._save(comms)
             st.update(ok=True, error=None, changed=changed, zero_plans=zplans,
+                      invoices=sum(1 for v in cache.values() if v.get("entries")),
                       communities=[{"name": p["name"], "kind": KIND_NAMES.get(p["type"], "other"),
                                     "months": len(kwh.get(cid, {}))} for cid, p in portal.items()])
             log.info("EG-Austria: %d Gemeinschaften, %d Monate aktualisiert", len(portal), changed)

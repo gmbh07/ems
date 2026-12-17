@@ -420,6 +420,7 @@ class EconomyConfig(BaseModel):
     communities: list[EnergyCommunity] = Field(default_factory=list)
     eg_austria_sync: bool = True                           # Monatswerte regelmäßig aus dem EG-Austria-Portal holen
     eg_austria_hours: float = Field(24.0, ge=6, le=720)
+    eg_austria_pdfs: bool = True        # Rechnungs-PDFs aus dem Portal laden und auswerten
     eg_info_sync: bool = True                              # Monatswerte und Rechnungen regelmäßig von eg.info holen
     eg_info_hours: float = Field(24.0, ge=6, le=720)
     annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
