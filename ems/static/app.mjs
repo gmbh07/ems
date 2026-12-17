@@ -633,14 +633,19 @@ function DiscoveryStep({ catalog, onPick, onManual }) {
   useEffect(() => { api("/api/discovery").then(s => { setSt(s); setTarget(t => t || s.target || s.subnets[0] || ""); }).catch(() => {}); }, []);
   useEffect(() => { if (!st?.running) return; const t = setTimeout(() => api("/api/discovery").then(setSt), 1000); return () => clearTimeout(t); }, [st]);
   const start = async () => { try { setSt(await api("/api/discovery", { method: "POST", body: { target } })); } catch (e) { toast(e.message, true); } };
-  return html`<p>Das EMS durchsucht das lokale Netz nach Wechselrichtern, Zählern, Wallboxen und Heizstäben (Modbus TCP, SunSpec, Shelly, go-e).</p>
-    <div class="row"><input style="max-width:260px" value=${target} onInput=${e => setTarget(e.target.value)} placeholder="192.168.1.0/24" aria-label="Netzbereich" />
+  const chips = st ? [...new Set([...(st.subnets || []), ...(st.recent || [])])] : [];
+  const addChip = (c) => setTarget(t => { const parts = t.split(/[,; ]+/).filter(Boolean); return parts.includes(c) ? t : [...parts, c].join(", "); });
+  return html`<p>Das EMS durchsucht Netzbereiche nach Wechselrichtern, Zählern, Wallboxen und Heizstäben (Modbus TCP, SunSpec, Shelly, go-e).</p>
+    <div class="row"><input style="max-width:420px;flex:1" value=${target} onInput=${e => setTarget(e.target.value)} placeholder="192.168.1.0/24, 192.168.20.0/24" aria-label="Netzbereiche" />
       <button class="primary" disabled=${st?.running || !target} onClick=${start}>${st?.running ? `Suche … ${Math.round(st.progress * 100)} %` : "Netzwerk durchsuchen"}</button>
       <button onClick=${onManual}>Manuell aus Liste wählen</button></div>
+    <p class="muted small" style="margin-top:6px">Mehrere Bereiche mit Komma trennen. Möglich sind Netze (192.168.20.0/24), Bereiche (192.168.20.10-50) und einzelne Adressen.
+      Geräte in <strong>anderen VLANs/Subnetzen</strong> findet die Suche nur, wenn deren Bereich hier eingetragen ist.</p>
+    ${chips.length > 0 && html`<div class="row" style="gap:6px;margin-top:4px">${chips.map(c => html`<button class="small" onClick=${() => addChip(c)} title="zur Suche hinzufügen">+ ${c}</button>`)}</div>`}
     ${st?.running && html`<div class="meter" style="margin-top:10px"><div style=${`width:${st.progress * 100}%`}></div></div>`}
     ${st?.error && html`<div class="alert err" style="margin-top:10px">${st.error}</div>`}
     ${st && !st.running && st.started > 0 && html`<h3>${st.results.length} Geräte gefunden</h3>
-      ${st.results.length === 0 && html`<p class="muted">Nichts gefunden. Prüfen, ob Modbus TCP am Gerät aktiviert ist, oder manuell wählen.</p>`}
+      ${st.results.length === 0 && html`<p class="muted">Nichts gefunden. Prüfen, ob Modbus TCP am Gerät aktiviert ist und ob der richtige Netzbereich durchsucht wurde – oder das Gerät manuell aus der Liste wählen und die IP-Adresse eintragen.</p>`}
       <table><tbody>${st.results.map(r => html`<tr><td><strong>${r.name}</strong><div class="muted small">${r.host}:${r.port}${r.unit_id != null ? ` · Unit ${r.unit_id}` : ""} · ${r.detail || ""}</div></td>
         <td>${KIND[r.kind] || "?"}</td><td class="r"><button onClick=${() => onPick(r)}>Übernehmen</button></td></tr>`)}</tbody></table>`}`;
 }

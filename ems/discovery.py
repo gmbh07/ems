@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
+import re
 import socket
+import subprocess
 import time
 
 import httpx
@@ -27,29 +30,67 @@ MODBUS_PORTS = (502, 1502)
 
 
 def local_subnets() -> list[str]:
-    """Eigenes /24-Netz ermitteln (ohne Verbindung nach außen aufzubauen)."""
-    nets = set()
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))
-        ip = s.getsockname()[0]
-        s.close()
-        if not ip.startswith("127."):
-            nets.add(str(ipaddress.ip_network(f"{ip}/24", strict=False)))
-    except OSError:
+    """Netze aller eigenen Schnittstellen (je höchstens /24 um die eigene Adresse)."""
+    nets: set[str] = set()
+    try:                                       # alle Schnittstellen, auch weitere VLANs der VM
+        out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True, timeout=3).stdout
+        for m in re.finditer(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", out):
+            ip, plen = m.group(1), int(m.group(2))
+            if ip.startswith("127.") or ip.startswith("169.254."):
+                continue
+            nets.add(str(ipaddress.ip_network(f"{ip}/{max(plen, 24)}", strict=False)))
+    except (OSError, subprocess.SubprocessError):
         pass
-    return sorted(nets)
+    if not nets:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+            s.close()
+            if not ip.startswith("127."):
+                nets.add(str(ipaddress.ip_network(f"{ip}/24", strict=False)))
+        except OSError:
+            pass
+    return sorted(nets, key=lambda n: ipaddress.ip_network(n))
+
+
+MAX_HOSTS = 1024
+
+
+def _hosts_one(target: str) -> list[str]:
+    target = target.strip()
+    if "-" in target:              # 192.168.1.10-192.168.1.50 oder 192.168.1.10-50
+        a, b = (x.strip() for x in target.split("-", 1))
+        if "." not in b:
+            b = a.rsplit(".", 1)[0] + "." + b
+        lo, hi = int(ipaddress.ip_address(a)), int(ipaddress.ip_address(b))
+        if hi < lo:
+            raise ValueError(f"Bereich {target}: Ende liegt vor dem Anfang")
+        if hi - lo + 1 > MAX_HOSTS:
+            raise ValueError(f"Bereich zu groß (max. {MAX_HOSTS} Adressen)")
+        return [str(ipaddress.ip_address(i)) for i in range(lo, hi + 1)]
+    net = ipaddress.ip_network(target, strict=False)
+    if net.num_addresses > MAX_HOSTS:
+        raise ValueError(f"Bereich zu groß (max. {MAX_HOSTS} Adressen, z. B. /22)")
+    return [str(h) for h in net.hosts()] or [str(net.network_address)]
 
 
 def _hosts(target: str) -> list[str]:
-    target = target.strip()
-    if "-" in target:              # 192.168.1.10-192.168.1.50
-        a, b = (ipaddress.ip_address(x.strip()) for x in target.split("-", 1))
-        return [str(ipaddress.ip_address(i)) for i in range(int(a), int(b) + 1)][:1024]
-    net = ipaddress.ip_network(target, strict=False)
-    if net.num_addresses > 1024:
-        raise ValueError("Bereich zu groß (max. 1024 Adressen)")
-    return [str(h) for h in net.hosts()] or [str(net.network_address)]
+    """Ein oder mehrere Bereiche, getrennt durch Komma, Semikolon oder Leerzeichen:
+    CIDR (192.168.20.0/24), Bereich (192.168.20.10-50) oder einzelne Adresse."""
+    parts = [p for p in re.split(r"[,; ]+", target.strip()) if p]
+    if not parts:
+        raise ValueError("Kein Netzbereich angegeben")
+    hosts: list[str] = []
+    for p in parts:
+        try:
+            hosts += _hosts_one(p)
+        except ValueError as exc:
+            raise ValueError(f"'{p}': {exc}") from None
+    hosts = list(dict.fromkeys(hosts))
+    if len(hosts) > MAX_HOSTS:
+        raise ValueError(f"Zusammen zu viele Adressen ({len(hosts)}, max. {MAX_HOSTS})")
+    return hosts
 
 
 async def _port_open(host: str, port: int, timeout: float) -> bool:
@@ -66,8 +107,9 @@ async def _port_open(host: str, port: int, timeout: float) -> bool:
 
 
 class Discovery:
-    def __init__(self, profile_dirs: list[str] | None = None):
+    def __init__(self, profile_dirs: list[str] | None = None, db=None):
         self.profile_dirs = profile_dirs
+        self.db = db                    # optional: zuletzt durchsuchte Bereiche merken
         self.running = False
         self.progress = 0.0
         self.results: list[dict] = []
@@ -79,14 +121,29 @@ class Discovery:
     def status(self) -> dict:
         return {"running": self.running, "progress": round(self.progress, 2), "results": self.results,
                 "target": self.target, "started": self.started, "error": self.error,
-                "subnets": local_subnets()}
+                "subnets": local_subnets(), "recent": self.recent()}
+
+    def recent(self) -> list[str]:
+        if self.db is None:
+            return []
+        try:
+            return json.loads(self.db.get_meta("discovery_recent") or "[]")
+        except ValueError:
+            return []
+
+    def _remember(self, target: str) -> None:
+        if self.db is None:
+            return
+        rec = [target] + [t for t in self.recent() if t != target]
+        self.db.set_meta("discovery_recent", json.dumps(rec[:5]))
 
     def start(self, target: str, extra_ports: list[int] | None = None) -> None:
         if self.running:
             raise RuntimeError("Suche läuft bereits")
         hosts = _hosts(target)
         self.running, self.progress, self.results, self.error = True, 0.0, [], None
-        self.started, self.target = time.time(), target
+        self.started, self.target = time.time(), target.strip()
+        self._remember(self.target)
         self._task = asyncio.create_task(self._run(hosts, extra_ports or []))
 
     async def _run(self, hosts: list[str], extra_ports: list[int]) -> None:

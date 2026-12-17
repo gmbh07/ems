@@ -62,7 +62,7 @@ class EmsApp:
         self.alerts = Alerts(self.db, self.notifier, lambda: self.cfg.notify)
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
-        self.discovery = Discovery(boot.profile_dirs)
+        self.discovery = Discovery(boot.profile_dirs, self.db)
         self.started_at = time.time()
         self._tasks: list[asyncio.Task] = []
         self._mqtt_task: asyncio.Task | None = None

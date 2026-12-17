@@ -180,3 +180,25 @@ async def test_discovery_finds_simulated_sunspec():
     finally:
         phys.cancel()
         srv.close()
+
+
+def test_discovery_targets_multiple_vlans():
+    from ems.discovery import _hosts
+    h = _hosts("192.168.1.0/30, 192.168.20.10-12; 10.0.5.7")
+    assert h == ["192.168.1.1", "192.168.1.2", "192.168.20.10", "192.168.20.11", "192.168.20.12", "10.0.5.7"]
+    assert len(_hosts("192.168.1.0/24 192.168.2.0/24")) == 508
+    with pytest.raises(ValueError):
+        _hosts("10.0.0.0/16")
+    with pytest.raises(ValueError):
+        _hosts("192.168.1.0/23, 192.168.4.0/23, 192.168.8.0/24")
+    with pytest.raises(ValueError):
+        _hosts("")
+
+
+async def test_discovery_remembers_targets(ems):
+    ems.discovery.start("127.0.0.1/32")
+    for _ in range(50):
+        await asyncio.sleep(0.1)
+        if not ems.discovery.running:
+            break
+    assert ems.discovery.status()["recent"][0] == "127.0.0.1/32"
