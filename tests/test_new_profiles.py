@@ -124,3 +124,43 @@ async def test_solinteg_battery_details():
     assert v["battery_voltage"] == pytest.approx(401.2) and v["battery_current"] == pytest.approx(12.3)
     assert v["battery_soh"] == pytest.approx(97.5) and v["battery_temperature"] == pytest.approx(21.5)
     assert v["battery_cell_v_max"] == pytest.approx(3.345) and v["battery_cell_v_min"] == pytest.approx(3.301)
+
+
+class UnitConn(FakeConn):
+    """Je Slave-Adresse eigene Register; protokolliert Funktionscodes."""
+    def __init__(self, units):
+        super().__init__()
+        self.units, self.fcs = units, set()
+
+    async def read(self, address, count, unit, fc="holding"):
+        self.fcs.add(fc)
+        regs = self.units.get(unit, {})
+        return [regs.get(a, 0) for a in range(address, address + count)]
+
+
+async def test_sigenergy_input_registers_plant_and_inverter():
+    plant, inv = {}, {}
+    put(plant, 30005, -2500, "i32")          # Einspeisung 2,5 kW
+    put(plant, 30035, 6000, "i32")
+    put(plant, 30037, 3200, "i32")           # lädt 3,2 kW
+    plant[30014] = 655
+    plant[30087] = 985
+    put(plant, 30083, 1600, "u32")           # 16,00 kWh
+    put(plant, 30200, 123456, "u64")         # 1234,56 kWh
+    put(plant, 30216, 5000, "u64")
+    inv[30603] = 231
+    inv[30622], inv[30623] = 3412, 3398
+    conn = UnitConn({247: plant, 1: inv})
+    d = ProfileDriver(conn, 247, {}, load_profile(find_profile("sigenergy")))
+    v = await d.read()
+    assert conn.fcs == {"input"}                           # 30xxx nur mit Funktionscode 0x04
+    assert v["grid_power"] == -2500 and v["pv_power"] == 6000 and v["battery_power"] == 3200
+    assert v["battery_soc"] == pytest.approx(65.5) and v["battery_soh"] == pytest.approx(98.5)
+    assert v["battery_capacity_wh"] == 16000 and v["battery_charge_wh"] == 1234560 and v["energy_import_wh"] == 50000
+    assert v["battery_temperature"] == pytest.approx(23.1) and v["battery_cell_v_max"] == pytest.approx(3.412)
+    await d.control("battery_power", {"watts": -1500})
+    w = {a: (vals, fc) for a, vals, fc in conn.writes}
+    assert w[40034][0] == [0, 1500] and w[40032][0] == [0, 0] and w[40031] == ([6], 6) and w[40029] == ([1], 6)
+    conn.writes.clear()
+    await d.control("battery_power", None)
+    assert conn.writes == [(40029, [0], 6)]

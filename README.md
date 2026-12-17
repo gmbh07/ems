@@ -66,9 +66,14 @@ Prometheus `/metrics`
 **Speicherdaten der Hybrid-Wechselrichter:** Neben SOC und Leistung werden, soweit das Gerät sie per Modbus liefert,
 Batteriespannung, -strom, Temperatur, Gesundheitszustand (SOH), Kapazität, Zellspannungen und die Energiezähler
 (geladen/entladen gesamt) gelesen – u. a. bei Fronius GEN24 (SunSpec 124/160), GoodWe ET/EH, Sungrow SH, Huawei SUN2000,
-SMA, SolarEdge, Solinteg, Deye und Victron GX. Sie stehen in der Geräteansicht unter „Speicher (Batterie / BMS)“,
+SMA, SolarEdge, Solinteg, Sigenergy, Deye und Victron GX. Sie stehen in der Geräteansicht unter „Speicher (Batterie / BMS)“,
 im Verlauf und in Home Assistant. Liefert ein Gerät die BMS-Register nicht, bleibt es trotzdem online
 (diese Register sind als optional markiert und werden dann nur alle 10 min erneut versucht).
+
+**Sigenergy (SigenStor, Sigen Hybrid, PV Max):** Registerkarte nach dem Herstellerdokument „Modbus Protocol“ V2.10.
+Anlagenwerte kommen von Adresse 247 (Input-Register, Funktionscode 0x04), BMS-Details vom Wechselrichter (Adresse 1).
+Die Batteriesteuerung nutzt „Remote EMS“ (40029/40031) mit den Lade-/Entladegrenzen 40032/40034; beim Freigeben
+übernimmt wieder das Sigen-EMS. Modbus TCP muss der Installateur in der mySigen-App freischalten.
 
 Alle Herstellerprofile außer dem Simulator sind **noch nicht am echten Gerät bestätigt** (Hinweis in der Oberfläche).
 Die Registerkarten stammen aus Herstellerdokumentationen und Community-Vorlagen. Firmware-Stände unterscheiden sich.
