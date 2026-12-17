@@ -144,7 +144,65 @@ class Discovery:
             self.running = False        # hängengebliebener Zustand (Task nie gestartet oder beendet)
         return {"running": self.running, "progress": round(self.progress, 2), "results": self.results,
                 "target": self.target, "started": self.started, "error": self.error,
-                "subnets": local_subnets(), "recent": self.recent()}
+                "subnets": local_subnets(), "recent": self.recent(), "networks": self.networks()}
+
+    # ---------------------------------------------------------------- Netze
+    @staticmethod
+    def normalize_net(text: str) -> str:
+        """Prüft einen Eintrag (Netz, Bereich, Adresse) und schreibt Netze einheitlich (10.10.10.1/24 → 10.10.10.0/24)."""
+        t = text.strip()
+        if not t:
+            raise ValueError("Bitte ein Netz eingeben, z. B. 192.168.20.0/24")
+        try:
+            _hosts_one(t)
+        except ValueError as exc:
+            msg = str(exc) if "Bereich" in str(exc) else "erwartet z. B. 192.168.20.0/24, 192.168.20.10-50 oder 192.168.20.5"
+            raise ValueError(f"Ungültiges Netz „{t}“: {msg}") from None
+        if "/" in t:
+            return str(ipaddress.ip_network(t, strict=False))
+        return t.replace(" ", "")
+
+    def _saved_networks(self) -> list[dict]:
+        if self.db is None:
+            return list(getattr(self, "_mem_networks", []))
+        raw = self.db.get_meta("discovery_networks")
+        if raw is None:                                 # Umstieg: früher eingegebene Bereiche übernehmen
+            nets: list[dict] = []
+            for t in self.recent():
+                for part in re.split(r"[,; ]+", t):
+                    try:
+                        n = self.normalize_net(part)
+                    except ValueError:
+                        continue
+                    if part and n not in [x["net"] for x in nets]:
+                        nets.append({"net": n, "enabled": False})
+            return nets
+        try:
+            return [x for x in json.loads(raw) if isinstance(x, dict) and x.get("net")]
+        except ValueError:
+            return []
+
+    def networks(self) -> list[dict]:
+        """Eigene Netze (immer vorhanden, Standard: aktiv) und selbst angelegte Netze."""
+        saved = self._saved_networks()
+        state = {x["net"]: bool(x.get("enabled", True)) for x in saved}
+        own = local_subnets()
+        out = [{"net": n, "enabled": state.get(n, True), "own": True} for n in own]
+        out += [{"net": x["net"], "enabled": bool(x.get("enabled", True)), "own": False}
+                for x in saved if x["net"] not in own]
+        return out
+
+    def set_networks(self, items: list[dict]) -> list[dict]:
+        clean: list[dict] = []
+        for it in items:
+            n = self.normalize_net(str(it.get("net", "")))
+            if n not in [x["net"] for x in clean]:
+                clean.append({"net": n, "enabled": bool(it.get("enabled", True))})
+        if self.db is None:
+            self._mem_networks = clean
+        else:
+            self.db.set_meta("discovery_networks", json.dumps(clean))
+        return self.networks()
 
     def recent(self) -> list[str]:
         if self.db is None:
@@ -160,9 +218,13 @@ class Discovery:
         rec = [target] + [t for t in self.recent() if t != target]
         self.db.set_meta("discovery_recent", json.dumps(rec[:5]))
 
-    def start(self, target: str, extra_ports: list[int] | None = None) -> None:
+    def start(self, target: str | None = None, extra_ports: list[int] | None = None) -> None:
         if self.running:
             raise RuntimeError("Suche läuft bereits")
+        if not (target or "").strip():                  # ohne Angabe: alle angehakten Netze
+            target = ", ".join(n["net"] for n in self.networks() if n["enabled"])
+            if not target:
+                raise ValueError("Kein Netz ausgewählt – mindestens ein Netz anhaken")
         hosts = _hosts(target)
         loop = asyncio.get_running_loop()      # vor dem Umschalten auf "läuft" prüfen
         self.running, self.progress, self.results, self.error = True, 0.0, [], None

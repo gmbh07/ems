@@ -257,3 +257,28 @@ async def test_discovery_cancel_and_stale_state(client, ems, monkeypatch):
     # hängengebliebener Zustand aus älteren Versionen wird beim Abfragen aufgeräumt
     ems.discovery.running, ems.discovery._task = True, None
     assert (await client.get("/api/discovery")).json()["running"] is False
+
+
+async def test_discovery_networks_saved_and_used(client, ems, monkeypatch):
+    import ems.discovery as disc
+    monkeypatch.setattr(disc, "local_subnets", lambda: ["192.0.2.0/24"])
+    await login_admin(client)
+    nets = (await client.get("/api/discovery")).json()["networks"]
+    assert nets == [{"net": "192.0.2.0/24", "enabled": True, "own": True}]        # Netz des Servers, aktiv
+    r = await client.put("/api/discovery/networks", headers=H, json={"networks": [
+        {"net": "192.0.2.0/24", "enabled": False}, {"net": "127.0.0.1/24", "enabled": True},
+        {"net": "127.0.0.1/24", "enabled": True}]})
+    assert r.status_code == 200
+    assert r.json()["networks"] == [{"net": "192.0.2.0/24", "enabled": False, "own": True},
+                                    {"net": "127.0.0.0/24", "enabled": True, "own": False}]  # vereinheitlicht, ohne Doppel
+    bad = await client.put("/api/discovery/networks", headers=H, json={"networks": [{"net": "abc"}]})
+    assert bad.status_code == 400 and "Ungültiges Netz" in bad.json()["detail"]
+    # Start ohne Angabe nimmt die angehakten Netze
+    started = []
+    monkeypatch.setattr(disc, "_hosts", lambda t: started.append(t) or ["127.0.0.1"])
+    assert (await client.post("/api/discovery", json={}, headers=H)).status_code == 200
+    assert started == ["127.0.0.0/24"]
+    await client.delete("/api/discovery", headers=H)
+    await client.put("/api/discovery/networks", headers=H, json={"networks": [{"net": "192.0.2.0/24", "enabled": False}]})
+    r = await client.post("/api/discovery", json={}, headers=H)
+    assert r.status_code == 400 and "Kein Netz" in r.json()["detail"]

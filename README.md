@@ -13,8 +13,10 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 **Bedienung ohne Konsole**
 - Weboberfläche für alle Einstellungen: Geräte, Regelung, Lastgrenzen, Alarme, Benutzer, System
 - **Administrator** und beliebig viele **Betrachter** (nur Ansicht); Anmeldung mit Passwort
-- **Geräte-Assistent**: automatische Suche im Netz (SunSpec, Herstellerprofile, Shelly, go-e, Fronius) oder Auswahl
-  aus der Liste nach Gerätetyp und Hersteller, Verbindungstest mit Live-Werten
+- **Geräte-Assistent**: gespeicherte Netzliste mit Checkboxen (das Netz des Servers ist vorab eingetragen, weitere
+  Netze/VLANs lassen sich anlegen), automatische Suche (SunSpec, Herstellerprofile, Shelly, go-e, Fronius), mehrere
+  gefundene Geräte auf einmal hinzufügen – bereits eingerichtete sind markiert und werden nicht doppelt angelegt;
+  alternativ Auswahl aus der Liste nach Gerätetyp und Hersteller, Verbindungstest mit Live-Werten
 - Geräte jederzeit hinzufügen, ändern, **ersetzen** oder entfernen, ohne Neustart und ohne Lücke in der Aufzeichnung
 
 **Statistik**
@@ -89,7 +91,8 @@ und installiert das EMS per Cloud-Init. Am Ende zeigt es die **Adresse der Webob
 Probelauf ohne Änderungen: `EMS_DRY_RUN=1 bash ems-vm.sh`.
 
 **Danach alles im Browser:** Beim ersten Aufruf legt man das Administrator-Konto an. Anschließend unter
-**Geräte → Gerät hinzufügen** das Netz durchsuchen lassen oder Geräte aus der Liste wählen.
+**Geräte → Gerät hinzufügen** die zu durchsuchenden Netze anhaken (weitere VLANs dort anlegen), suchen, die
+gefundenen Geräte anhaken und mit **Ausgewählte hinzufügen** übernehmen – oder Geräte aus der Liste wählen.
 
 ### Manuelle Installation (jedes Ubuntu 22.04/24.04, auch LXC)
 

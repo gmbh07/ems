@@ -609,9 +609,9 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
       <button onClick=${doTest} disabled=${busy || !cfg.host}>Verbindung testen</button><span style="flex:1"></span>
       ${!editing && html`<button onClick=${() => setStep(mode === "replace" ? 1 : 0)}>Zurück</button>`}
       <button class="primary" onClick=${save} disabled=${busy || !cfg.host || !cfg.driver}>${editing ? "Speichern" : mode === "replace" ? "Ersetzen" : "Hinzufügen"}</button>`}>
-    ${!editing && html`<div class="steps"><span class=${step === 0 ? "on" : ""}>1 · Suchen</span><span class=${step === 1 ? "on" : ""}>2 · Modell wählen</span><span class=${step === 2 ? "on" : ""}>3 · Einstellungen</span></div>`}
+    ${!editing && html`<div class="steps"><span class=${step === 0 ? "on" : ""}>1 · Netze & Suche</span><span class=${step === 1 ? "on" : ""}>2 · Modell wählen</span><span class=${step === 2 ? "on" : ""}>3 · Einstellungen</span></div>`}
     ${mode === "replace" && step < 2 && html`<div class="alert">Das neue Gerät übernimmt die Messreihe von <strong>${dev.name}</strong>. Das alte Gerät wird archiviert.</div>`}
-    ${step === 0 && html`<${DiscoveryStep} catalog=${catalog} onPick=${(r) => { const e = catalog.find(c => c.id === r.driver); if (e) choose(e, { host: r.host, port: r.port, unit_id: r.unit_id, name: r.name }); else { setCfg({ ...cfg, host: r.host, port: r.port }); setStep(1); } }} onManual=${() => setStep(1)} />`}
+    ${step === 0 && html`<${DiscoveryStep} catalog=${catalog} devices=${devices || []} onSaved=${onSaved} multi=${mode !== "replace"} onPick=${(r) => { const e = catalog.find(c => c.id === r.driver); if (e) choose(e, { host: r.host, port: r.port, unit_id: r.unit_id, name: r.name }); else { setCfg({ ...cfg, host: r.host, port: r.port }); setStep(1); } }} onManual=${() => setStep(1)} />`}
     ${step === 1 && html`<${CatalogStep} catalog=${catalog} kind=${kind} setKind=${setKind} onPick=${(e) => choose(e, { host: cfg.host, port: cfg.port })} />`}
     ${step === 2 && fields && html`
       <div class="row" style="margin-bottom:12px"><span class="badge">${KIND[kind]}</span><strong>${entry?.name || cfg.driver}</strong>
@@ -633,30 +633,75 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
   </${Dialog}>`;
 }
 
-function DiscoveryStep({ catalog, onPick, onManual }) {
+// Gefundenes Gerät schon eingerichtet? Vergleich über Adresse, Port und Unit-ID (Standardwerte aus dem Katalog)
+function existingDevice(r, devices, catalog) {
+  return devices.find(d => {
+    const c = d.config || {};
+    if ((c.host || "").trim().toLowerCase() !== r.host.toLowerCase()) return false;
+    const e = catalog.find(x => x.id === c.driver);
+    if (r.port === 80 || e?.protocol === "http") return r.port === 80 && e?.protocol === "http";
+    const port = c.port ?? e?.port ?? 502, unit = c.unit_id ?? e?.unit_id ?? 1;
+    return port === r.port && (r.unit_id == null || unit === r.unit_id);
+  });
+}
+
+function DiscoveryStep({ catalog, devices, onPick, onManual, onSaved, multi = true }) {
   const [st, setSt] = useState(null);
-  const [target, setTarget] = useState("");
-  useEffect(() => { api("/api/discovery").then(s => { setSt(s); setTarget(t => t || s.target || s.subnets[0] || ""); }).catch(() => {}); }, []);
+  const [nets, setNets] = useState(null);
+  const [newNet, setNewNet] = useState("");
+  const [sel, setSel] = useState({});
+  const [busy, setBusy] = useState(false);
+  const load = () => api("/api/discovery").then(s => { setSt(s); setNets(s.networks || []); }).catch(() => {});
+  useEffect(() => { load(); }, []);
   // Abfrage läuft weiter, auch wenn eine einzelne Anfrage fehlschlägt
   useEffect(() => { if (!st?.running) return; const t = setTimeout(() => api("/api/discovery").then(setSt).catch(() => setSt(s => ({ ...s }))), 1000); return () => clearTimeout(t); }, [st]);
-  const start = async () => { try { setSt(await api("/api/discovery", { method: "POST", body: { target } })); } catch (e) { toast(e.message, true); } };
+  const saveNets = async (list) => { try { const r = await api("/api/discovery/networks", { method: "PUT", body: { networks: list.map(({ net, enabled }) => ({ net, enabled })) } }); setNets(r.networks); return true; } catch (e) { toast(e.message, true); return false; } };
+  const toggleNet = (n) => saveNets(nets.map(x => x.net === n.net ? { ...x, enabled: !x.enabled } : x));
+  const removeNet = (n) => saveNets(nets.filter(x => x.net !== n.net));
+  const addNet = async () => { const v = newNet.trim(); if (!v) return; if (await saveNets([...nets, { net: v, enabled: true }])) setNewNet(""); };
+  const start = async () => { setSel({}); try { setSt(await api("/api/discovery", { method: "POST", body: {} })); } catch (e) { toast(e.message, true); } };
   const cancel = async () => { try { setSt(await api("/api/discovery", { method: "DELETE" })); } catch (e) { toast(e.message, true); } };
-  const chips = st ? [...new Set([...(st.subnets || []), ...(st.recent || [])])] : [];
-  const addChip = (c) => setTarget(t => { const parts = t.split(/[,; ]+/).filter(Boolean); return parts.includes(c) ? t : [...parts, c].join(", "); });
-  return html`<p>Das EMS durchsucht Netzbereiche nach Wechselrichtern, Zählern, Wallboxen und Heizstäben (Modbus TCP, SunSpec, Shelly, go-e).</p>
-    <div class="row"><input style="max-width:420px;flex:1" value=${target} onInput=${e => setTarget(e.target.value)} placeholder="192.168.1.0/24, 192.168.20.0/24" aria-label="Netzbereiche" />
-      <button class="primary" disabled=${st?.running || !target} onClick=${start}>${st?.running ? `Suche … ${Math.round(st.progress * 100)} %` : "Netzwerk durchsuchen"}</button>
+  const key = (r) => `${r.host}:${r.port}:${r.unit_id ?? ""}:${r.driver ?? ""}`;
+  const rows = (st?.results || []).map(r => ({ r, key: key(r), entry: catalog.find(c => c.id === r.driver), have: existingDevice(r, devices, catalog) }));
+  const chosen = rows.filter(x => sel[x.key] && x.entry && !x.have);
+  const addSelected = async () => {
+    setBusy(true);
+    let ok = 0;
+    for (const { r, entry } of chosen) {
+      const cfg = { ...kindDefaults(entry.kind), enabled: true, kind: entry.kind, driver: entry.id, host: r.host,
+        port: r.port === entry.port ? null : r.port, unit_id: r.unit_id === entry.unit_id ? null : r.unit_id, name: r.name || entry.name };
+      try { await api("/api/devices", { method: "POST", body: { config: cfg } }); ok++; } catch (e) { toast(`${r.name || r.host}: ${e.message}`, true); }
+    }
+    setBusy(false);
+    if (ok) { toast(`${ok} ${ok === 1 ? "Gerät" : "Geräte"} hinzugefügt`); onSaved(); }
+  };
+  const anyNet = (nets || []).some(n => n.enabled);
+  return html`<p>Netze anhaken, in denen gesucht werden soll. Das EMS findet Wechselrichter, Zähler, Wallboxen und Heizstäbe (Modbus TCP, SunSpec, Shelly, go-e).</p>
+    <div class="card" style="padding:10px 14px;margin-bottom:12px"><h3 style="margin-top:0">Netze</h3>
+      ${!nets ? html`<p class="muted">Lade …</p>` : html`<table><tbody>${nets.map(n => html`<tr>
+        <td style="width:28px"><input type="checkbox" checked=${n.enabled} disabled=${st?.running} onChange=${() => toggleNet(n)} aria-label=${`In ${n.net} suchen`} /></td>
+        <td><strong>${n.net}</strong> ${n.own && html`<span class="badge">Netz des Servers</span>`}</td>
+        <td class="r">${!n.own && html`<button class="ghost small" disabled=${st?.running} onClick=${() => removeNet(n)} aria-label=${`${n.net} entfernen`}>✕</button>`}</td></tr>`)}</tbody></table>`}
+      <div class="row" style="margin-top:8px"><input style="max-width:300px;flex:1" value=${newNet} onInput=${e => setNewNet(e.target.value)} onKeyDown=${e => e.key === "Enter" && addNet()}
+          placeholder="z. B. 10.10.10.0/24" aria-label="Weiteres Netz" />
+        <button onClick=${addNet} disabled=${!newNet.trim()}>+ Netz hinzufügen</button></div>
+      <p class="muted small" style="margin:6px 0 0">Möglich sind Netze (192.168.20.0/24), Bereiche (192.168.20.10-50) und einzelne Adressen. Geräte in anderen VLANs/Subnetzen werden nur gefunden, wenn ihr Netz hier angehakt ist.</p></div>
+    <div class="row"><button class="primary" disabled=${st?.running || !anyNet} onClick=${start}>${st?.running ? `Suche … ${Math.round(st.progress * 100)} %` : "Angehakte Netze durchsuchen"}</button>
       ${st?.running && html`<button onClick=${cancel}>Abbrechen</button>`}
-      <button onClick=${onManual}>Manuell aus Liste wählen</button></div>
-    <p class="muted small" style="margin-top:6px">Mehrere Bereiche mit Komma trennen. Möglich sind Netze (192.168.20.0/24), Bereiche (192.168.20.10-50) und einzelne Adressen.
-      Geräte in <strong>anderen VLANs/Subnetzen</strong> findet die Suche nur, wenn deren Bereich hier eingetragen ist.</p>
-    ${chips.length > 0 && html`<div class="row" style="gap:6px;margin-top:4px">${chips.map(c => html`<button class="small" onClick=${() => addChip(c)} title="zur Suche hinzufügen">+ ${c}</button>`)}</div>`}
+      <span style="flex:1"></span><button onClick=${onManual}>Manuell aus Liste wählen</button></div>
     ${st?.running && html`<div class="meter" style="margin-top:10px"><div style=${`width:${st.progress * 100}%`}></div></div>`}
     ${st?.error && html`<div class="alert err" style="margin-top:10px">${st.error}</div>`}
-    ${st && !st.running && st.started > 0 && html`<h3>${st.results.length} Geräte gefunden</h3>
-      ${st.results.length === 0 && html`<p class="muted">Nichts gefunden. Prüfen, ob Modbus TCP am Gerät aktiviert ist und ob der richtige Netzbereich durchsucht wurde – oder das Gerät manuell aus der Liste wählen und die IP-Adresse eintragen.</p>`}
-      <table><tbody>${st.results.map(r => html`<tr><td><strong>${r.name}</strong><div class="muted small">${r.host}:${r.port}${r.unit_id != null ? ` · Unit ${r.unit_id}` : ""} · ${r.detail || ""}</div></td>
-        <td>${KIND[r.kind] || "?"}</td><td class="r"><button onClick=${() => onPick(r)}>Übernehmen</button></td></tr>`)}</tbody></table>`}`;
+    ${st && !st.running && st.started > 0 && html`<h3>${rows.length} Geräte gefunden${rows.some(x => x.have) ? ` · ${rows.filter(x => x.have).length} bereits eingerichtet` : ""}</h3>
+      ${rows.length === 0 && html`<p class="muted">Nichts gefunden. Prüfen, ob Modbus TCP am Gerät aktiviert ist und ob das richtige Netz angehakt ist – oder das Gerät manuell aus der Liste wählen und die IP-Adresse eintragen.</p>`}
+      ${rows.length > 0 && html`<table><tbody>${rows.map(({ r, key: k, entry, have }) => html`<tr class=${have ? "muted" : ""}>
+        ${multi && html`<td style="width:28px"><input type="checkbox" aria-label=${`${r.name} hinzufügen`} checked=${!!have || !!sel[k]} disabled=${!!have || !entry}
+          onChange=${e => setSel(x => ({ ...x, [k]: e.target.checked }))} /></td>`}
+        <td><strong>${r.name}</strong>${have && html` <span class="badge"><i class="dot good"></i>bereits eingerichtet: ${have.name}</span>`}
+          <div class="muted small">${r.host}:${r.port}${r.unit_id != null ? ` · Unit ${r.unit_id}` : ""} · ${r.detail || ""}</div></td>
+        <td>${KIND[r.kind] || "?"}</td>
+        <td class="r">${!have && html`<button class="small" onClick=${() => onPick(r)}>${!multi ? "Übernehmen" : entry ? "Einzeln einrichten …" : "Typ wählen …"}</button>`}</td></tr>`)}</tbody></table>
+      ${multi && html`<div class="row" style="margin-top:12px"><span class="muted small">Ausgewählte Geräte werden mit Standardwerten angelegt und lassen sich danach über „Bearbeiten“ anpassen.</span><span style="flex:1"></span>
+        <button class="primary" disabled=${busy || chosen.length === 0} onClick=${addSelected}>${busy ? "Wird hinzugefügt …" : `Ausgewählte hinzufügen (${chosen.length})`}</button></div>`}`}`}`;
 }
 
 function CatalogStep({ catalog, kind, setKind, onPick }) {

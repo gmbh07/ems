@@ -82,8 +82,12 @@ class ModeIn(BaseModel):
 
 
 class DiscoveryIn(BaseModel):
-    target: str
+    target: str | None = None          # leer: alle angehakten Netze
     ports: list[int] = Field(default_factory=list)
+
+
+class NetworksIn(BaseModel):
+    networks: list[dict]
 
 
 class AlertIn(BaseModel):
@@ -332,6 +336,13 @@ def create_app(ems: EmsApp) -> FastAPI:
         except (ValueError, RuntimeError) as exc:
             raise _err(exc)
         return ems.discovery.status()
+
+    @app.put("/api/discovery/networks", dependencies=[Depends(admin)])
+    async def discovery_networks(body: NetworksIn):
+        try:
+            return {"networks": ems.discovery.set_networks(body.networks)}
+        except ValueError as exc:
+            raise _err(exc)
 
     @app.delete("/api/discovery", dependencies=[Depends(admin)])
     async def discovery_cancel():
