@@ -59,6 +59,10 @@ class HeaterConfig(BaseModel):
     max_temp_c: float | None = None            # Abschalten bei Erreichen (Wassertemperatur)
     enable_delay_s: float = 30.0
     disable_delay_s: float = 60.0
+    export_offset_w: float = 0.0               # so viel Überschuss bleibt fürs Netz, nur der Rest geht in den Heizstab
+    deadband_w: float = 20.0                   # stufenlos: neue Vorgabe erst ab dieser Änderung schreiben
+    step_w: float = 0.0                        # stufenlos: Vorgabe auf Vielfache davon runden (0 = 1 W)
+    gain: float = 1.0                          # stufenlos: Anteil der Abweichung, der je Regelzyklus ausgeglichen wird
 
 
 class SwitchConfig(BaseModel):
@@ -132,6 +136,7 @@ class SiteConfig(BaseModel):
     timezone: str = "Europe/Berlin"
     priority_soc: float = 0.0           # bis zu diesem SOC hat der Hausspeicher Vorrang vor Wallboxen/Heizstäben
     buffer_soc: float = 100.0           # ab diesem SOC darf der Speicher Wallboxen im PV-Modus stützen
+    surplus_offset_w: float = 0.0       # Mindesteinspeisung: wird vom Überschuss für Wallboxen/Heizstäbe/Schalter abgezogen
 
 
 class PvControlConfig(BaseModel):

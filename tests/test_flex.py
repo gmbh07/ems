@@ -131,3 +131,24 @@ def test_grid_limit_throttles_wallbox_to_minimum():
     p = plan_of(fc.compute([grid, wb], {"grid_power": 20000}, SITE, now=0), "wb")
     # 2 kW Reserve bis zur Grenze -> 4140 + 2000 W = 8,9 A
     assert p.params["enabled"] and p.params["amps"] == 8
+
+
+def test_heater_export_offset_and_fine_regulation():
+    # 2500 W Überschuss, 1000 W sollen ins Netz -> Heizstab bekommt 1500 W
+    heat = dev("h", "heater", {"power": 0}, heater={"mode": "pv", "max_power_w": 3000, "export_offset_w": 1000})
+    fc = FlexController()
+    p = plan_of(fc.compute([heat], {"grid_power": -2500}, SITE, now=0), "h")
+    assert p.params["watts"] == 1500 and "Offset" in p.note
+    # Heizstab läuft mit 1500 W, Netz bei -1000 W -> bleibt stabil bei 1500 W (kein Aufschaukeln)
+    heat.state.values = {"power": 1500}
+    assert plan_of(fc.compute([heat], {"grid_power": -1000}, SITE, now=1), "h").params["watts"] == 1500
+
+    # globaler Offset in den Standort-Einstellungen
+    site = SITE.model_copy(update={"surplus_offset_w": 800})
+    heat2 = dev("h2", "heater", {"power": 0}, heater={"mode": "pv", "max_power_w": 3000})
+    assert plan_of(FlexController().compute([heat2], {"grid_power": -2000}, site, now=0), "h2").params["watts"] == 1200
+
+    # Schrittweite und Regelgeschwindigkeit
+    fine = dev("f", "heater", {"power": 1000}, heater={"mode": "pv", "max_power_w": 3000, "step_w": 10, "gain": 0.5})
+    # Überschuss = 1000 + 1234 = 2234 W -> halber Weg: 1617 W -> auf 10 W gerundet 1620 W
+    assert plan_of(FlexController().compute([fine], {"grid_power": -1234}, SITE, now=0), "f").params["watts"] == 1620

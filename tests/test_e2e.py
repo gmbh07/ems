@@ -59,6 +59,15 @@ async def test_self_consumption_charges_battery():
     assert abs(plant.grid) < 600, f"Netzleistung sollte ~0 sein: {plant.grid:.0f} W"
 
 
+async def test_surplus_offset_keeps_minimum_export():
+    # Regel-Offset 1000 W: der Speicher lädt nur den Überschuss über 1000 W, ins Netz gehen ~1000 W
+    plant = Plant(soc=40, pv1_peak=3000, pv2_peak=2500, car=False)
+    cfg = make_cfg(site={"max_export_w": None, "surplus_offset_w": 1000}, pv_control={"mode": "off"})
+    ctrl, devices = await run_for(cfg, plant, 8)
+    assert plant.hyb_batt > 300, "Batterie sollte den Rest laden"
+    assert -1600 < plant.grid < -500, f"Netz sollte ~-1000 W sein: {plant.grid:.0f} W"
+
+
 async def test_zero_export_and_self_consumption_combined():
     # PV-Überschuss > Ladeleistung: Batterie lädt mit Maximum, Rest wird abgeregelt, Netz ~ 0
     plant = Plant(soc=50, car=False)

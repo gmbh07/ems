@@ -133,7 +133,10 @@ class Controller:
         for p in self.flex.plans:
             if p.params is not None:
                 main = p.params.get("watts", 0)
-                jobs.append(p.device.apply(p.control, p.params, 50.0 if isinstance(main, (int, float)) else 0.0))
+                db = 50.0
+                if p.device.kind == "heater" and p.device.cfg.heater and not p.device.cfg.heater.stages_w:
+                    db = max(0.0, p.device.cfg.heater.deadband_w)
+                jobs.append(p.device.apply(p.control, p.params, db if isinstance(main, (int, float)) else 0.0))
         await asyncio.gather(*jobs)
         self.cycle_count += 1
         now = time.monotonic()
@@ -269,6 +272,10 @@ class Controller:
                     track = max(bc.track_w, 0.0)
                     base = min(max(self._last_batt_total, actual - track), actual + track)
                 total = base - bc.gain * (grid - target)
+                # Regel-Offset: beim Laden aus Überschuss die Mindesteinspeisung nicht in den Speicher laden
+                offset = max(0.0, self.cfg.site.surplus_offset_w or 0.0)
+                if offset and total > 0:
+                    total = min(total, max(0.0, base - bc.gain * (grid - (target - offset))))
 
         if total is None:
             self.targets["battery_total_w"] = None

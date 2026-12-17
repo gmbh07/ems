@@ -199,7 +199,20 @@ auf die Einspeisung.
 
 **Überschuss** für Wallboxen, Heizstäbe und Schalter =
 Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)
-+ abgeregelte PV-Leistung. Verteilt wird nach Priorität (höher zuerst).
++ abgeregelte PV-Leistung − **Regel-Offset**. Verteilt wird nach Priorität (höher zuerst).
+
+**Regel-Offset (Mindesteinspeisung):** Unter Regelung → Standort für alle Verbraucher oder je Heizstab einstellbar.
+Beispiel 1000 W: Bei 2500 W Überschuss gehen weiter 1000 W ins Netz, der Heizstab bekommt 1500 W. Der globale
+Offset gilt auch für den Hausspeicher im Eigenverbrauch. Der Speicher lädt dann nur den Überschuss über dem Offset
+und wird dafür nicht entladen.
+
+**Feinregelung stufenloser Heizstäbe** (Ohmpilot, AC•THOR):
+
+| Einstellung | Wirkung |
+|---|---|
+| Totband (Standard 20 W, vorher fest 50 W) | Eine neue Vorgabe wird erst ab dieser Änderung gesendet. |
+| Regelschritt | Die Vorgabe wird auf diese Schrittweite gerundet, z. B. 10 W. |
+| Regelgeschwindigkeit (0,05–1) | Je Regelzyklus wird nur dieser Anteil der Abweichung ausgeglichen. Kleinere Werte regeln ruhiger, z. B. bei träger Leistungsmessung. |
 
 | Wallbox-Modus | Verhalten |
 |---|---|

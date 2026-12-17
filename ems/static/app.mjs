@@ -27,6 +27,14 @@ const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValu
 const get = (o, p) => p.split(".").reduce((a, k) => (a == null ? undefined : a[k]), o);
 const set = (o, p, v) => { const ks = p.split("."); const c = structuredClone(o); let t = c; ks.slice(0, -1).forEach(k => { t[k] = t[k] && typeof t[k] === "object" ? t[k] : {}; t = t[k]; }); t[ks.at(-1)] = v; return c; };
 
+// Gruppen in der Geräteansicht (Reihenfolge = Anzeige); power = Messwerte für die Summe im Kopf (erster vorhandener)
+const DEVICE_GROUPS = [
+  { key: "pv", name: "Wechselrichter / Erzeuger", kinds: ["inverter"], power: ["ac_power", "pv_power"] },
+  { key: "storage", name: "Speicher / Hybrid-Wechselrichter", kinds: ["hybrid"], power: ["pv_power"] },
+  { key: "meter", name: "Zähler", kinds: ["meter"], power: null },
+  { key: "wallbox", name: "Wallboxen", kinds: ["wallbox"], power: ["power"] },
+  { key: "consumer", name: "Verbraucher (Heizstäbe, Schalter)", kinds: ["heater", "switch"], power: ["power"] },
+];
 const KIND = { inverter: "Wechselrichter", hybrid: "Hybrid-Wechselrichter", meter: "Zähler", wallbox: "Wallbox", heater: "Heizstab", switch: "Schalter / Relais" };
 const ROLE = { grid: "Netzanschlusspunkt", sub: "Unterverteilung / Teilbereich", pv: "Erzeugungszähler", consumer: "Einzelverbraucher" };
 const METRIC = {
@@ -261,6 +269,7 @@ const SETTINGS = {
     ["max_import_w", "Bezugsgrenze (Peak Shaving)", "num", { unit: "W", help: "leer = keine Grenze; der Speicher entlädt bei höherem Bezug" }],
     ["priority_soc", "Speicher-Vorrang bis SOC", "num", { unit: "%", help: "Bis zu diesem Ladestand bekommt der Hausspeicher den Überschuss vor Wallboxen und Heizstäben" }],
     ["buffer_soc", "Speicher darf Wallbox stützen ab SOC", "num", { unit: "%", help: "Darunter entlädt der Speicher nicht ins Auto" }],
+    ["surplus_offset_w", "Regel-Offset (Mindesteinspeisung)", "num", { unit: "W", help: "So viel Überschuss geht weiter ins Netz; Wallboxen, Heizstäbe und Schalter bekommen nur den Rest" }],
     ["control_interval_s", "Regelintervall", "num", { unit: "s" }],
   ] },
   pv_control: { title: "PV-Regelung", fields: [
@@ -502,6 +511,8 @@ function Devices({ user }) {
   const [cat] = usePoll(() => api("/api/catalog"), 0);
   const [edit, setEdit] = useState(null);    // {mode: add|edit|replace, dev}
   const [del, setDel] = useState(null);
+  const [collapsed, setCollapsed] = useState(() => { try { return JSON.parse(localStorage.getItem("ems.devgroups") || "{}"); } catch { return {}; } });
+  const toggleGroup = (k) => setCollapsed(c => { const n = { ...c, [k]: !c[k] }; localStorage.setItem("ems.devgroups", JSON.stringify(n)); return n; });
   if (!list || !cat) return html`<p class="muted">Lade …</p>`;
   const active = list.filter(d => !d.deleted_at), archived = list.filter(d => d.deleted_at);
   const confirmValues = async (d) => {
@@ -512,7 +523,16 @@ function Devices({ user }) {
   return html`<div class="topbar"><h1 style="margin:0">Geräte</h1><span class="spacer"></span>
       ${admin && html`<button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
     ${!active.length && html`<div class="card"><p>Noch keine Geräte eingerichtet.</p>${admin && html`<p>Mit <strong>Gerät hinzufügen</strong> das Netzwerk automatisch durchsuchen oder ein Gerät aus der Liste wählen.</p>`}</div>`}
-    <div class="grid g3">${active.map(d => {
+    ${DEVICE_GROUPS.map(g => { const items = active.filter(d => g.kinds.includes(d.kind)); if (!items.length) return null;
+      const online = items.filter(d => d.live?.online).length;
+      const pw = g.power ? items.reduce((a, d) => { const v = d.live?.online ? d.live.values || {} : {}; const k = g.power.find(k => v[k] != null); return a + (k ? Math.max(0, Number(v[k]) || 0) : 0); }, 0) : 0;
+      const closed = !!collapsed[g.key];
+      return html`<section class="devgroup" style="margin-bottom:18px">
+      <button class="ghost devgroup-h" aria-expanded=${!closed} onClick=${() => toggleGroup(g.key)} style="display:flex;align-items:center;gap:10px;width:100%;padding:6px 2px;margin-bottom:8px;text-align:left">
+        <span aria-hidden="true" style="width:1em">${closed ? "▸" : "▾"}</span><strong style="font-size:1.1em">${g.name}</strong>
+        <span class="badge">${items.length} ${items.length === 1 ? "Gerät" : "Geräte"}</span>
+        <span class="muted small">${online}/${items.length} online${pw ? ` · ${W(pw)}` : ""}</span></button>
+      ${!closed && html`<div class="grid g3">${items.map(d => {
       const live = d.live;
       return html`<div class="card" style="margin:0">
         <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>
@@ -528,7 +548,7 @@ function Devices({ user }) {
         ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
           <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
           <button class="danger" onClick=${() => setDel(d)}>Entfernen</button></div>`}
-      </div>`; })}</div>
+      </div>`; })}</div>`}</section>`; })}
     ${archived.length > 0 && html`<div class="card" style="margin-top:16px"><h2>Archiv</h2><p class="muted small">Entfernte oder ersetzte Geräte. Ihre Messdaten bleiben in Statistik und Verlauf erhalten.</p>
       <table><thead><tr><th>Gerät</th><th>Typ</th><th>Entfernt am</th></tr></thead><tbody>${archived.map(d => html`<tr><td>${d.name}</td><td>${KIND[d.kind] || d.kind || "–"}</td><td>${fmtTs(d.deleted_at)}</td></tr>`)}</tbody></table></div>`}
     ${edit && html`<${DeviceWizard} ...${edit} catalog=${cat} devices=${active} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); reload(); }} />`}
@@ -586,6 +606,10 @@ function deviceFields(kind, entry, devices, selfId) {
     heater: [["heater.mode", "Betriebsart", "sel", { options: [["off", "Aus"], ["pv", "PV – nur Überschuss"], ["on", "Ein – volle Leistung"]] }],
       ["heater.max_power_w", "Maximale Leistung", "num", { unit: "W" }], ["heater.min_power_w", "Mindestleistung (stufenlos)", "num", { unit: "W" }],
       ["heater.stages_w", "Leistungsstufen (Relais)", "list", { placeholder: "z. B. 1000, 1000, 1000", help: "nur für Relais-Heizstäbe; leer = stufenlos" }],
+      ["heater.export_offset_w", "Regel-Offset (Mindesteinspeisung)", "num", { unit: "W", placeholder: "0", help: "z. B. 1000: so viel Überschuss geht weiter ins Netz, der Heizstab nimmt nur den Rest" }],
+      ["heater.deadband_w", "Totband", "num", { unit: "W", placeholder: "20", help: "stufenlos: neue Vorgabe erst ab dieser Änderung senden – kleiner = feiner", show: d => !(d.heater?.stages_w || []).length }],
+      ["heater.step_w", "Regelschritt", "num", { unit: "W", placeholder: "1", help: "stufenlos: Vorgabe auf diese Schrittweite runden (z. B. 10 W)", show: d => !(d.heater?.stages_w || []).length }],
+      ["heater.gain", "Regelgeschwindigkeit", "num", { placeholder: "1.0", help: "Anteil der Abweichung je Regelzyklus (0,05–1). Kleiner = ruhiger, weniger Überschwingen", show: d => !(d.heater?.stages_w || []).length }],
       ["heater.max_temp_c", "Abschalten ab Temperatur", "num", { unit: "°C" }], ["heater.priority", "Priorität (höher = zuerst)", "num"], parent],
     switch: [["switch.mode", "Betriebsart", "sel", { options: [["manual", "Manuell – EMS schaltet nur bei Lastabschaltung"], ["pv", "PV – einschalten bei Überschuss"], ["on", "Immer ein"], ["off", "Aus"]] }],
       ["switch.power_w", "Leistung im eingeschalteten Zustand", "num", { unit: "W" }], ["switch.sheddable", "Darf bei Überlast abgeschaltet werden", "bool"],

@@ -116,6 +116,8 @@ class FlexController:
             if batt < 0 and (soc is None or soc < site_cfg.buffer_soc):
                 surplus += batt
             surplus += max(0.0, curtailed_w)
+            # Regel-Offset: diese Leistung soll weiter ins Netz gehen
+            surplus -= max(0.0, getattr(site_cfg, "surplus_offset_w", 0.0) or 0.0)
         res.surplus_w = surplus
 
         flex.sort(key=lambda d: -self._priority(d))
@@ -307,7 +309,17 @@ class FlexController:
             return out(h.max_power_w, "Ein", 0.0)
         if budget is None:
             return out(0, "Netzleistung unbekannt", 0.0)
+        offset = max(0.0, h.export_offset_w or 0.0)
+        budget -= offset
         target = max(0.0, min(h.max_power_w, budget))
+        if not h.stages_w:
+            # stufenlos (z. B. Ohmpilot): Abweichung nur anteilig ausgleichen und auf Schrittweite runden
+            gain = min(1.0, max(0.05, h.gain or 1.0))
+            if gain < 1.0 and cur > 0:
+                target = cur + gain * (target - cur)
+            if h.step_w and h.step_w > 1:
+                target = round(target / h.step_w) * h.step_w
+            target = max(0.0, min(h.max_power_w, target))
         if h.min_power_w > 0 and not h.stages_w:
             active = cur > 0
             if not active:
@@ -321,7 +333,8 @@ class FlexController:
             else:
                 s.timer = None
             target = max(target, h.min_power_w)
-        return out(target, "PV", None, reserve=max(0.0, h.max_power_w - target))
+        note = f"PV (Offset {offset:.0f} W)" if offset else "PV"
+        return out(target, note, None, reserve=max(0.0, h.max_power_w - target))
 
     # ------------------------------------------------------------------ Schalter
     def _switch(self, d: Device, budget: float | None, now: float) -> tuple[Plan, float]:
