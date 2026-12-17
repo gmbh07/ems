@@ -132,7 +132,16 @@ class Discovery:
         self.error: str | None = None
         self._task: asyncio.Task | None = None
 
+    def cancel(self) -> None:
+        """Laufende Suche abbrechen (bisherige Treffer bleiben erhalten)."""
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self.running = False
+        self.error = None
+
     def status(self) -> dict:
+        if self.running and (self._task is None or self._task.done()):
+            self.running = False        # hängengebliebener Zustand (Task nie gestartet oder beendet)
         return {"running": self.running, "progress": round(self.progress, 2), "results": self.results,
                 "target": self.target, "started": self.started, "error": self.error,
                 "subnets": local_subnets(), "recent": self.recent()}
@@ -207,6 +216,8 @@ class Discovery:
                 for p in open_ports[h]:
                     if p != 80 and (h, p) not in found:
                         self._add(h, p, None, None, "Modbus-Gerät (unbekannt)", None, "Typ bitte manuell wählen")
+        except asyncio.CancelledError:
+            log.info("Suche abgebrochen")
         except Exception as exc:
             log.exception("Suche fehlgeschlagen")
             self.error = str(exc)

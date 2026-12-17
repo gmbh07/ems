@@ -333,6 +333,11 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise _err(exc)
         return ems.discovery.status()
 
+    @app.delete("/api/discovery", dependencies=[Depends(admin)])
+    async def discovery_cancel():
+        ems.discovery.cancel()
+        return ems.discovery.status()
+
     # ------------------------------------------------------------------ Einstellungen
     @app.get("/api/settings", dependencies=[Depends(admin)])
     def get_settings():

@@ -237,3 +237,23 @@ async def test_discovery_start_via_api_with_several_networks(client):
     # ungültige Eingabe: Fehlermeldung, Suche bleibt startbar
     assert (await client.post("/api/discovery", json={"target": "192.168.1.0/16"}, headers=H)).status_code == 400
     assert (await client.get("/api/discovery")).json()["running"] is False
+
+
+async def test_discovery_cancel_and_stale_state(client, ems, monkeypatch):
+    import ems.discovery as disc
+
+    async def slow(host, port, timeout):
+        await asyncio.sleep(30)
+        return False
+    monkeypatch.setattr(disc, "_port_open", slow)
+    await login_admin(client)
+    assert (await client.post("/api/discovery", json={"target": "10.10.10.0/24"}, headers=H)).json()["running"]
+    await asyncio.sleep(0.2)
+    s = (await client.delete("/api/discovery", headers=H)).json()
+    assert s["running"] is False
+    # erneuter Start ist sofort möglich
+    assert (await client.post("/api/discovery", json={"target": "10.10.10.0/24"}, headers=H)).status_code == 200
+    await client.delete("/api/discovery", headers=H)
+    # hängengebliebener Zustand aus älteren Versionen wird beim Abfragen aufgeräumt
+    ems.discovery.running, ems.discovery._task = True, None
+    assert (await client.get("/api/discovery")).json()["running"] is False

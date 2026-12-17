@@ -640,11 +640,13 @@ function DiscoveryStep({ catalog, onPick, onManual }) {
   // Abfrage läuft weiter, auch wenn eine einzelne Anfrage fehlschlägt
   useEffect(() => { if (!st?.running) return; const t = setTimeout(() => api("/api/discovery").then(setSt).catch(() => setSt(s => ({ ...s }))), 1000); return () => clearTimeout(t); }, [st]);
   const start = async () => { try { setSt(await api("/api/discovery", { method: "POST", body: { target } })); } catch (e) { toast(e.message, true); } };
+  const cancel = async () => { try { setSt(await api("/api/discovery", { method: "DELETE" })); } catch (e) { toast(e.message, true); } };
   const chips = st ? [...new Set([...(st.subnets || []), ...(st.recent || [])])] : [];
   const addChip = (c) => setTarget(t => { const parts = t.split(/[,; ]+/).filter(Boolean); return parts.includes(c) ? t : [...parts, c].join(", "); });
   return html`<p>Das EMS durchsucht Netzbereiche nach Wechselrichtern, Zählern, Wallboxen und Heizstäben (Modbus TCP, SunSpec, Shelly, go-e).</p>
     <div class="row"><input style="max-width:420px;flex:1" value=${target} onInput=${e => setTarget(e.target.value)} placeholder="192.168.1.0/24, 192.168.20.0/24" aria-label="Netzbereiche" />
       <button class="primary" disabled=${st?.running || !target} onClick=${start}>${st?.running ? `Suche … ${Math.round(st.progress * 100)} %` : "Netzwerk durchsuchen"}</button>
+      ${st?.running && html`<button onClick=${cancel}>Abbrechen</button>`}
       <button onClick=${onManual}>Manuell aus Liste wählen</button></div>
     <p class="muted small" style="margin-top:6px">Mehrere Bereiche mit Komma trennen. Möglich sind Netze (192.168.20.0/24), Bereiche (192.168.20.10-50) und einzelne Adressen.
       Geräte in <strong>anderen VLANs/Subnetzen</strong> findet die Suche nur, wenn deren Bereich hier eingetragen ist.</p>
