@@ -1,0 +1,262 @@
+"""Verbindungsvarianten: OCPP-Zentrale, go-e über Modbus/MQTT, OpenDTU über SunSpec/HTTP, Katalog-Alternativen."""
+import asyncio
+import json
+import socket
+import struct
+
+import httpx
+import pytest
+import uvicorn
+import websockets
+
+from ems.api import create_app
+from ems.app import EmsApp
+from ems.config import Config, DeviceConfig
+from ems.drivers import catalog, create_driver
+from ems.drivers.http_drivers import OpenDTU, goe_set, goe_values
+from ems.drivers.mqtt_drivers import GoeMqtt
+from ems.drivers.profile_driver import ProfileDriver, find_profile, load_profile
+from ems.drivers.sunspec import SunSpecDriver
+from ems.modbus import encode
+from ems.ocpp import SERVER, OcppDriver
+
+
+class FakeConn:
+    """Modbus-Verbindung im Speicher (holding/input getrennt), protokolliert Schreibzugriffe."""
+    name = "fake"
+
+    def __init__(self, holding=None, inp=None):
+        self.holding, self.input, self.writes = dict(holding or {}), dict(inp or {}), []
+
+    async def read(self, address, count, unit, fc="holding"):
+        regs = self.input if fc == "input" else self.holding
+        return [regs.get(a, 0) for a in range(address, address + count)]
+
+    async def write(self, address, values, unit, fc=16):
+        self.writes.append((address, list(values), fc))
+        for i, v in enumerate(values):
+            self.holding[address + i] = v
+
+
+def put(regs, addr, value, dtype):
+    for i, r in enumerate(encode(value, dtype)):
+        regs[addr + i] = r
+
+
+# ----------------------------------------------------------------------------- Katalog
+def test_catalog_offers_all_connection_variants():
+    c = {e["id"]: e for e in catalog()}
+    assert set(c["goe_http"]["alternatives"]) == {"goe_mqtt", "goe_modbus", "ocpp@go_e"}
+    assert {c[i]["protocol_label"] for i in ("goe_http", "goe_mqtt", "goe_modbus", "ocpp@go_e")} == {
+        "HTTP (lokale API)", "MQTT", "Modbus TCP", "OCPP 1.6J"}
+    assert "ocpp@keba" in c["keba_p30"]["alternatives"]
+    assert "sunspec@sma" in c["sma"]["alternatives"] and c["sunspec@sma"]["unit_id"] == 126
+    assert c["opendtu_sunspec"]["alternatives"] == ["opendtu_http"]
+    assert c["opendtu_sunspec"]["unit_id"] == 125 and c["opendtu_sunspec"]["kind"] == "inverter"
+    assert c["ocpp"]["alternatives"] == []
+    pool = None
+    d = create_driver(DeviceConfig(id="wb", driver="ocpp@go_e", host="goe-123"), pool)
+    assert isinstance(d, OcppDriver) and d.vendor == "go-e" and d.cp_id == "goe-123"
+    assert isinstance(create_driver(DeviceConfig(id="m", driver="goe_mqtt", host="broker"), pool), GoeMqtt)
+
+
+# ----------------------------------------------------------------------------- go-e
+def test_goe_value_mapping_and_commands():
+    v = goe_values({"car": 2, "nrg": [230, 231, 229, 0, 10.1, 10.0, 9.9, 0, 0, 0, 0, 6900], "amx": 10,
+                    "psm": 2, "eto": 123400, "wh": 1500, "alw": True, "tma": [30.5, 31]})
+    assert v["status"] == 2 and v["power"] == 6900 and v["phases"] == 3 and v["temperature"] == 31
+    assert goe_set(None) == {"frc": 0}
+    assert goe_set({"enabled": True, "amps": 7.6, "phases": 1}) == {"frc": 2, "amx": 8, "psm": 1}
+    assert goe_set({"enabled": False}) == {"frc": 1}
+
+
+async def test_goe_modbus_profile():
+    inp = {100: 2}
+    for addr, val in ((108, 230), (110, 231), (112, 229), (114, 160), (116, 158), (118, 161),
+                      (120, 1104000), (128, 3605), (132, 360000)):
+        put(inp, addr, val, "u32")
+    conn = FakeConn({200: 1, 299: 16, 332: 2}, inp)
+    drv = ProfileDriver(conn, 1, {}, load_profile(find_profile("goe_modbus")))
+    v = await drv.read()
+    assert v["status"] == 2 and v["power"] == pytest.approx(11040)
+    assert v["current_l1"] == pytest.approx(16.0) and v["voltage_l2"] == 231
+    assert v["energy_total_wh"] == pytest.approx(360500) and v["session_energy_wh"] == pytest.approx(1000)
+    assert v["phases"] == 3 and v["max_current"] == 16
+    await drv.control("charge", {"enabled": True, "amps": 10, "phases": 1})
+    assert conn.writes == [(299, [10], 16), (332, [1], 16), (337, [2], 16)]
+    conn.writes.clear()
+    await drv.control("charge", None)
+    assert conn.writes == [(337, [0], 16)]
+
+
+class FakeMqtt:
+    def __init__(self):
+        self.sent = []
+
+    async def publish(self, topic, payload):
+        self.sent.append((topic, json.loads(payload)))
+
+
+async def test_goe_mqtt_read_and_control(monkeypatch):
+    drv = GoeMqtt("broker", None, {"serial": "012345"})
+    monkeypatch.setattr(drv, "_task", object())        # keinen echten Broker kontaktieren
+    with pytest.raises(ConnectionError):
+        await drv.read()
+    drv.data.update({"car": 4, "nrg": [230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "alw": False, "psm": 1})
+    drv.updated = __import__("time").time()
+    v = await drv.read()
+    assert v["status"] == 1 and v["phases"] == 1 and v["enabled"] == 0
+    drv._client = FakeMqtt()
+    await drv.control("charge", {"enabled": True, "amps": 12, "phases": 3})
+    assert drv._client.sent == [("go-eCharger/012345/frc/set", 2), ("go-eCharger/012345/amx/set", 12),
+                                ("go-eCharger/012345/psm/set", 2)]
+
+
+# ----------------------------------------------------------------------------- OpenDTU
+def opendtu_registers(power, energy_wh, dc):
+    """Register wie der OpenDTU-Modbus-Server (Unit 125): Modell 1, 12 und 113 ab 40000."""
+    h = {}
+    h[40000], h[40001] = 0x5375, 0x6E53            # "SunS"
+    h[40002], h[40003] = 1, 66
+    name = b"OpenDTU".ljust(32, b"\0")
+    for i in range(16):
+        h[40004 + i] = struct.unpack(">H", name[2 * i:2 * i + 2])[0]
+    h[40070], h[40071] = 12, 98
+    h[40170], h[40171] = 113, 60
+    for idx in range(2, 62, 2):
+        put(h, 40170 + idx, float("nan"), "f32")
+    put(h, 40170 + 22, power, "f32")
+    put(h, 40170 + 32, energy_wh, "f32")
+    put(h, 40170 + 38, dc, "f32")
+    h[40170 + 48] = 0
+    h[40232], h[40233] = 0, 0
+    return h
+
+
+async def test_opendtu_sunspec_total_inverter():
+    drv = SunSpecDriver(FakeConn(opendtu_registers(812.5, 1234000.0, 850.0)), 125, {"battery_control": False})
+    await drv.setup()
+    assert 113 in drv.models
+    v = await drv.read()
+    assert v["ac_power"] == pytest.approx(812.5) and v["pv_power"] == pytest.approx(850)
+    assert v["energy_total_wh"] == pytest.approx(1234000)
+
+
+async def test_opendtu_http():
+    def handler(req):
+        assert req.url.path == "/api/livedata/status"
+        return httpx.Response(200, json={
+            "inverters": [{"serial": "1161", "reachable": True,
+                           "DC": {"0": {"Power": {"v": 210.5, "u": "W"}}, "1": {"Power": {"v": 200.0, "u": "W"}}}},
+                          {"serial": "1162", "reachable": False, "DC": {}}],
+            "total": {"Power": {"v": 395.2, "u": "W", "d": 1}, "YieldDay": {"v": 1520, "u": "Wh"},
+                      "YieldTotal": {"v": 845.123, "u": "kWh", "d": 3}}})
+    drv = OpenDTU("dtu", 80, {"password": "x"})
+    drv.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    v = await drv.read()
+    assert v["ac_power"] == pytest.approx(395.2) and v["pv_power"] == pytest.approx(410.5)
+    assert v["energy_total_wh"] == pytest.approx(845123) and v["inverters_online"] == 1
+    await drv.close()
+
+
+# ----------------------------------------------------------------------------- OCPP
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def test_ocpp_central_system(tmp_path):
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"control_interval_s": 0.3}}
+    ems = EmsApp(Config.model_validate(raw), raw)
+    await ems.start()
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(create_app(ems), host="127.0.0.1", port=port, log_level="warning"))
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.05)
+    SERVER.points.pop("WB-1", None)
+    drv = OcppDriver("WB-1", {"phase_switch": True})
+    try:
+        with pytest.raises(ConnectionError):
+            await drv.read()
+        async with websockets.connect(f"ws://127.0.0.1:{port}/ocpp/WB-1", subprotocols=["ocpp1.6"]) as ws:
+            assert ws.subprotocol == "ocpp1.6"
+
+            async def call(uid, action, payload):
+                await ws.send(json.dumps([2, uid, action, payload]))
+                while True:
+                    msg = json.loads(await ws.recv())
+                    if msg[0] == 3 and msg[1] == uid:
+                        return msg[2]
+                    if msg[0] == 2:                       # Anfrage der Zentrale beantworten
+                        incoming.append(msg)
+                        await ws.send(json.dumps([3, msg[1], {"status": "Accepted"}]))
+
+            incoming = []
+            r = await call("1", "BootNotification", {"chargePointVendor": "go-e", "chargePointModel": "Gemini"})
+            assert r["status"] == "Accepted"
+            await call("2", "StatusNotification", {"connectorId": 1, "status": "Charging", "errorCode": "NoError"})
+            tx = await call("3", "StartTransaction", {"connectorId": 1, "idTag": "x", "meterStart": 1000,
+                                                      "timestamp": "2026-01-01T00:00:00Z"})
+            await call("4", "MeterValues", {"connectorId": 1, "transactionId": tx["transactionId"], "meterValue": [
+                {"timestamp": "2026-01-01T00:01:00Z", "sampledValue": [
+                    {"value": "3.5", "measurand": "Energy.Active.Import.Register", "unit": "kWh"},
+                    {"value": "7360", "measurand": "Power.Active.Import", "unit": "W"},
+                    {"value": "10.6", "measurand": "Current.Import", "phase": "L1", "unit": "A"}]}]})
+            v = await drv.read()
+            assert v["status"] == 2 and v["power"] == 7360 and v["energy_total_wh"] == 3500
+            assert v["session_energy_wh"] == 2500 and v["current_l1"] == 10.6
+            assert drv.model == "go-e Gemini"
+
+            # Steuerbefehl: die Zentrale sendet SetChargingProfile, die "Wallbox" antwortet Accepted
+            ctl = asyncio.create_task(drv.control("charge", {"enabled": True, "amps": 8, "phases": 1}))
+            while not any(m[2] == "SetChargingProfile" for m in incoming):
+                msg = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if msg[0] == 2:
+                    incoming.append(msg)
+                    await ws.send(json.dumps([3, msg[1], {"status": "Accepted"}]))
+            await asyncio.wait_for(ctl, 5)
+            prof = next(m for m in incoming if m[2] == "SetChargingProfile")[3]["csChargingProfiles"]
+            period = prof["chargingSchedule"]["chargingSchedulePeriod"][0]
+            assert prof["chargingSchedule"]["chargingRateUnit"] == "A"
+            assert period == {"startPeriod": 0, "limit": 8.0, "numberOfPhases": 1}
+
+            # Gerätesuche zeigt die verbundene Wallbox
+            transport = httpx.ASGITransport(app=create_app(ems))
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+                h = {"X-Requested-With": "ems"}
+                await c.post("/api/auth/setup", json={"username": "admin", "password": "geheim123"}, headers=h)
+                res = (await c.get("/api/discovery")).json()["results"]
+                assert any(r["driver"] == "ocpp" and r["host"] == "WB-1" and "go-e" in r["name"] for r in res)
+        await asyncio.sleep(0.2)
+        assert not SERVER.points["WB-1"].connected
+    finally:
+        server.should_exit = True
+        await task
+        await ems.stop()
+
+
+async def test_ocpp_password(tmp_path):
+    raw = {"database": str(tmp_path / "ems.db")}
+    ems = EmsApp(Config.model_validate(raw), raw)
+    await ems.start()
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(create_app(ems), host="127.0.0.1", port=port, log_level="warning"))
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.05)
+    OcppDriver("WB-PW", {"password": "s3cret"})
+    try:
+        with pytest.raises(Exception):
+            async with websockets.connect(f"ws://127.0.0.1:{port}/ocpp/WB-PW", subprotocols=["ocpp1.6"]) as ws:
+                await ws.recv()
+        async with websockets.connect(f"ws://127.0.0.1:{port}/ocpp/WB-PW", subprotocols=["ocpp1.6"],
+                additional_headers={"Authorization": "Basic V0ItUFc6czNjcmV0"}) as ws:
+            await ws.send(json.dumps([2, "1", "Heartbeat", {}]))
+            assert json.loads(await ws.recv())[0] == 3
+    finally:
+        SERVER.passwords.pop("WB-PW", None)
+        server.should_exit = True
+        await task
+        await ems.stop()

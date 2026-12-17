@@ -250,7 +250,8 @@ function Field({ f, value, onChange }) {
     onInput=${e => onChange(path, e.target.value === "" && o.nullable ? null : e.target.value)} />`;
   return html`<label class="f" for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
 }
-const Fields = ({ fields, data, onChange }) => html`<div class="fields">${fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => html`<${Field} key=${f[0]} f=${f} value=${get(data, f[0])} onChange=${onChange} />`)}</div>`;
+const resolveHelp = (f, data) => typeof f[3]?.help === "function" ? [f[0], f[1], f[2], { ...f[3], help: f[3].help(data) }] : f;
+const Fields = ({ fields, data, onChange }) => html`<div class="fields">${fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => html`<${Field} key=${f[0]} f=${resolveHelp(f, data)} value=${get(data, f[0])} onChange=${onChange} />`)}</div>`;
 
 const SETTINGS = {
   site: { title: "Anlage", fields: [
@@ -536,16 +537,29 @@ function Devices({ user }) {
       <p class="muted small">Soll ein defektes Gerät getauscht werden, besser „Ersetzen“ verwenden – dann läuft die Statistik nahtlos weiter.</p></${Dialog}>`}`;
 }
 
+const ocppUrl = (id) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ocpp/${encodeURIComponent((id || "").trim()) || "<Ladepunkt-ID>"}`;
+const protoText = (c) => c.protocol === "ocpp" ? "OCPP 1.6J" : c.protocol_label ? `${c.protocol_label}${c.port ? `, Port ${c.port}` : ""}` : c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`;
+// Andere Verbindungsarten für dasselbe Gerät (aus dem Katalog)
+const variants = (entry, catalog) => entry ? [entry, ...(entry.alternatives || []).map(id => catalog.find(c => c.id === id)).filter(Boolean)] : [];
+
+// Ja/Nein-Optionen mit Standard „ein“ vorbelegen, damit die Anzeige dem Verhalten entspricht
+const paramDefaults = (e) => Object.fromEntries(Object.entries(e?.params || {}).filter(([, p]) => p.type === "bool" && p.default === true).map(([k]) => [k, true]));
 const kindDefaults = (kind) => ({ wallbox: { loadpoint: { mode: "pv" } }, heater: { heater: { mode: "pv" } }, switch: { switch: { mode: "manual" } }, meter: { meter: { role: "sub" } } }[kind] || {});
 
 function deviceFields(kind, entry, devices, selfId) {
   const meters = devices.filter(d => d.kind === "meter" && d.id !== selfId).map(d => [d.id, d.name]);
   const parent = ["parent_meter", "Hängt hinter Zähler", "sel", { options: meters, nullable: true, help: "für Lastmanagement und Teilbereichs-Auswertung" }];
-  const modbus = entry?.protocol !== "http";
+  const proto = entry?.protocol || "modbus";
+  const modbus = proto === "modbus" || proto === "sunspec";
+  const host = proto === "ocpp"
+    ? ["host", "Ladepunkt-ID (Charge Point ID)", "text", { placeholder: "z. B. wallbox-garage", help: d => `In der Wallbox als OCPP-Server eintragen: ${ocppUrl(d.host)}` }]
+    : proto === "mqtt"
+      ? ["host", "MQTT-Broker (IP-Adresse / Hostname)", "text", { placeholder: "192.168.1.10", help: "Adresse des Brokers (z. B. Mosquitto), nicht die der Wallbox" }]
+      : ["host", "IP-Adresse / Hostname", "text", { placeholder: "192.168.1.50" }];
   const common = [
     ["name", "Name", "text", { placeholder: "z. B. Wallbox Garage" }],
-    ["host", "IP-Adresse / Hostname", "text", { placeholder: "192.168.1.50" }],
-    ["port", "Port", "num", { placeholder: String(entry?.port || "") }],
+    host,
+    ...(proto !== "ocpp" ? [["port", "Port", "num", { placeholder: String(entry?.port || "") }]] : []),
     ...(modbus ? [["unit_id", "Modbus Unit-ID", "num", { placeholder: String(entry?.unit_id ?? 1) }]] : []),
     ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "bool" ? "bool" : p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help }]),
   ];
@@ -590,7 +604,11 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
   const [test, setTest] = useState(null);
   const [busy, setBusy] = useState(false);
   const entry = catalog.find(c => c.id === cfg.driver);
-  const choose = (e, extra = {}) => { setKind(e.kind); setCfg({ ...kindDefaults(e.kind), ...cfg, driver: e.id, port: extra.port ?? null, unit_id: extra.unit_id ?? null, host: extra.host ?? cfg.host ?? "", name: cfg.name || extra.name || e.name, ...extra.cfg }); setTest(null); setStep(2); };
+  const choose = (e, extra = {}) => { setKind(e.kind); setCfg({ ...kindDefaults(e.kind), ...cfg, driver: e.id, port: extra.port ?? null, unit_id: extra.unit_id ?? null, host: extra.host ?? cfg.host ?? "", name: cfg.name || extra.name || e.name, options: { ...paramDefaults(e), ...(cfg.driver === e.id ? cfg.options : {}) }, ...extra.cfg }); setTest(null); setStep(2); };
+  // Verbindungsart wechseln: Name und Regelung bleiben, Port/Unit-ID/Optionen kommen vom neuen Eintrag
+  const switchVariant = (id) => { const e = catalog.find(c => c.id === id); if (!e) return;
+    setCfg(c => ({ ...c, driver: e.id, port: null, unit_id: null, options: paramDefaults(e), name: !c.name || c.name === entry?.name ? e.name : c.name, host: (entry?.protocol === "ocpp") !== (e.protocol === "ocpp") || e.protocol === "mqtt" || entry?.protocol === "mqtt" ? "" : c.host }));
+    setTest(null); };
   const doTest = async () => { setBusy(true); try { setTest(await api("/api/devices/test", { method: "POST", body: { config: cfg } })); } catch (e) { setTest({ ok: false, error: e.message }); } finally { setBusy(false); } };
   const save = async () => {
     setBusy(true);
@@ -617,6 +635,10 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
       <div class="row" style="margin-bottom:12px"><span class="badge">${KIND[kind]}</span><strong>${entry?.name || cfg.driver}</strong>
         ${entry && !entry.verified && html`<span class="badge"><i class="dot warn"></i>Profil noch nicht am Gerät bestätigt</span>`}
         ${!editing && html`<button class="ghost small" onClick=${() => setStep(1)}>ändern</button>`}</div>
+      ${variants(entry, catalog).length > 1 && html`<div class="fields" style="margin-bottom:12px"><label class="f" for="conn-sel"><span>Verbindung</span>
+        <select id="conn-sel" value=${entry.id} onChange=${e => switchVariant(e.target.value)}>
+          ${variants(entry, catalog).map(v => html`<option value=${v.id}>${v.protocol_label || v.protocol} – ${v.name.startsWith(v.vendor) ? v.name : `${v.vendor} ${v.name}`}</option>`)}</select>
+        <span class="help">Je nach Netzwerk kann eine andere Verbindungsart nötig sein (z. B. MQTT über einen Broker, OCPP wenn sich die Wallbox selbst verbindet).</span></label></div>`}
       ${entry?.hint && html`<div class="alert small">${entry.hint}</div>`}
       <${Fields} fields=${fields.common} data=${cfg} onChange=${onField} />
       <h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />
@@ -639,6 +661,7 @@ function existingDevice(r, devices, catalog) {
     const c = d.config || {};
     if ((c.host || "").trim().toLowerCase() !== r.host.toLowerCase()) return false;
     const e = catalog.find(x => x.id === c.driver);
+    if (r.protocol === "ocpp" || e?.protocol === "ocpp") return r.protocol === "ocpp" && e?.protocol === "ocpp";
     if (r.port === 80 || e?.protocol === "http") return r.port === 80 && e?.protocol === "http";
     const port = c.port ?? e?.port ?? 502, unit = c.unit_id ?? e?.unit_id ?? 1;
     return port === r.port && (r.unit_id == null || unit === r.unit_id);
@@ -676,7 +699,7 @@ function DiscoveryStep({ catalog, devices, onPick, onManual, onSaved, multi = tr
     if (ok) { toast(`${ok} ${ok === 1 ? "Gerät" : "Geräte"} hinzugefügt`); onSaved(); }
   };
   const anyNet = (nets || []).some(n => n.enabled);
-  return html`<p>Netze anhaken, in denen gesucht werden soll. Das EMS findet Wechselrichter, Zähler, Wallboxen und Heizstäbe (Modbus TCP, SunSpec, Shelly, go-e).</p>
+  return html`<p>Netze anhaken, in denen gesucht werden soll. Das EMS findet Wechselrichter, Zähler, Wallboxen und Heizstäbe (Modbus TCP, SunSpec, Shelly, go-e, OpenDTU). Wallboxen mit OCPP erscheinen hier, sobald sie sich mit dem EMS verbunden haben.</p>
     <div class="card" style="padding:10px 14px;margin-bottom:12px"><h3 style="margin-top:0">Netze</h3>
       ${!nets ? html`<p class="muted">Lade …</p>` : html`<table><tbody>${nets.map(n => html`<tr>
         <td style="width:28px"><input type="checkbox" checked=${n.enabled} disabled=${st?.running} onChange=${() => toggleNet(n)} aria-label=${`In ${n.net} suchen`} /></td>
@@ -697,7 +720,7 @@ function DiscoveryStep({ catalog, devices, onPick, onManual, onSaved, multi = tr
         ${multi && html`<td style="width:28px"><input type="checkbox" aria-label=${`${r.name} hinzufügen`} checked=${!!have || !!sel[k]} disabled=${!!have || !entry}
           onChange=${e => setSel(x => ({ ...x, [k]: e.target.checked }))} /></td>`}
         <td><strong>${r.name}</strong>${have && html` <span class="badge"><i class="dot good"></i>bereits eingerichtet: ${have.name}</span>`}
-          <div class="muted small">${r.host}:${r.port}${r.unit_id != null ? ` · Unit ${r.unit_id}` : ""} · ${r.detail || ""}</div></td>
+          <div class="muted small">${r.protocol === "ocpp" ? `Ladepunkt-ID ${r.host}` : `${r.host}:${r.port}`}${r.unit_id != null ? ` · Unit ${r.unit_id}` : ""} · ${r.detail || ""}</div></td>
         <td>${KIND[r.kind] || "?"}</td>
         <td class="r">${!have && html`<button class="small" onClick=${() => onPick(r)}>${!multi ? "Übernehmen" : entry ? "Einzeln einrichten …" : "Typ wählen …"}</button>`}</td></tr>`)}</tbody></table>
       ${multi && html`<div class="row" style="margin-top:12px"><span class="muted small">Ausgewählte Geräte werden mit Standardwerten angelegt und lassen sich danach über „Bearbeiten“ anpassen.</span><span style="flex:1"></span>
@@ -707,14 +730,19 @@ function DiscoveryStep({ catalog, devices, onPick, onManual, onSaved, multi = tr
 function CatalogStep({ catalog, kind, setKind, onPick }) {
   const [q, setQ] = useState("");
   const [vendor, setVendor] = useState("");
-  const list = catalog.filter(c => (!kind || c.kind === kind) && (!vendor || c.vendor === vendor) && (!q || `${c.vendor} ${c.name} ${c.hint}`.toLowerCase().includes(q.toLowerCase())));
+  const [proto, setProto] = useState("");
+  const list = catalog.filter(c => (!kind || c.kind === kind) && (!vendor || c.vendor === vendor) && (!proto || c.protocol === proto) && (!q || `${c.vendor} ${c.name} ${c.hint} ${c.protocol_label || ""}`.toLowerCase().includes(q.toLowerCase())));
+  const protos = [...new Map(catalog.filter(c => (!kind || c.kind === kind) && (!vendor || c.vendor === vendor)).map(c => [c.protocol, c.protocol_label || c.protocol])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const label = (id) => catalog.find(c => c.id === id)?.protocol_label;
   const vendors = [...new Set(catalog.filter(c => !kind || c.kind === kind).map(c => c.vendor))].sort();
   return html`<p class="muted">Gerätetyp wählen:</p>
-    <div class="pick" style="margin-bottom:14px">${Object.entries(KIND).map(([k, n]) => html`<button class=${k === kind ? "on" : ""} onClick=${() => { setKind(k); setVendor(""); }}><strong>${n}</strong><span class="muted small">${catalog.filter(c => c.kind === k).length} Modelle</span></button>`)}</div>
+    <div class="pick" style="margin-bottom:14px">${Object.entries(KIND).map(([k, n]) => html`<button class=${k === kind ? "on" : ""} onClick=${() => { setKind(k); setVendor(""); setProto(""); }}><strong>${n}</strong><span class="muted small">${catalog.filter(c => c.kind === k).length} Modelle</span></button>`)}</div>
     <div class="row" style="margin-bottom:10px"><select style="max-width:220px" value=${vendor} onChange=${e => setVendor(e.target.value)} aria-label="Hersteller"><option value="">Alle Hersteller</option>${vendors.map(v => html`<option value=${v}>${v}</option>`)}</select>
+      <select style="max-width:220px" value=${proto} onChange=${e => setProto(e.target.value)} aria-label="Verbindung"><option value="">Alle Verbindungen</option>${protos.map(([p, l]) => html`<option value=${p}>${l}</option>`)}</select>
       <input style="max-width:260px" placeholder="Suchen …" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Suchen" /></div>
-    <table><tbody>${list.map(c => html`<tr><td><strong>${c.vendor} – ${c.name}</strong>${!c.verified && html` <span class="badge"><i class="dot warn"></i>unbestätigt</span>`}<div class="muted small">${c.hint}</div></td>
-      <td class="muted small">${c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`}</td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;
+    <table><tbody>${list.map(c => html`<tr><td><strong>${c.vendor} – ${c.name}</strong>${!c.verified && html` <span class="badge"><i class="dot warn"></i>unbestätigt</span>`}<div class="muted small">${c.hint}</div>
+      ${c.alternatives?.length > 0 && html`<div class="small" style="margin-top:2px">Auch möglich über: ${[...new Set(c.alternatives.map(label).filter(l => l && l !== c.protocol_label))].join(", ") || "weitere Varianten"}</div>`}</td>
+      <td><span class="badge">${protoText(c)}</span></td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;
 }
 
 // ---------------------------------------------------------------------- Regelung / Einstellungen

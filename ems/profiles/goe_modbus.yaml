@@ -1,0 +1,48 @@
+# go-e Charger (Gemini, HOMEfix, HOME+ ab Firmware 55.6) über Modbus TCP
+# Register laut go-e API v2 Dokumentation (modbus-de.md), Adressen im Wire-Format (ohne 30001/40001-Versatz).
+name: go-e Charger (Modbus TCP)
+group: goe
+vendor: go-e
+kind: wallbox
+verified: false
+source: "go-e API v2 Dokumentation (Modbus)"
+hint: "Modbus in der go-e App aktivieren (Internet → Erweiterte Einstellungen → Modbus) oder per http://<IP>/api/set?men=true. Port 502. Liefert die Wallbox unsinnige Werte (z. B. Spannung 15 Mio. V), in der Wallbox „Register tauschen“ umschalten (http://<IP>/api/set?msr=false bzw. true). Schreiben nur mit FC16 – ist hier voreingestellt."
+defaults: {unit_id: 1, port: 502, word_order: big, write_fc: 16}
+phase_switch: true
+points:
+  car:   {addr: 100, type: u16, fc: input}
+  u1:    {addr: 108, type: u32, fc: input}
+  u2:    {addr: 110, type: u32, fc: input}
+  u3:    {addr: 112, type: u32, fc: input}
+  i1:    {addr: 114, type: u32, fc: input, scale: 0.1}
+  i2:    {addr: 116, type: u32, fc: input, scale: 0.1}
+  i3:    {addr: 118, type: u32, fc: input, scale: 0.1}
+  p:     {addr: 120, type: u32, fc: input, scale: 0.01}
+  e_tot: {addr: 128, type: u32, fc: input, scale: 100}
+  e_ses: {addr: 132, type: u32, fc: input}
+  allow: {addr: 200, type: u16}
+  amps:  {addr: 299, type: u16}
+  psm:   {addr: 332, type: u16}
+values:
+  status: "2 if car == 2 else (1 if car == 3 or car == 4 else (3 if car == 0 or car == 5 else 0))"
+  power: p
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  energy_total_wh: e_tot
+  session_energy_wh: "e_ses / 360"
+  max_current: amps
+  enabled: allow
+  phases: "1 if psm == 1 else (3 if psm == 2 else 0)"
+controls:
+  charge:
+    write:
+      - {addr: 299, type: u16, value: "amps", when: "enabled"}
+      - {addr: 332, type: u16, value: "1 if phases == 1 else 2", when: "phases > 0"}
+      - {addr: 337, type: u16, value: "2 if enabled else 1"}
+    release:
+      - {addr: 337, type: u16, value: 0}
+# keine automatische Erkennung über Modbus (Register 100 ist zu unspezifisch) – go-e wird über HTTP gefunden

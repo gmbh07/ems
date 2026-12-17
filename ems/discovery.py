@@ -2,7 +2,7 @@
 
 1. Alle Adressen des Subnetzes auf offene Ports prüfen (502, 1502, 80)
 2. Modbus: SunSpec-Kennung "SunS" auf üblichen Unit-IDs, danach die discovery-Proben der Profile
-3. HTTP: Shelly (/shelly), go-e (/api/status), Fronius Solar API (Ohmpilot)
+3. HTTP: Shelly (/shelly), go-e (/api/status), OpenDTU (/api/livedata/status), Fronius Solar API (Ohmpilot)
 Ergebnis: Vorschläge, die in der Oberfläche mit einem Klick übernommen werden können.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from .modbus import REG_COUNT, ModbusConnection, decode, decode_str
 
 log = logging.getLogger(__name__)
 
-SUNSPEC_UNITS = (1, 2, 3, 126, 71, 200, 240)
+SUNSPEC_UNITS = (1, 2, 3, 126, 71, 125, 200, 240)
 SUNSPEC_BASES = (40000, 0, 50000)
 MODBUS_PORTS = (502, 1502)
 
@@ -358,6 +358,8 @@ class Discovery:
                     driver = "solaredge_sunspec"
                 elif kind != "meter" and "enphase" in vl:
                     driver = "enphase_iq_gateway"
+                elif kind != "meter" and "opendtu" in vl:
+                    driver = "opendtu_sunspec"
                 return {"name": f"{vendor} {model}".strip() or "SunSpec-Gerät", "kind": kind, "driver": driver,
                         "detail": f"SunSpec, Unit {unit}"}
             except Exception:
@@ -403,6 +405,15 @@ class Discovery:
                     j = r.json()
                     self._add(host, 80, None, "goe_http", "go-eCharger", "wallbox",
                               f"Firmware {j.get('fwv')}, Seriennr. {j.get('sse', '')}")
+                    return
+            except Exception:
+                pass
+            try:
+                r = await http.get(f"http://{host}/api/livedata/status")
+                j = r.json() if r.status_code == 200 else {}
+                if isinstance(j, dict) and "inverters" in j and "total" in j:
+                    self._add(host, 80, None, "opendtu_http", "OpenDTU", "inverter",
+                              f"{len(j.get('inverters') or [])} Wechselrichter angemeldet")
                     return
             except Exception:
                 pass

@@ -16,7 +16,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import secrets
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -27,6 +27,7 @@ from .app import EmsApp
 from .drivers import catalog
 from .drivers.base import CANONICAL
 from .notify import SITE_METRICS
+from .ocpp import SERVER as OCPP
 from .recorder import energy_report, history
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -324,9 +325,32 @@ def create_app(ems: EmsApp) -> FastAPI:
             await pool.close_all()
 
     # ------------------------------------------------------------------ Discovery
+    def _ocpp_results() -> list[dict]:
+        """Wallboxen, die sich per OCPP beim EMS gemeldet haben (auch noch nicht eingerichtete)."""
+        out = []
+        for cp in OCPP.points.values():
+            if not cp.connected:
+                continue
+            b = cp.boot or {}
+            name = " ".join(x for x in (b.get("chargePointVendor"), b.get("chargePointModel")) if x) or "OCPP-Wallbox"
+            out.append({"host": cp.cp_id, "port": None, "unit_id": None, "driver": "ocpp", "name": name,
+                        "kind": "wallbox", "detail": f"OCPP 1.6J, Ladepunkt-ID {cp.cp_id}", "protocol": "ocpp"})
+        return out
+
     @app.get("/api/discovery", dependencies=[Depends(admin)])
     async def discovery_status():
-        return ems.discovery.status()
+        st = ems.discovery.status()
+        return {**st, "results": [*st["results"], *_ocpp_results()]}
+
+    # ------------------------------------------------------------------ OCPP (Wallbox verbindet sich zum EMS)
+    @app.websocket("/ocpp/{cp_id}")
+    async def ocpp_ws(ws: WebSocket, cp_id: str):
+        if not OCPP.check_auth(cp_id, ws.headers.get("authorization")):
+            await ws.close(code=1008)
+            return
+        protos = [p.strip() for p in (ws.headers.get("sec-websocket-protocol") or "").split(",") if p.strip()]
+        await ws.accept(subprotocol="ocpp1.6" if "ocpp1.6" in protos else None)
+        await OCPP.serve(ws, cp_id)
 
     # async: die Suche wird als Task im Event-Loop gestartet (nicht im Thread-Pool)
     @app.post("/api/discovery", dependencies=[Depends(admin)])

@@ -26,6 +26,44 @@ class HttpDriver(Driver):
 
 
 # ----------------------------------------------------------------------------- go-e
+GOE_KEYS = "car,nrg,amp,amx,frc,psm,eto,wh,tma,alw"
+
+
+def goe_values(d: dict) -> dict:
+    """go-e API-Schlüssel (HTTP oder MQTT) in kanonische Werte umrechnen."""
+    nrg = d.get("nrg") or []
+    car = int(d.get("car") or 0)
+    status = {1: 0, 2: 2, 3: 1, 4: 1, 5: 3}.get(car, 0)
+    cur = [nrg[i] if len(nrg) > i else None for i in (4, 5, 6)]
+    phases_active = sum(1 for c in cur if c and c > 0.5) or None
+    tma = [t for t in (d.get("tma") or []) if isinstance(t, (int, float))]
+    return {
+        "status": status,
+        "power": float(nrg[11]) if len(nrg) > 11 and nrg[11] is not None else None,
+        "current_l1": cur[0], "current_l2": cur[1], "current_l3": cur[2],
+        "voltage_l1": nrg[0] if nrg else None, "voltage_l2": nrg[1] if len(nrg) > 1 else None,
+        "voltage_l3": nrg[2] if len(nrg) > 2 else None,
+        "energy_total_wh": d.get("eto"),
+        "session_energy_wh": d.get("wh"),
+        "max_current": d.get("amx") or d.get("amp"),
+        "enabled": 1 if d.get("alw") else 0,
+        "phases": {1: 1, 2: 3}.get(d.get("psm"), phases_active),
+        "temperature": max(tma) if tma else None,
+    }
+
+
+def goe_set(params: dict | None) -> dict:
+    """Ladevorgabe in go-e API-Schlüssel (frc 0 neutral/1 aus/2 ein, amx Strom flüchtig, psm 1/2 Phasen)."""
+    if params is None:
+        return {"frc": 0}
+    q = {"frc": 2 if params.get("enabled") else 1}
+    if params.get("enabled"):
+        q["amx"] = int(round(params.get("amps", 6)))
+    if params.get("phases") in (1, 3):
+        q["psm"] = 1 if params["phases"] == 1 else 2
+    return q
+
+
 class GoeCharger(HttpDriver):
     """go-e Charger (HOMEfix/Gemini/V3/V4) über die lokale HTTP-API v2.
 
@@ -44,41 +82,15 @@ class GoeCharger(HttpDriver):
         self.supports_phase_switch = True
 
     async def read(self):
-        d = await self.get("/api/status", filter="car,nrg,amp,amx,frc,psm,eto,wh,tma,alw")
-        nrg = d.get("nrg") or []
-        car = int(d.get("car") or 0)
-        status = {1: 0, 2: 2, 3: 1, 4: 1, 5: 3}.get(car, 0)
-        cur = [nrg[i] if len(nrg) > i else None for i in (4, 5, 6)]
-        phases_active = sum(1 for c in cur if c and c > 0.5) or None
-        tma = d.get("tma") or []
-        out = {
-            "status": status,
-            "power": float(nrg[11]) if len(nrg) > 11 else None,
-            "current_l1": cur[0], "current_l2": cur[1], "current_l3": cur[2],
-            "voltage_l1": nrg[0] if nrg else None, "voltage_l2": nrg[1] if len(nrg) > 1 else None,
-            "voltage_l3": nrg[2] if len(nrg) > 2 else None,
-            "energy_total_wh": d.get("eto"),
-            "session_energy_wh": d.get("wh"),
-            "max_current": d.get("amx") or d.get("amp"),
-            "enabled": 1 if d.get("alw") else 0,
-            "phases": {1: 1, 2: 3}.get(d.get("psm"), phases_active),
-            "temperature": max(tma) if tma else None,
-        }
+        d = await self.get("/api/status", filter=GOE_KEYS)
+        out = goe_values(d)
         self.last = dict(out)
         return out
 
     async def control(self, name, params):
         if name != "charge":
             raise NotImplementedError(name)
-        if params is None:
-            await self.get("/api/set", frc=0)
-            return
-        q = {"frc": 2 if params.get("enabled") else 1}
-        if params.get("enabled"):
-            q["amx"] = int(round(params.get("amps", 6)))
-        if params.get("phases") in (1, 3):
-            q["psm"] = 1 if params["phases"] == 1 else 2
-        await self.get("/api/set", **q)
+        await self.get("/api/set", **goe_set(params))
 
     def control_refresh_s(self, name):
         return 60.0
@@ -198,10 +210,74 @@ class FroniusOhmpilot(HttpDriver):
         return out
 
 
+# ----------------------------------------------------------------------------- OpenDTU
+class OpenDTU(HttpDriver):
+    """OpenDTU (Hoymiles/TSUN-Mikrowechselrichter) über die Web-API /api/livedata/status (nur lesen).
+
+    Mit gesetztem Passwort fragt die OpenDTU per Basic-Auth (Benutzer admin) – das wird mitgeschickt.
+    """
+    vendor = "OpenDTU"
+    model = "OpenDTU (Web-API)"
+    kind = "inverter"
+    verified = False
+
+    def __init__(self, host, port=80, options=None):
+        super().__init__(host, port, options)
+        if self.options.get("password"):
+            self.client.auth = httpx.BasicAuth(str(self.options.get("username") or "admin"),
+                                               str(self.options["password"]))
+
+    @staticmethod
+    def _v(d, key, factor=1.0):
+        x = (d or {}).get(key)
+        if isinstance(x, dict):
+            x = x.get("v")
+        return float(x) * factor if isinstance(x, (int, float)) else None
+
+    async def read(self):
+        d = await self.get("/api/livedata/status")
+        total = d.get("total") or {}
+        invs = d.get("inverters") or []
+        reachable = [i for i in invs if i.get("reachable", True)]
+        dc = 0.0
+        for inv in reachable:
+            for ch in (inv.get("DC") or {}).values():
+                dc += self._v(ch, "Power") or 0.0
+        y_unit = ((total.get("YieldTotal") or {}).get("u") or "kWh").lower()
+        out = {
+            "ac_power": self._v(total, "Power"),
+            "pv_power": dc or self._v(total, "Power"),
+            "energy_total_wh": self._v(total, "YieldTotal", 1000.0 if y_unit == "kwh" else 1.0),
+            "energy_today_wh": self._v(total, "YieldDay"),
+            "inverters_online": float(len(reachable)),
+        }
+        self.last = dict(out)
+        return out
+
+
 HTTP_DRIVERS = {
     "goe_http": {"cls": GoeCharger, "name": "go-e Charger (HTTP-API v2)", "vendor": "go-e", "kind": "wallbox",
                  "port": 80, "verified": False, "source": "go-e API v2 Dokumentation",
-                 "phase_switch": True, "controls": ["charge"]},
+                 "phase_switch": True, "controls": ["charge"], "group": "goe",
+                 "hint": "Lokale HTTP-API v2 in der go-e App aktivieren (Internet → Erweiterte Einstellungen → "
+                         "„Lokale HTTP-API v2 aktivieren“)."},
+    "goe_mqtt": {"cls": None, "name": "go-e Charger (MQTT)", "vendor": "go-e", "kind": "wallbox",
+                 "port": 1883, "verified": False, "source": "go-e API v2 Dokumentation (MQTT)",
+                 "phase_switch": True, "controls": ["charge"], "group": "goe", "protocol": "mqtt",
+                 "params": {"serial": {"label": "Seriennummer (leer = automatisch)", "type": "str", "default": ""},
+                            "topic_prefix": {"label": "Topic-Präfix", "type": "str", "default": "go-eCharger"},
+                            "username": {"label": "MQTT-Benutzer", "type": "str", "default": ""},
+                            "password": {"label": "MQTT-Passwort", "type": "str", "default": ""}},
+                 "hint": "Adresse = MQTT-Broker (z. B. Mosquitto/Home Assistant), nicht die Wallbox. In der go-e App "
+                         "unter Internet → Erweiterte Einstellungen → MQTT den Broker eintragen, MQTT aktivieren und "
+                         "„Schreiben erlauben“ einschalten (ab Firmware 051.5), sonst kann das EMS nicht steuern."},
+    "opendtu_http": {"cls": OpenDTU, "name": "OpenDTU (Web-API, nur Anzeige)", "vendor": "OpenDTU",
+                     "kind": "inverter", "port": 80, "verified": False, "source": "OpenDTU Web-API",
+                     "group": "opendtu",
+                     "params": {"password": {"label": "Passwort (falls Web-API geschützt)", "type": "str",
+                                             "default": ""}},
+                     "hint": "Funktioniert mit jeder OpenDTU-Firmware. Summe aller angemeldeten Wechselrichter. "
+                             "Ist in der OpenDTU „Lesezugriff ohne Passwort“ aus, das Admin-Passwort eintragen."},
     "shelly_switch": {"cls": ShellySwitch, "name": "Shelly Relais (Plus/Pro/Gen1)", "vendor": "Shelly",
                       "kind": "switch", "port": 80, "verified": False, "source": "Shelly API",
                       "params": {"channel": {"label": "Kanal", "default": 0, "type": "int"}},

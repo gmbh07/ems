@@ -52,8 +52,9 @@ Prometheus `/metrics`
 |---|---|
 | Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, **Solinteg MHT/MHS/Integ ONE** (GEN3, auch M-TEC/Wattsonic), Victron GX, Deye/Sunsynk |
 | Weitere Wechselrichter und Speicher (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
+| Mikrowechselrichter | **OpenDTU** (Hoymiles/TSUN): Modbus TCP/SunSpec (Unit 125, Summe aller WR) oder Web-API |
 | Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
-| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), go-eCharger (HTTP) |
+| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-1.6J-Wallbox** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
 | Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
 
@@ -63,6 +64,43 @@ Vor dem Freischalten der Steuerung deshalb mit der aktuellen Modbus-Dokumentatio
 Der **Fronius Ohmpilot** wird wie in einer von Anwendern erprobten Loxone-Konfiguration angesteuert: Leistungsvorgabe
 in Register 40599 (int32, W) plus aktuelle Unixzeit in 40399 (uint64), beides per FC16 und alle 5 s wiederholt.
 Vom Hersteller ist das nicht dokumentiert. Eine parallele Ohmpilot-Regelung durch den Fronius-WR muss aus sein.
+
+### Verbindungsarten
+
+Viele Geräte lassen sich auf mehreren Wegen anbinden. Welcher passt, hängt oft vom Netzwerk ab: z. B. Wallbox in
+einem anderen VLAN, nur MQTT freigegeben, oder die Wallbox soll sich selbst verbinden. Beim Hinzufügen zeigt die
+Geräteliste deshalb je Eintrag die Verbindungsart und „Auch möglich über …“. Zusätzlich gibt es einen Filter
+„Alle Verbindungen“. In den Einstellungen des Geräts lässt sich die **Verbindung** jederzeit umstellen.
+
+| Verbindung | Adresse im Feld „Host“ | Hinweise |
+|---|---|---|
+| Modbus TCP / SunSpec | IP des Geräts | Port und Unit-ID je Gerät |
+| HTTP (lokale API) | IP des Geräts | go-e: „Lokale HTTP-API v2“ in der App aktivieren |
+| MQTT | IP des **Brokers** (z. B. Mosquitto) | go-e: in der App Broker eintragen, MQTT und **„Schreiben erlauben“** einschalten. Seriennummer leer lassen = erste gemeldete Wallbox |
+| OCPP 1.6J | **Ladepunkt-ID** | Die Wallbox verbindet sich zum EMS: als OCPP-Server `ws://<EMS-IP>:8080/ocpp/<Ladepunkt-ID>` eintragen |
+
+**OCPP:** Das EMS ist selbst die OCPP-Zentrale (Central System). Es stellt den Ladestrom über `SetChargingProfile`
+ein: TxDefaultProfile in Ampere, 0 A pausiert die Ladung. Wenn die Wallbox es kann, schaltet es auch die Phasen über
+`numberOfPhases`. Steckt ein Auto, startet es den Ladevorgang per `RemoteStartTransaction`. Verbundene Wallboxen
+erscheinen in der Gerätesuche. Eine Wallbox kann nur mit **einem** OCPP-Backend verbunden sein, ein Cloud-Backend
+des Herstellers ist dann aus. Optional schützt ein Passwort (Basic-Auth, Benutzer = Ladepunkt-ID) die Verbindung.
+Der OCPP-Port ist der Port der Weboberfläche. Bei Zugriff über einen Reverse-Proxy muss dieser WebSockets durchreichen.
+
+**go-e Charger** (laut go-e API v2):
+
+| | Einstellung in der go-e App | Steuerung |
+|---|---|---|
+| HTTP | Internet → Erweiterte Einstellungen → Lokale HTTP-API v2 | `frc`, `amx`, `psm` über `/api/set` |
+| MQTT | Internet → Erweiterte Einstellungen → MQTT: Broker, aktivieren, Schreiben erlauben | `go-eCharger/<Seriennr.>/frc/set` usw. |
+| Modbus TCP | Internet → Erweiterte Einstellungen → Modbus (oder `/api/set?men=true`), Port 502 | Register 299 (Strom), 332 (Phasen), 337 (frc), nur FC16 |
+| OCPP | Internet → OCPP: Server-URL wie oben | Ladeprofil in Ampere |
+
+**OpenDTU:** Es gibt zwei Wege, die OpenDTU als Erzeuger anzubinden. Mit einer Firmware mit Modbus-Server liefert
+sie die Summe aller Wechselrichter unter **Unit-ID 125** als SunSpec-Wechselrichter (Modell 113, float). Dazu in der
+OpenDTU unter Einstellungen → Modbus „Modbus TCP“ aktivieren, Port 502. Standardmäßig ist nur ein Modbus-Client
+erlaubt. Mit jeder Firmware funktioniert die Variante „Web-API“ über `/api/livedata/status`. Beide Wege lesen nur,
+eine Leistungsbegrenzung über das EMS ist für die OpenDTU nicht vorgesehen. Die Gerätesuche findet die OpenDTU
+auf beiden Wegen.
 
 ### Fronius (Symo, GEN24 Plus)
 

@@ -5,8 +5,39 @@ from ..config import DeviceConfig
 from ..modbus import ConnectionPool
 from .base import Driver
 from .http_drivers import HTTP_DRIVERS
+from .mqtt_drivers import GoeMqtt
 from .profile_driver import ProfileDriver, find_profile, list_profiles, load_profile
 from .sunspec import SunSpecDriver
+
+HTTP_DRIVERS["goe_mqtt"]["cls"] = GoeMqtt
+
+# Anzeigenamen der Verbindungsarten
+PROTOCOL_LABELS = {
+    "modbus": "Modbus TCP", "sunspec": "SunSpec (Modbus TCP)", "http": "HTTP (lokale API)",
+    "mqtt": "MQTT", "ocpp": "OCPP 1.6J",
+}
+
+# Wallboxen, die als OCPP-1.6J-Ladepunkt an das EMS angebunden werden können (Hersteller, Modellbezeichnung)
+OCPP_WALLBOXES = [
+    ("ABB", "Terra AC"), ("ABL", "eMH1 / eMH2 / eM4"), ("Alfen", "Eve Single / Double"), ("Compleo", "eBox"),
+    ("Elinta", "eCharge"), ("Ensto", "Chago / One"), ("EVBox", "Elvi / BusinessLine"),
+    ("go-e", "go-e Charger Gemini / HOMEfix"), ("Hardy Barth", "cPH2 / Salia"), ("KEBA", "KeContact P30 / P40"),
+    ("Mennekes", "AMTRON Professional / Compact 2.0s"), ("Phoenix Contact", "CHARX"),
+    ("Schneider Electric", "EVlink Pro AC"), ("Vestel", "EVC04"), ("Wallbox", "Pulsar Plus / Copper SB"),
+    ("Webasto", "Unite / Next"),
+]
+
+# Wechselrichter mit SunSpec-Schnittstelle ohne eigenen Eintrag (Hersteller, Unit-ID, Hinweis)
+SUNSPEC_VENDORS = [
+    ("SMA", 126, "SunSpec-Profil der SMA-Geräte: Modbus TCP aktivieren (Sunny Portal / Installationsassistent), "
+                 "Unit-ID 126."),
+    ("KACO", 1, "Modbus TCP am Wechselrichter einschalten; SunSpec-Basisadresse 40001."),
+    ("FIMER", 1, "ABB/FIMER UNO/TRIO/PVS: Modbus TCP (SunSpec) im Webserver aktivieren."),
+]
+
+
+def _slug(text: str) -> str:
+    return "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_")
 
 SUNSPEC_ENTRY = {
     "id": "sunspec", "name": "SunSpec (automatische Erkennung)", "vendor": "SunSpec",
@@ -81,6 +112,16 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
                 "nur ein System gleichzeitig verbunden sein. Der SolarEdge-Zähler ist meist unter Unit-ID 1 im "
                 "selben Gerät (SunSpec-Modell 203) erreichbar – als eigenes Gerät „SunSpec“ anlegen.",
     },
+    "opendtu_sunspec": {
+        "name": "OpenDTU (Modbus TCP / SunSpec, Summe aller Wechselrichter)", "vendor": "OpenDTU",
+        "kind": "inverter", "port": 502, "unit_id": 125, "controls": [], "options": {"battery_control": False},
+        "source": "OpenDTU Modbus-Server (SunSpec-Modell 113)", "group": "opendtu", "verified": False,
+        "hint": "Benötigt eine OpenDTU-Firmware mit Modbus-Server (Einstellungen → Modbus: „Modbus TCP aktivieren“, "
+                "Port 502). Unit-ID 125 liefert die Summe aller Wechselrichter als SunSpec-Wechselrichter "
+                "(Leistung, Ertrag, DC-Leistung). Nur lesen – Leistungsbegrenzung über Modbus bietet die OpenDTU "
+                "nicht. Standardmäßig erlaubt die OpenDTU nur einen Modbus-Client gleichzeitig. Ohne Modbus-Firmware "
+                "die Variante „Web-API“ verwenden.",
+    },
     "enphase_iq_gateway": {
         "name": "IQ Gateway (Modbus/SunSpec)", "vendor": "Enphase", "kind": "inverter", "port": 502, "unit_id": 1,
         "controls": ["pv_limit"], "options": {"battery_control": False},
@@ -91,14 +132,23 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
 
 
 def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
-    """Alle Treiber mit Metadaten für die Geräteauswahl."""
-    out = [SUNSPEC_ENTRY]
+    """Alle Treiber mit Metadaten für die Geräteauswahl.
+
+    protocol/protocol_label: Verbindungsart; alternatives: andere Einträge, mit denen dasselbe Gerät über eine
+    andere Verbindungsart angebunden werden kann (gleiche Gruppe oder herstellerweite OCPP-/SunSpec-Anbindung).
+    """
+    out = [{**SUNSPEC_ENTRY, "protocol": "sunspec"}]
     for name, v in SUNSPEC_VARIANTS.items():
         out.append({
-            "id": name, "name": v["name"], "vendor": v["vendor"], "kind": v["kind"], "protocol": "modbus",
-            "port": v["port"], "unit_id": v["unit_id"], "verified": True, "source": v.get("source", _FRONIUS_SRC),
+            "id": name, "name": v["name"], "vendor": v["vendor"], "kind": v["kind"], "protocol": "sunspec",
+            "port": v["port"], "unit_id": v["unit_id"], "verified": v.get("verified", True), "source": v.get("source", _FRONIUS_SRC),
             "hint": v["hint"], "params": v.get("params", {}), "phase_switch": False, "controls": v["controls"],
+            "group": v.get("group"),
         })
+    for vendor, unit, hint in SUNSPEC_VENDORS:
+        out.append({**SUNSPEC_ENTRY, "id": f"sunspec@{_slug(vendor)}", "vendor": vendor, "protocol": "sunspec",
+                    "name": "Wechselrichter / Hybrid (SunSpec, automatische Erkennung)", "unit_id": unit,
+                    "hint": hint})
     for name, p in list_profiles(profile_dirs).items():
         d = p.get("defaults") or {}
         out.append({
@@ -108,29 +158,76 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
             "verified": bool(p.get("verified", False)), "source": p.get("source", ""),
             "hint": p.get("hint", ""), "params": p.get("params") or {},
             "phase_switch": bool(p.get("phase_switch", False)),
-            "controls": sorted((p.get("controls") or {}).keys()),
+            "controls": sorted((p.get("controls") or {}).keys()), "group": p.get("group"),
         })
         # Baugleiche Geräte anderer Marken unter ihrer eigenen Marke anbieten
         base = out[-1]
         for i, alias in enumerate(p.get("also") or [], 1):
             if isinstance(alias, dict) and alias.get("vendor"):
-                out.append({**base, "id": f"{name}@{i}", "vendor": alias["vendor"],
+                out.append({**base, "id": f"{name}@{i}", "vendor": alias["vendor"], "group": None,
                             "name": alias.get("name") or base["name"]})
     for name, h in HTTP_DRIVERS.items():
         out.append({
-            "id": name, "name": h["name"], "vendor": h["vendor"], "kind": h["kind"], "protocol": "http",
+            "id": name, "name": h["name"], "vendor": h["vendor"], "kind": h["kind"],
+            "protocol": h.get("protocol", "http"),
             "port": h["port"], "unit_id": None, "verified": h["verified"], "source": h["source"],
             "hint": h.get("hint", ""), "params": h.get("params") or {},
             "phase_switch": h.get("phase_switch", False),
-            "controls": h.get("controls", []),
+            "controls": h.get("controls", []), "group": h.get("group"),
         })
+    out.append(_ocpp_entry("ocpp", "OCPP", "OCPP-1.6J-Wallbox (alle Hersteller)"))
+    for vendor, model in OCPP_WALLBOXES:
+        out.append(_ocpp_entry(f"ocpp@{_slug(vendor)}", vendor, f"{model} (OCPP 1.6J)"))
+
+    def kind_class(e):
+        return "inverter" if e["kind"] in ("inverter", "hybrid") else e["kind"]
+
+    def generic(e):
+        return e["id"].split("@")[0] in ("ocpp", "sunspec")
+
+    for e in out:
+        e["protocol_label"] = PROTOCOL_LABELS.get(e["protocol"], e["protocol"])
+        alts = []
+        for o in out:
+            if o is e:
+                continue
+            same_group = e.get("group") and o.get("group") == e["group"]
+            same_vendor = (o["vendor"].lower() == e["vendor"].lower() and kind_class(o) == kind_class(e)
+                           and (generic(o) or generic(e)) and e["vendor"] not in ("OCPP", "SunSpec"))
+            if same_group or same_vendor:
+                alts.append(o["id"])
+        e["alternatives"] = alts
     return sorted(out, key=lambda e: (e["kind"], e["vendor"].lower(), e["name"].lower()))
 
 
+def _ocpp_entry(id_: str, vendor: str, name: str) -> dict:
+    return {
+        "id": id_, "name": name, "vendor": vendor, "kind": "wallbox", "protocol": "ocpp", "port": None,
+        "unit_id": None, "verified": False, "source": "OCPP 1.6J (Open Charge Alliance)", "group": None,
+        "phase_switch": False, "controls": ["charge"],
+        "params": {
+            "phase_switch": {"label": "Phasenumschaltung über Ladeprofil (numberOfPhases)", "type": "bool",
+                             "default": False},
+            "connector": {"label": "Anschluss (Connector)", "type": "int", "default": 1},
+            "password": {"label": "Passwort (Basic-Auth, optional)", "type": "str", "default": ""},
+            "remote_start": {"label": "Ladevorgang per RemoteStart freigeben", "type": "bool", "default": True},
+        },
+        "hint": "Die Wallbox verbindet sich selbst mit dem EMS: in ihrer Weboberfläche/App als OCPP-Server "
+                "(Backend, Central System) ws://<EMS-Adresse>:<Port>/ocpp/<Ladepunkt-ID> eintragen, OCPP 1.6J. "
+                "Eine Wallbox kann nur mit einem OCPP-Backend verbunden sein – ein Cloud-Backend ist dann nicht "
+                "mehr aktiv. Nach dem Verbinden erscheint die Wallbox auch in der Gerätesuche.",
+    }
+
+
 def create_driver(cfg: DeviceConfig, pool: ConnectionPool, profile_dirs: list[str] | None = None) -> Driver:
+    base = cfg.driver.split("@")[0]
+    if base == "ocpp":
+        from ..ocpp import OcppDriver
+        vendor = next((v for v, _ in OCPP_WALLBOXES if _slug(v) == cfg.driver.partition("@")[2]), "OCPP")
+        return OcppDriver(cfg.host, cfg.options, vendor=vendor)
     if cfg.driver in HTTP_DRIVERS:
         return HTTP_DRIVERS[cfg.driver]["cls"](cfg.host, cfg.port or HTTP_DRIVERS[cfg.driver]["port"], cfg.options)
-    if cfg.driver == "sunspec" or cfg.driver in SUNSPEC_VARIANTS:
+    if base == "sunspec" or cfg.driver in SUNSPEC_VARIANTS:
         v = SUNSPEC_VARIANTS.get(cfg.driver, {})
         delay = (cfg.request_delay_ms or 0) / 1000
         conn = pool.get(cfg.host, cfg.port or v.get("port", 502), cfg.timeout_s, delay)
