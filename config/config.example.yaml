@@ -33,6 +33,7 @@ battery_control:
   fixed_power_w: 0
   grid_target_w: 0             # kleiner Bezug (z. B. 30) vermeidet ungewollte Einspeisung
   gain: 0.7
+  track_w: 1500                # Anti-Windup: max. Abstand zwischen Vorgabe und gemessener Leistung
   deadband_w: 50
   refresh_s: 30
   balance_soc: true            # mehrere Speicher gleichen ihre Ladezustände an

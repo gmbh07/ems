@@ -62,7 +62,7 @@ async def test_self_consumption_charges_battery():
 async def test_zero_export_and_self_consumption_combined():
     # PV-Überschuss > Ladeleistung: Batterie lädt mit Maximum, Rest wird abgeregelt, Netz ~ 0
     plant = Plant(soc=50)
-    ctrl, devices = await run_for(make_cfg(), plant, 10)
+    ctrl, devices = await run_for(make_cfg(pv_control={"ramp_up_w": 800}), plant, 12)
     assert plant.hyb_batt > 4000, f"Batterie sollte voll laden: {plant.hyb_batt:.0f} W"
     assert -400 < plant.grid < 600, f"Netz: {plant.grid:.0f} W"
 

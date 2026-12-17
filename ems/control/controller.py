@@ -161,7 +161,16 @@ class Controller:
         else:  # self_consumption
             target = self.external.get("grid_target_w", ext_to)
             target = bc.grid_target_w if target is None else target
-            total = 0.0 if grid is None else actual - bc.gain * (grid - target)
+            if grid is None:
+                total = 0.0
+            else:
+                # Inkrementell auf der letzten Vorgabe aufbauen (träge Speicher würden sonst die eigene
+                # Vorgabe zurücknehmen). Anti-Windup: höchstens track_w von der Messung entfernt.
+                base = actual
+                if self._last_batt_total is not None:
+                    track = max(bc.track_w, 0.0)
+                    base = min(max(self._last_batt_total, actual - track), actual + track)
+                total = base - bc.gain * (grid - target)
 
         if total is None:
             self.targets["battery_total_w"] = None
@@ -190,7 +199,7 @@ class Controller:
             chargeable = sum(u.max_charge for u in units if (u.soc if u.soc is not None else 50) < u.max_soc)
             self._batt_charge_reserve = max(0.0, chargeable - alloc_total)
         self.targets["battery_total_w"] = round(alloc_total, 1)
-        self._last_batt_total = total
+        self._last_batt_total = alloc_total
         targets: dict[str, float | None] = {**release, **alloc}
         return targets, alloc_total - actual
 

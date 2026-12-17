@@ -62,6 +62,7 @@ class BatteryControlConfig(BaseModel):
     fixed_power_w: float = 0.0           # Modus "fixed": + laden / - entladen
     grid_target_w: float = 0.0           # Modus self_consumption: Ziel-Netzleistung
     gain: float = 0.7
+    track_w: float = 1500.0              # Anti-Windup: max. Abweichung Vorgabe <-> Messung
     deadband_w: float = 50.0
     refresh_s: float = 30.0
     balance_soc: bool = True             # SOC-Ausgleich zwischen mehreren Speichern
