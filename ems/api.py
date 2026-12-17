@@ -7,7 +7,9 @@ Schreibende Anfragen mit Cookie brauchen zusätzlich den Header X-Requested-With
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import tempfile
 import time
 from datetime import datetime, timedelta
@@ -423,11 +425,37 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["currency"] = ems.cfg.prices.currency
         return res
 
+    def _zero_paid() -> dict:
+        try:
+            v = json.loads(db.get_meta("zero.paid") or "{}")
+        except ValueError:
+            v = {}
+        return v if isinstance(v, dict) else {}
+
+    @app.put("/api/economy/zero/paid", dependencies=[Depends(admin)])
+    def economy_zero_paid(body: dict):
+        """Monat als bezahlt markieren ({community, month, paid: true/false, date?})."""
+        from .economy import zero_key
+        comm, month = str(body.get("community") or ""), str(body.get("month") or "")
+        if not comm or not re.fullmatch(r"\d{4}-\d{2}", month):
+            raise HTTPException(400, "Gemeinschaft und Monat (JJJJ-MM) angeben")
+        paid = _zero_paid()
+        key = zero_key(comm, month)
+        if body.get("paid"):
+            d = str(body.get("date") or datetime.now().date().isoformat())
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+                raise HTTPException(400, "Datum im Format JJJJ-MM-TT")
+            paid[key] = d
+        else:
+            paid.pop(key, None)
+        db.set_meta("zero.paid", json.dumps(paid))
+        return {"key": key, "paid": paid.get(key)}
+
     @app.get("/api/economy/zero", dependencies=[Depends(viewer)])
     async def economy_zero(year: int | None = None, format: str = "json"):
         """Verschenkte Energie (Zero) je Gemeinschaft und Monat, für die Weiterverrechnung an den Empfänger."""
         from .economy import zero_csv, zero_report
-        rep = zero_report(ems.cfg.economy, year)
+        rep = zero_report(ems.cfg.economy, year, _zero_paid())
         if format == "csv":
             name = f"zero-{year or 'alle'}.csv"
             return Response(zero_csv(rep), media_type="text/csv; charset=utf-8",

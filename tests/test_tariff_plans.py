@@ -256,6 +256,12 @@ def test_zero_report_for_rebilling():
     assert old["amount"] == 0 and old["ct"] is None and zero_report(cfg, 2025)["totals"][0]["unpriced"] == 1
     csv = zero_csv(rep)
     assert csv.startswith("\ufeffGemeinschaft;Monat") and "54,045" in csv and "5,40;lt. Beleg;C0001-7" in csv
+    # bezahlte Monate abhaken
+    paid = zero_report(cfg, 2026, {"BEG A|2026-08": "2026-10-05"})
+    assert [r["paid"] for r in paid["rows"]] == ["2026-10-05", None]
+    t = paid["totals"][0]
+    assert t["paid_amount"] == pytest.approx(5.40) and t["open_amount"] == pytest.approx(3.60) and t["paid_months"] == 1
+    assert "C0001-7;2026-10-05" in zero_csv(paid) and "offen 3,60" in zero_csv(paid)
     # Ertrag fließt in die Wirkung der Gemeinschaft ein
     _, summary = community_effects(cfg, {}, lambda k, t: 0.0, "Europe/Vienna")
     assert summary[0]["zero_income"] == pytest.approx(9.0) and summary[0]["zero_kwh"] == pytest.approx(94.045, abs=0.01)

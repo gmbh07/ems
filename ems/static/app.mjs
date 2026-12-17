@@ -1406,9 +1406,9 @@ function printZero(rep, t, cur) {
   b.append(el("p", `Energiegemeinschaft: ${t.community}`), el("p", `Empfänger: ${t.recipient || "—"}`), el("p", `Zeitraum: ${rep.year || "gesamt"}`));
   const tb = el("table", null, { borderCollapse: "collapse", width: "100%", marginTop: "12px" });
   const row = (cells, head = false) => { const tr = d.createElement("tr"); cells.forEach((c, i) => tr.append(el(head ? "th" : "td", c, { border: "1px solid #999", padding: "4px 6px", textAlign: i >= 1 && i <= 3 ? "right" : "left" }))); tb.append(tr); };
-  row(["Monat", "kWh", "Preis ct/kWh", "Betrag", "Grundlage"], true);
-  rep.rows.filter(r => r.community === t.community).forEach(r => row([monthName(r.month + "-01"), nf3.format(r.kwh), r.ct != null ? nf2.format(r.ct) : "—", money(r.amount, cur), r.basis === "Beleg" ? `lt. Abrechnung ${r.refs.join(", ")}` : "geschätzt"]));
-  row(["Summe", nf3.format(t.kwh), "", money(t.amount, cur), ""], true);
+  row(["Monat", "kWh", "Preis ct/kWh", "Betrag", "Grundlage", "Bezahlt"], true);
+  rep.rows.filter(r => r.community === t.community).forEach(r => row([monthName(r.month + "-01"), nf3.format(r.kwh), r.ct != null ? nf2.format(r.ct) : "—", money(r.amount, cur), r.basis === "Beleg" ? `lt. Abrechnung ${r.refs.join(", ")}` : "geschätzt", r.paid ? fmtDate(r.paid) : "offen"]));
+  row(["Summe", nf3.format(t.kwh), "", money(t.amount, cur), "", t.open_amount > 0 ? `offen ${money(t.open_amount, cur)}` : "alles bezahlt"], true);
   b.append(tb);
   b.append(el("p", "Mengen laut Abrechnung der Energiegemeinschaft (Zeile „Zero“). Beträge ohne Umsatzsteuer.", { marginTop: "14px", color: "#444" }));
   if (t.estimated) b.append(el("p", `${t.estimated} Monat(e) noch ohne Abrechnung – Menge geschätzt.`, { color: "#a40" }));
@@ -1416,11 +1416,16 @@ function printZero(rep, t, cur) {
   setTimeout(() => w.print(), 300);
 }
 
-function ZeroCard({ s, cur = "€" }) {
+function ZeroCard({ s, cur = "€", admin = false }) {
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [rep, reload] = usePoll(() => api(`/api/economy/zero${year ? `?year=${year}` : ""}`), 0, [year]);
   useEffect(() => { reload(); }, [s]);
   useEffect(() => { if (rep && year && rep.years.length && !rep.years.includes(Number(year))) setYear(String(rep.years[0])); }, [rep]);
+  const setPaid = async (r, on) => {
+    if (!on && !confirm(`${monthName(r.month + "-01")} (${r.community}) wieder als offen markieren?`)) return;
+    try { await api("/api/economy/zero/paid", { method: "PUT", body: { community: r.community, month: r.month, paid: on } }); reload(); }
+    catch (e) { toast(e.message, true); }
+  };
   if (!rep || (!rep.rows.length && !rep.years.length)) return null;
   return html`<div class="card"><h2>Verschenkte Energie (Zero) – Weiterverrechnung</h2>
     <p class="muted small">Zero-kWh je Gemeinschaft und Monat, maßgeblich laut Abrechnung (PDF-Zeile „Zero“); fehlt die Abrechnung noch, ist die Menge aus der Gutschrift geschätzt. Betrag = kWh × Zero-Tarif des Monats, ohne Umsatzsteuer. Zero-Tarife und Empfänger werden unten bei der jeweiligen Energiegemeinschaft eingetragen.</p>
@@ -1430,11 +1435,14 @@ function ZeroCard({ s, cur = "€" }) {
       <span class="muted small"> · Empfänger: ${t.recipient || "nicht eingetragen"} · ${t.prices.length ? t.prices.map(p => `${nf2.format(p.ct)} ct ab ${fmtDate(p.from_date)}${p.to_date ? ` bis ${fmtDate(p.to_date)}` : ""}`).join(", ") : "kein Zero-Tarif"}</span>
       <button class="ghost small" onClick=${() => printZero(rep, t, cur)}>Aufstellung drucken</button></div>
       ${t.unpriced > 0 && html`<div class="alert warn small">${t.unpriced} Monat(e) ohne Zero-Tarif – dort wird nichts verrechnet. Zero-Tarif mit passendem Zeitraum bei „${t.community}“ eintragen.</div>`}
-      <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Zero kWh</th><th class="r">Anteil an Einspeisung</th><th class="r">Zero-Tarif</th><th class="r">Betrag</th><th class="r">entgangene Vergütung</th><th>Grundlage</th></tr></thead><tbody>
+      <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Zero kWh</th><th class="r">Anteil an Einspeisung</th><th class="r">Zero-Tarif</th><th class="r">Betrag</th><th class="r">entgangene Vergütung</th><th>Grundlage</th><th>Bezahlt</th></tr></thead><tbody>
         ${rep.rows.filter(r => r.community === t.community).map(r => html`<tr><td>${monthName(r.month + "-01")}</td><td class="r">${nf3.format(r.kwh)}</td><td class="r">${r.share_pct != null ? `${nf1.format(r.share_pct)} %` : "–"}</td>
           <td class="r">${r.ct != null ? `${nf2.format(r.ct)} ct` : html`<span class="muted">—</span>`}</td><td class="r">${money(r.amount, cur)}</td><td class="r">${money(r.lost, cur)}</td>
-          <td class="small">${r.basis === "Beleg" ? html`<span class="badge"><i class="dot good"></i>lt. Beleg</span> ${r.refs.join(", ")}` : html`<span class="badge"><i class="dot warn"></i>geschätzt</span>`}</td></tr>`)}
-        <tr><th>Summe</th><th class="r">${nf3.format(t.kwh)}</th><th class="r">${t.share_pct != null ? `${nf1.format(t.share_pct)} %` : "–"}</th><th></th><th class="r">${money(t.amount, cur)}</th><th class="r">${money(t.lost, cur)}</th><th></th></tr>
+          <td class="small">${r.basis === "Beleg" ? html`<span class="badge"><i class="dot good"></i>lt. Beleg</span> ${r.refs.join(", ")}` : html`<span class="badge"><i class="dot warn"></i>geschätzt</span>`}</td>
+          <td class="small"><label class="check" style="margin:0"><input type="checkbox" aria-label=${`${monthName(r.month + "-01")} bezahlt`} checked=${!!r.paid} disabled=${!admin} onChange=${e => setPaid(r, e.target.checked)} />
+            <span>${r.paid ? fmtDate(r.paid) : html`<span class="muted">offen</span>`}</span></label></td></tr>`)}
+        <tr><th>Summe</th><th class="r">${nf3.format(t.kwh)}</th><th class="r">${t.share_pct != null ? `${nf1.format(t.share_pct)} %` : "–"}</th><th></th><th class="r">${money(t.amount, cur)}</th><th class="r">${money(t.lost, cur)}</th><th></th>
+          <th class="small">${t.open_amount > 0 ? `offen ${money(t.open_amount, cur)}` : t.amount > 0 ? "alles bezahlt" : ""}</th></tr>
       </tbody></table></div>`)}
     ${rep.totals.length === 0 && html`<p class="muted small">Im gewählten Jahr keine verschenkte Energie.</p>`}</div>`;
 }
@@ -1486,7 +1494,7 @@ function Economy({ user }) {
         <h3 style="margin-top:16px">Energiegemeinschaften</h3>
         <${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
     ${admin && s && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
-    <${ZeroCard} s=${s} cur=${cur} />
+    <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
       <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen dieser Seite – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
         <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;

@@ -233,17 +233,23 @@ def zero_price(c, month: str):
     return active_plan(c.zero_prices, date(int(month[:4]), int(month[5:7]), 15))
 
 
-def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
+def zero_key(community: str, month: str) -> str:
+    return f"{community}|{month}"
+
+
+def zero_report(cfg: EconomyConfig, year: int | None = None, paid: dict | None = None) -> dict:
     """Verschenkte Energie (Zero) je Gemeinschaft und Monat – Grundlage für die Weiterverrechnung an den Empfänger.
 
     Die Menge stammt aus dem Beleg (PDF-Zeile „Zero“), sonst aus der Gutschrift zurückgerechnet („geschätzt“).
     Betrag = kWh × Zero-Tarif des Monats (ohne USt.). Ohne Zero-Tarif wird nichts verrechnet; zur Orientierung
-    steht die entgangene Vergütung daneben."""
+    steht die entgangene Vergütung daneben. paid: {"Gemeinschaft|JJJJ-MM": "JJJJ-MM-TT"} – bereits bezahlte Monate."""
+    paid = paid or {}
     rows, years = [], set()
     groups: dict[str, dict] = {}
     for c in cfg.communities:
         g = groups.setdefault(c.name, {"community": c.name, "recipient": c.zero_recipient, "kwh": 0.0, "export_kwh": 0.0,
-                                       "amount": 0.0, "lost": 0.0, "months": 0, "estimated": 0, "unpriced": 0,
+                                       "amount": 0.0, "lost": 0.0, "paid_amount": 0.0, "months": 0, "paid_months": 0,
+                                       "estimated": 0, "unpriced": 0,
                                        "prices": [p.model_dump() for p in sorted(c.zero_prices, key=lambda p: p.from_date)]})
         for m in c.months:
             if m.export_free_kwh <= 0:
@@ -261,7 +267,11 @@ def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
                          "share_pct": round(100 * m.export_free_kwh / m.export_kwh, 1) if m.export_kwh else None,
                          "ct": plan.ct if plan else None, "tariff": (plan.label or "Zero-Tarif") if plan else None,
                          "amount": round(amount, 2), "lost": round(lost, 2),
-                         "basis": "Beleg" if from_doc else "geschätzt", "refs": list(m.refs), "source": m.source})
+                         "basis": "Beleg" if from_doc else "geschätzt", "refs": list(m.refs), "source": m.source,
+                         "paid": paid.get(zero_key(c.name, m.month))})
+            if rows[-1]["paid"]:
+                g["paid_amount"] += amount
+                g["paid_months"] += 1
             g["kwh"] += m.export_free_kwh
             g["export_kwh"] += m.export_kwh
             g["amount"] += amount
@@ -269,7 +279,9 @@ def zero_report(cfg: EconomyConfig, year: int | None = None) -> dict:
             g["months"] += 1
             g["estimated"] += 0 if from_doc else 1
             g["unpriced"] += 0 if plan else 1
-    totals = [{**g, **{k: round(g[k], 3 if k.endswith("kwh") else 2) for k in ("kwh", "export_kwh", "amount", "lost")},
+    totals = [{**g, **{k: round(g[k], 3 if k.endswith("kwh") else 2)
+                       for k in ("kwh", "export_kwh", "amount", "lost", "paid_amount")},
+               "open_amount": round(g["amount"] - g["paid_amount"], 2),
                "share_pct": round(100 * g["kwh"] / g["export_kwh"], 1) if g["export_kwh"] else None}
               for g in groups.values() if g["months"]]
     rows.sort(key=lambda r: (r["month"], r["community"]))
@@ -281,14 +293,16 @@ def zero_csv(rep: dict) -> str:
     def n(v, d=2):
         return "" if v is None else f"{v:.{d}f}".replace(".", ",")
     lines = [("Gemeinschaft;Monat;Zero kWh;Einspeisung kWh;Anteil %;Zero-Tarif ct/kWh;Betrag €;"
-              "Grundlage;Belegnummern")]
+              "Grundlage;Belegnummern;Bezahlt am")]
     for r in rep["rows"]:
         lines.append(";".join([r["community"].replace(";", ","), r["month"], n(r["kwh"], 3), n(r["export_kwh"], 3),
                                n(r["share_pct"], 1), n(r["ct"], 4), n(r["amount"]),
-                               "lt. Beleg" if r["basis"] == "Beleg" else "geschätzt", " ".join(r["refs"])]))
+                               "lt. Beleg" if r["basis"] == "Beleg" else "geschätzt", " ".join(r["refs"]),
+                               r.get("paid") or ""]))
     for t in rep["totals"]:
         lines.append(";".join([f"Summe {t['community']}".replace(";", ","), "", n(t["kwh"], 3), n(t["export_kwh"], 3),
-                               n(t["share_pct"], 1), "", n(t["amount"]), "", ""]))
+                               n(t["share_pct"], 1), "", n(t["amount"]), "", "",
+                               f"offen {n(t['open_amount'])}"]))
     return "\ufeff" + "\r\n".join(lines) + "\r\n"
 
 

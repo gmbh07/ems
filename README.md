@@ -369,7 +369,8 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Die Karte „Verschenkte Energie (Zero) – Weiterverrechnung“ zeigt je Monat die Zero-kWh (laut Abrechnung, PDF-Zeile
   „Zero“, sonst aus der Gutschrift geschätzt), den Anteil an der Einspeisung, den gültigen Zero-Tarif, den Betrag und
   zum Vergleich die entgangene Vergütung. Der Betrag zählt als Ertrag in der Wirtschaftlichkeit (Spalte „Zero-Ertrag“).
-  Export als CSV für Excel und als druckbare Aufstellung für den Empfänger.
+  Export als CSV für Excel und als druckbare Aufstellung für den Empfänger. Mit dem Häkchen „Bezahlt“ werden bereits
+  bezahlte Monate abgehakt (mit Datum); die Summe zeigt den noch offenen Betrag, CSV und Ausdruck enthalten den Status.
 - **Schutz vor versehentlichem Ändern:** Löschen eines Tarifs (Einspeisung, Bezug, Zero) fragt nach; beim Speichern
   listet eine Sicherheitsabfrage alle geänderten oder gelöschten Tarife und Gemeinschaftspreise auf.
 - **eg.info (energiegemeinschaft.info, automatisch):** Für Gemeinschaften, die über die Plattform eg.info abrechnen,
