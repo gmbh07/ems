@@ -283,8 +283,15 @@ wenn unter Geräte **„Regelung freigeben“** gedrückt wird (oder Bearbeiten 
   **Mehrere Tarife auf einer Seite:** „Preise auf der Seite anzeigen und auswählen“ listet alle gefundenen Preise mit
   Tarifname und Beschriftung; den eigenen Tarif anklicken und speichern. Das EMS merkt sich Tarifname und
   Beschriftung (nicht nur die Position) und findet den Preis so auch nach dem monatlichen Wechsel wieder.
-  Verschwindet der Tarif von der Seite, meldet es einen Fehler statt einen falschen Preis zu nehmen. Faktor (z. B. 1,2 für USt.) und
-  Aufschlag (Netzentgelte, Abgaben) werden dazugerechnet,
+  Verschwindet der Tarif von der Seite, meldet es einen Fehler statt einen falschen Preis zu nehmen.
+  Erkannt werden Preise mit „/kWh“ sowie „Cent“-Angaben mit kWh-Beschriftung davor („Energiepreis pro kWh 33,77
+  Cent“); Beträge pro Monat/Tag werden übergangen. Bei Preistabellen steht die Spalte (z. B. „exkl./inkl. 20% USt.“)
+  in Klammern. Enthält die Seite ein Preisdiagramm (Monatswerte), erscheint es als „Preisverlauf“: Damit werden alle
+  Monatswerte übernommen, jeder gilt ab seinem Monatsersten – auch rückwirkend für vergangene Monate.
+  Faktor (z. B. 1,2 für USt.) und Aufschlag (Netzentgelte, Abgaben) werden dazugerechnet.
+  *Beispiel SteirerStrom Flex:* unter „SteirerStrom Flex“ den „Energiepreis pro kWh“ (inkl. USt.) oder den
+  „Preisverlauf (flex)“ wählen. Das ist nur der Energiepreis; Netzkosten und Abgaben je kWh als Aufschlag eintragen,
+  die Grundpauschale (€/Monat) ist nicht enthalten,
 - Börsenpreis je Stunde (aWATTar) mit Faktor und Aufschlag.
 
 Jeder Preis wird mit dem Tag gespeichert, ab dem er gilt; vergangene Tage behalten ihren Preis, auch wenn der Link

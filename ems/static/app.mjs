@@ -885,10 +885,10 @@ function PricePicker({ name, src, onPick }) {
       <button class="small" disabled=${!src.url || busy} onClick=${load}>${busy ? "Lade Seite …" : "Preise auf der Seite anzeigen und auswählen"}</button></div>
     ${res && html`<${Dialog} title=${`Preis für ${name} auswählen`} onClose=${() => setRes(null)}>
       ${!res.ok ? html`<div class="alert err">${res.error}</div>` : res.hint ? html`<div class="alert warn">${res.hint}</div>` : html`
-        <p class="muted small">Gefundene Preise auf ${src.url}. Den Preis deines Tarifs anklicken – das EMS merkt sich Tarifname und Beschriftung und findet den Preis auch nach einer Änderung im nächsten Monat wieder.</p>
+        <p class="muted small">Gefundene Preise auf ${src.url}. Den Preis deines Tarifs anklicken – das EMS merkt sich Tarifname und Beschriftung und findet den Preis auch nach einer Änderung im nächsten Monat wieder. Bei Netto/Brutto-Spalten steht die Spalte in Klammern; für die Kostenrechnung meist den Preis inkl. USt. wählen. Ein „Preisverlauf“ übernimmt zusätzlich die vergangenen Monate.</p>
         <input placeholder="Filter, z. B. Flex" value=${q} onInput=${e => setQ(e.target.value)} style="margin-bottom:8px;width:100%" />
         <table><thead><tr><th>Tarif / Abschnitt</th><th>Beschriftung</th><th class="r">Preis</th><th></th></tr></thead><tbody>
-          ${list.map(c => html`<tr><td>${c.heading || html`<span class="muted">–</span>`}</td><td class="small">${c.context} <span class="muted">${c.text}</span></td>
+          ${list.map(c => html`<tr><td>${c.heading || html`<span class="muted">–</span>`}</td><td class="small">${c.context} <span class="muted">${c.text}</span>${c.series ? html`<div class="muted">Alle ${c.series.length} Werte werden als Preisverlauf übernommen (jeder gilt ab seinem Datum).</div>` : ""}</td>
             <td class="r">${nf2.format(c.ct)} ct</td><td class="r"><button class="small primary" onClick=${() => { onPick(c); setRes(null); toast("Ausgewählt – bitte Speichern"); }}>Auswählen</button></td></tr>`)}
         </tbody></table>`}
     </${Dialog}>`}</div>`;

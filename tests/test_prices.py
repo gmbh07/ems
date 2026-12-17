@@ -88,7 +88,8 @@ MULTI = """<main><h2>Unsere Stromtarife</h2>
 def test_candidates_and_pick_survive_reordering():
     from ems.prices import candidates
     cands = candidates(MULTI)
-    assert [c["heading"] for c in cands] == ["Strom Fix", "Strom Flex", "Strom Flex", "Strom Natur"]
+    assert [c["heading"].split(" › ")[-1] for c in cands] == ["Strom Fix", "Strom Flex", "Strom Flex", "Strom Natur"]
+    assert cands[0]["heading"] == "Unsere Stromtarife › Strom Fix"
     assert cands[1]["ct"] == pytest.approx(14.86) and "Dezember" in cands[1]["context"]
     flex = cands[1]
     src = PriceSource(source="url", url="https://x", pick_heading=flex["heading"], pick_context=flex["context"],
@@ -101,3 +102,51 @@ def test_candidates_and_pick_survive_reordering():
     # Tarif verschwindet -> klare Fehlermeldung statt falschem Preis
     with pytest.raises(PriceError, match="neu auswählen"):
         extract(MULTI.replace("Strom Flex", "Strom Spezial").replace("im Dezember", "aktuell"), src)
+
+
+# Aufbau wie bei Tarifseiten mit Preiskarten, Preisrechner-Tabelle und Preisdiagramm (Werte erfunden)
+TARIFS = """<main><h1>Strom</h1>
+<div><h2>Tarif <strong>Fix</strong></h2><span>Grundpauschale pro Monat</span><span>5,00 Euro</span>
+  <span>Energiepreis pro kWh</span> <span>18,00 Cent</span><span>inkl. 20% USt.</span></div>
+<div><h2>Tarif Flex</h2><span>Grundpauschale pro Monat</span><span>4,00 Euro</span><span>inkl. 20% USt.</span>
+  <span>Energiepreis pro kWh</span> <span>30,00 Cent</span><span>inkl. 20% USt.</span></div>
+<h2>Flex im Detail</h2><h3>Ihre monatliche Preisberechnung</h3>
+<table><thead><tr><th>Preisbestandteile</th><th>exkl. 20% USt.</th><th>inkl. 20% USt.</th></tr></thead>
+<tbody><tr><td>Grundpauschale pro Monat</td><td>3,33 Euro</td><td>4,00 Euro</td></tr>
+<tr><td>Energiepreis pro kWh</td><td>25,00 Cent</td><td>30,00 Cent</td></tr></tbody></table>
+<p>Die Abwicklungsgebühr beträgt 2,00 ct/kWh und ist enthalten. Grundgebühr 12 Cent pro Tag.</p>
+<h3>Preisentwicklung</h3>
+<div class="chart" data-product-type="flex" data-chart-labels="2026-10-01|2026-11-01|2026-12-01"
+     data-chart-values="20.5|24|30" data-chart-time-period="month"></div></main>"""
+
+
+def test_candidates_tariff_page_cent_columns_and_chart():
+    from ems.prices import candidates
+    c = {(x["heading"], x["context"]): x for x in candidates(TARIFS)}
+    assert c[("Tarif Fix", "Energiepreis pro kWh")]["ct"] == 18.0           # „Cent“ ohne „/kWh“
+    assert c[("Tarif Flex", "Energiepreis pro kWh")]["ct"] == 30.0
+    calc = "Flex im Detail › Ihre monatliche Preisberechnung"
+    assert c[(calc, "Energiepreis pro kWh (exkl. 20% USt.)")]["ct"] == 25.0  # Netto/Brutto unterscheidbar
+    assert c[(calc, "Energiepreis pro kWh (inkl. 20% USt.)")]["ct"] == 30.0
+    assert not any(x["ct"] in (5.0, 4.0, 3.33, 12.0) for x in c.values())  # Euro/Monat, Cent/Tag
+    chart = c[("Flex im Detail › Preisentwicklung", "Preisverlauf (flex)")]
+    assert chart["ct"] == 30 and chart["series"][0] == ("2026-10-01", 20.5)
+
+
+async def test_chart_series_fills_month_history(tmp_path):
+    from ems.prices import candidates
+    chart = next(x for x in candidates(TARIFS) if x.get("series"))
+    src = PriceSource(source="url", url="https://tarif.example", pick_heading=chart["heading"],
+                      pick_context=chart["context"], pick_index=chart["index"], add_ct=10)
+    assert extract(TARIFS, src, now=ts("2026-11-20"))[0] == pytest.approx(34.0)   # Wert des Monats
+    cfg = PriceConfig(grid_import=src)
+    svc = make_service(tmp_path, cfg)
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text=TARIFS)))
+    svc.record("grid_import", int(ts("2026-11-15", 0)), 99.0, "link")          # alter, falscher Tageswert
+    st = await svc.check("grid_import", now=ts("2026-12-17"))
+    assert st["ok"] and st["ct"] == pytest.approx(40.0)
+    assert svc.price("grid_import", ts("2026-10-05")) == pytest.approx(30.5)
+    assert svc.price("grid_import", ts("2026-11-20")) == pytest.approx(34.0)  # Tageswert ersetzt
+    assert svc.price("grid_import", ts("2026-12-01", 0) + 1) == pytest.approx(40.0)
+    assert {e["source"] for e in svc.entries("grid_import")} == {"verlauf"}

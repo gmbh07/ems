@@ -31,8 +31,6 @@ log = logging.getLogger(__name__)
 
 KEYS = ("grid_import", "grid_export")
 UNIT_TO_CT = {"ct_kwh": 1.0, "eur_kwh": 100.0, "eur_mwh": 0.1}
-# Standardsuche: erste Zahl vor „ct/kWh“, „Cent/kWh“ oder „€/kWh“
-AUTO = re.compile(r"(\d{1,3}(?:[.,]\d{1,6})?)\s*(ct|cent|€|eur|euro)\s*(?:/|pro|je)\s*kwh", re.I)
 PLAUSIBLE_CT = (-100.0, 300.0)
 USER_AGENT = "ems-preisabfrage/1.0"
 
@@ -58,47 +56,163 @@ def _text(body: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(body)).strip()
 
 
-HEADING = re.compile(r"(?is)<(h[1-6]|th|dt|legend|caption)\b[^>]*>(.*?)</\1>")
+HEADING = re.compile(r"(?is)<(h[1-6]|dt|legend|caption)\b[^>]*>(.*?)</\1>")
 TITLE_ATTR = re.compile(r"""(?is)\b(?:data-title|data-product|aria-label)\s*=\s*["']([^"']{3,80})["']""")
+# Preis ohne „/kWh“ direkt dahinter („Energiepreis pro kWh 33,77 Cent“): Einheit dahinter prüfen
+PRICE = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,6})?)\s*(ct|cent|€|eur|euro)\b\.?"
+                   r"(?:\s*(?:/|pro|je)\s*([a-zäöü]+))?", re.IGNORECASE)
+# Preisverlauf als Diagramm-Daten (data-chart-labels="2026-01-01|…" data-chart-values="17.09|…")
+CHART = re.compile(r"(?is)<[a-z][^>]*\bdata-chart-values\s*=\s*[\"']([^\"']+)[\"'][^>]*>")
+ATTR = re.compile(r"""(?is)\b(data-[a-z-]+)\s*=\s*["']([^"']*)["']""")
+CHART_MARK = "\x01"
+COL_MARK = "\x02"            # Spaltenüberschrift einer Preistabelle, steht hinter dem Zellinhalt
+CELL = re.compile(r"(?is)(<t([dh])\b[^>]*>)(.*?)(</t\2>)")
+AMOUNT = re.compile(r"(?i)\d[\d.,]*\s*(?:€|euro|eur|ct|cent|%)(?![a-zäöü])\.?"
+                    r"(?:\s*(?:inkl|exkl|zzgl|incl|excl)\.?(?:\s*\d+\s*%)?\s*(?:ust|mwst)\.?|\s*(?:ust|mwst)\.)?")
 
 
-def _segments(body: str) -> list[tuple[str, str]]:
-    """HTML in (Überschrift, Text)-Abschnitte zerlegen. Überschriften = h1-h6, Tabellenkopf, Begriffe."""
+def _tables(body: str) -> str:
+    """Spaltenüberschriften (z. B. „exkl. 20% USt.“ / „inkl. 20% USt.“) an die Zellen der Preistabelle hängen,
+    damit Netto- und Bruttopreis derselben Zeile unterscheidbar sind."""
+    def table(m):
+        head: list[str] = []
+
+        def row(r):
+            nonlocal head
+            cells = list(CELL.finditer(r.group(0)))
+            if not head and cells and any(c.group(2).lower() == "h" for c in cells[1:]):
+                head = [_text(c.group(3)) for c in cells]
+                return r.group(0)
+            if not head:
+                return r.group(0)
+            out, pos = [], 0
+            for i, c in enumerate(cells):
+                out.append(r.group(0)[pos:c.start()])
+                lab = head[i] if 0 < i < len(head) else ""
+                out.append(c.group(1) + c.group(3) + (f" {COL_MARK}{lab}{COL_MARK}" if lab else "") + c.group(4))
+                pos = c.end()
+            return "".join(out) + r.group(0)[pos:]
+        return re.sub(r"(?is)<tr\b.*?</tr>", row, m.group(0))
+    return re.sub(r"(?is)<table\b.*?</table>", table, body)
+
+
+def _chart(tag: str) -> dict | None:
+    """Monatswerte aus einem Diagramm-Element lesen: [(Datum ab, Wert)], sortiert."""
+    a = {k.lower(): v for k, v in ATTR.findall(tag)}
+    labels = [x.strip() for x in a.get("data-chart-labels", "").split("|")]
+    out = []
+    for lab, val in zip(labels, a.get("data-chart-values", "").split("|")):
+        m = re.match(r"(\d{4})-(\d{2})(?:-(\d{2}))?$", lab)
+        try:
+            v = _number(val)
+        except ValueError:
+            continue
+        if m and PLAUSIBLE_CT[0] < v < PLAUSIBLE_CT[1]:
+            out.append((f"{m.group(1)}-{m.group(2)}-{m.group(3) or '01'}", v))
+    if len(out) < 2:
+        return None
+    out.sort()
+    kind = a.get("data-product-type") or a.get("data-chart-energy-type") or ""
+    return {"series": out, "kind": kind}
+
+
+def _segments(body: str) -> tuple[list[tuple[str, str]], list[dict]]:
+    """HTML in (Überschrift, Text)-Abschnitte zerlegen. Überschriften = h1-h6, Begriffe, Legenden.
+    Tabellenköpfe (th) bleiben Text, damit der Tarifname über einer Preistabelle erhalten bleibt.
+    Preisdiagramme werden als Marke im Text vermerkt."""
     body = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", body)
-    body = TITLE_ATTR.sub(lambda m: f"{m.group(0)} >\x00H{m.group(1)}\x00<x ", body)
-    body = HEADING.sub(lambda m: f"\x00H{m.group(2)}\x00", body)
-    out, heading = [], ""
+    charts: list[dict] = []
+
+    def chart(m):
+        c = _chart(m.group(0))
+        if c is None:
+            return m.group(0)
+        charts.append(c)
+        return f"{m.group(0)} {CHART_MARK}{len(charts) - 1}{CHART_MARK} "
+    body = CHART.sub(chart, body)
+    body = _tables(body)
+    body = TITLE_ATTR.sub(lambda m: f"{m.group(0)} >\x00H7{m.group(1)}\x00<x ", body)
+    body = HEADING.sub(lambda m: f"\x00H{m.group(1)[1:] if m.group(1)[0] in 'hH' else '7'}"
+                                 f"{m.group(2)}\x00", body)
+    body = re.sub(r"(?i)</t[dh]>", " | ", body)                # Tabellenzellen trennen
+    out, stack = [], []                                        # [(Ebene, Text)]
     for part in re.split(r"\x00", body):
         if part.startswith("H"):
-            t = _text(part[1:])
-            if t and not AUTO.search(t):
-                heading = t[:120]
+            lvl = int(part[1]) if part[1:2].isdigit() else 7
+            t = _text(part[2:] if part[1:2].isdigit() else part[1:])
+            if t and not any(_prices(t)):
+                stack = [x for x in stack if x[0] < lvl] + [(lvl, t[:80])]
             continue
         t = _text(part)
         if t:
-            out.append((heading, t))
-    return out
+            # Tarifname: die zwei untersten Überschriften (ohne Seitentitel h1), z. B. „Garantierter
+            # Energiepreis › Ihre monatliche Preisberechnung“
+            names = [x[1] for x in stack if x[0] > 1] or [x[1] for x in stack]
+            out.append((" › ".join(names[-2:]), t))
+    return out, charts
+
+
+def _prices(text: str):
+    """Preise je kWh im Text: (Match, Wert in ct/kWh). Ohne „/kWh“ hinter dem Preis zählt „ct“/„Cent“ nur,
+    wenn kurz davor von kWh die Rede ist (z. B. „Energiepreis pro kWh … 33,77 Cent“); Preise pro Monat,
+    Jahr usw. werden übergangen."""
+    for m in PRICE.finditer(text):
+        unit, per = m.group(2).lower(), (m.group(3) or "").lower()
+        if per:
+            if per != "kwh":
+                continue
+        elif unit not in ("ct", "cent") or "kwh" not in text[max(0, m.start() - 80):m.start()].lower():
+            continue
+        try:
+            raw = _number(m.group(1))
+        except ValueError:
+            continue
+        yield m, round(raw * UNIT_TO_CT["ct_kwh" if unit in ("ct", "cent") else "eur_kwh"], 4)
 
 
 def candidates(body: str) -> list[dict]:
-    """Alle Preise in ct/kWh bzw. €/kWh auf einer Seite, mit Tarifname (Überschrift) und Umgebungstext."""
+    """Alle Preise je kWh auf einer Seite, mit Tarifname (Überschrift) und Beschriftung (Text davor).
+    Preisdiagramme ergeben je einen Eintrag „Preisverlauf“ mit allen Monatswerten (series)."""
     res = []
-    for heading, text in _segments(body):
-        prev_end = 0
-        for m in AUTO.finditer(text):
-            try:
-                raw = _number(m.group(1))
-            except ValueError:
+    segs, charts = _segments(body)
+    for heading, text in segs:
+        prev_end, last_ctx, col = 0, "", 0
+        marks = [(m.start(), m.end(), None, int(m.group(1))) for m in re.finditer(
+            rf"{CHART_MARK}(\d+){CHART_MARK}", text)]
+        hits = sorted([(m.start(), m.end(), (m, ct), None) for m, ct in _prices(text)] + marks)
+        for start, end, hit, chart in hits:
+            if chart is not None:
+                c = charts[chart]
+                (last_day, last_v) = c["series"][-1]
+                res.append({"index": len(res), "heading": heading,
+                            "context": "Preisverlauf" + (f" ({c['kind']})" if c["kind"] else ""),
+                            "text": f"{len(c['series'])} Werte {c['series'][0][0]} … {last_day}",
+                            "ct": round(last_v, 4), "series": c["series"]})
+                prev_end = end
                 continue
-            unit = "ct_kwh" if m.group(2).lower() in ("ct", "cent") else "eur_kwh"
+            m, ct = hit
+            colm = re.match(rf"\s*{COL_MARK}([^{COL_MARK}]*){COL_MARK}", text[end:])
             # Beschriftung: Text seit dem vorigen Preis im selben Abschnitt, höchstens 70 Zeichen
-            a = max(prev_end, m.start() - 70)
-            before = text[a:m.start()]
+            a = max(prev_end, start - 70)
+            before = re.sub(rf"{COL_MARK}[^{COL_MARK}]*{COL_MARK}", "", text[a:start])
             if a > prev_end and " " in before[:20]:
                 before = before[before.index(" ") + 1:]
-            prev_end = m.end()
-            res.append({"index": len(res), "heading": heading, "context": before.strip(),
-                        "text": m.group(0), "ct": round(raw * UNIT_TO_CT[unit], 4)})
+            cells = [c.strip() for c in before.split("|") if re.search(r"[^\W\d_]{3}", c)]
+            before = cells[-1] if cells else ""
+            # andere Beträge davor abschneiden: „Grundpauschale 4,20 Euro inkl. 20% USt. Energiepreis pro kWh“
+            v = list(AMOUNT.finditer(before))
+            if v and re.search(r"[^\W\d_]{3}", before[v[-1].end():]):
+                before = before[v[-1].end():].strip(" .:")
+            if not before and last_ctx:                 # weitere Spalte derselben Tabellenzeile
+                col += 1
+                before = last_ctx if colm else f"{last_ctx} ({col + 1}. Wert)"
+            else:
+                last_ctx, col = before, 0
+            if colm and colm.group(1):
+                before = f"{before} ({colm.group(1)})".strip()
+            prev_end = end + (colm.end() if colm else 0)
+            res.append({"index": len(res), "heading": heading, "context": before,
+                        "text": m.group(0), "ct": ct})
     return res
 
 
@@ -114,7 +228,9 @@ def _pick(cands: list[dict], src: PriceSource) -> dict:
         raise PriceError("Keine Preise auf der Seite gefunden")
     pool = cands
     if src.pick_heading:
-        pool = [c for c in cands if sim(c["heading"], src.pick_heading) >= 0.85]
+        def head_sim(h):        # der eigentliche Tarifname (unterste Überschrift) muss passen
+            return min(sim(h, src.pick_heading), sim(h.split(" › ")[-1], src.pick_heading.split(" › ")[-1]))
+        pool = [c for c in cands if head_sim(c["heading"]) >= 0.85]
         if not pool:
             raise PriceError(f"Tarif „{src.pick_heading}“ nicht mehr auf der Seite – bitte Preis neu auswählen")
 
@@ -129,15 +245,32 @@ def _pick(cands: list[dict], src: PriceSource) -> dict:
     return best[0]
 
 
-def extract(body: str, src: PriceSource) -> tuple[float, str]:
+def extract(body: str, src: PriceSource, now: float | None = None, tz: str | None = None) -> tuple[float, str]:
     """Preis aus der Antwort lesen. Gibt (ct/kWh, gefundene Textstelle) zurück."""
+    ct, snippet, _ = extract_series(body, src, now, tz)
+    return ct, snippet
+
+
+def extract_series(body: str, src: PriceSource, now: float | None = None, tz: str | None = None) \
+        -> tuple[float, str, list[tuple[str, float]] | None]:
+    """Wie extract, zusätzlich alle Werte eines gewählten Preisverlaufs [(gültig ab JJJJ-MM-TT, ct/kWh)]
+    (sonst None). Der zurückgegebene Preis ist dann der Wert, der zum Zeitpunkt now gilt."""
     pattern = (src.pattern or "").strip()
     if not pattern and (src.pick_heading or src.pick_context or src.pick_index is not None):
         c = _pick(candidates(body), src)
+        label = " – ".join(x for x in (c["heading"], f"{c['context']} {c['text']}".strip()) if x)
+        if c.get("series"):
+            series = [(d, round(v * src.factor + src.add_ct, 4)) for d, v in c["series"]]
+            today = datetime.fromtimestamp(time.time() if now is None else now,
+                                           ZoneInfo(tz) if tz else None).strftime("%Y-%m-%d")
+            valid = [x for x in series if x[0] <= today] or series[:1]
+            if any(not PLAUSIBLE_CT[0] <= v <= PLAUSIBLE_CT[1] for _, v in series):
+                raise PriceError("Unplausibler Wert im Preisverlauf – Faktor/Aufschlag prüfen")
+            return valid[-1][1], f"{label} (gültig ab {valid[-1][0]})", series
         ct = c["ct"] * src.factor + src.add_ct
         if not PLAUSIBLE_CT[0] <= ct <= PLAUSIBLE_CT[1]:
             raise PriceError(f"Unplausibler Preis {ct:.2f} ct/kWh")
-        return round(ct, 4), " – ".join(x for x in (c["heading"], f"{c['context']} {c['text']}".strip()) if x)
+        return round(ct, 4), label, None
     if pattern.startswith("json:"):
         try:
             val = json.loads(body)
@@ -167,7 +300,7 @@ def extract(body: str, src: PriceSource) -> tuple[float, str]:
             text = text[i:]
         if pattern:
             try:
-                m = re.search(pattern, text, re.I)
+                m = re.search(pattern, text, re.IGNORECASE)
             except re.error as exc:
                 raise PriceError(f"Suchmuster ungültig: {exc}") from exc
             if not m:
@@ -175,9 +308,10 @@ def extract(body: str, src: PriceSource) -> tuple[float, str]:
             num = m.group(1) if m.groups() else m.group(0)
             unit = src.unit
         else:
-            m = AUTO.search(text)
-            if not m:
+            hit = next(_prices(text), None)         # erster Preis je kWh (auch „… pro kWh 33,77 Cent“)
+            if not hit:
                 raise PriceError("Kein Preis in ct/kWh oder €/kWh gefunden – Suchtext oder Suchmuster angeben")
+            m = hit[0]
             num = m.group(1)
             unit = "ct_kwh" if m.group(2).lower() in ("ct", "cent") else "eur_kwh"
         try:
@@ -189,10 +323,13 @@ def extract(body: str, src: PriceSource) -> tuple[float, str]:
     ct = raw * UNIT_TO_CT[unit] * src.factor + src.add_ct
     if not PLAUSIBLE_CT[0] <= ct <= PLAUSIBLE_CT[1]:
         raise PriceError(f"Unplausibler Preis {ct:.2f} ct/kWh – Einheit oder Suchmuster prüfen")
-    return round(ct, 4), snippet
+    return round(ct, 4), snippet, None
 
 
-async def fetch_price(src: PriceSource, client: httpx.AsyncClient | None = None) -> tuple[float, str]:
+async def fetch_price(src: PriceSource, client: httpx.AsyncClient | None = None, now: float | None = None,
+                      tz: str | None = None) \
+        -> tuple[float, str, list[tuple[str, float]] | None]:
+    """Link abrufen und Preis lesen: (ct/kWh, Textstelle, Preisverlauf oder None)."""
     if not src.url:
         raise PriceError("Kein Link hinterlegt")
     own = client is None
@@ -200,7 +337,7 @@ async def fetch_price(src: PriceSource, client: httpx.AsyncClient | None = None)
     try:
         r = await client.get(src.url)
         r.raise_for_status()
-        return extract(r.text, src)
+        return extract_series(r.text, src, now, tz)
     except httpx.HTTPError as exc:
         raise PriceError(f"Seite nicht abrufbar: {exc}") from exc
     finally:
@@ -249,6 +386,22 @@ class PriceService:
         self._reload()
         return True
 
+    def record_series(self, key: str, series: list[tuple[str, float]]) -> None:
+        """Preisverlauf der Tarifseite übernehmen (z. B. Monatswerte eines Floater-Tarifs): jeder Wert gilt ab
+        seinem Datum bis zum nächsten. Automatisch ermittelte Einträge in diesem Zeitraum werden ersetzt,
+        manuell eingetragene bleiben erhalten."""
+        z = ZoneInfo(self._tz())
+        starts = [int(datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=z).timestamp()) for d, _ in series]
+        for i, (ts, (_, ct)) in enumerate(zip(starts, series)):
+            end = starts[i + 1] if i + 1 < len(starts) else 2 ** 40
+            self.db.execute("DELETE FROM prices WHERE key=? AND ts>? AND ts<? AND source IN ('link','verlauf')",
+                            (key, ts, end))
+            if self.db.one("SELECT 1 FROM prices WHERE key=? AND ts=? AND source='manuell'", (key, ts)):
+                continue
+            self.db.execute("INSERT OR REPLACE INTO prices(key, ts, ct, source) VALUES(?,?,?,?)",
+                            (key, ts, round(ct, 4), "verlauf"))
+        self._reload()
+
     def delete(self, key: str, ts: int) -> None:
         self.db.execute("DELETE FROM prices WHERE key=? AND ts=?", (key, int(ts)))
         self._reload()
@@ -280,8 +433,11 @@ class PriceService:
                 self.record(key, self._day_start(now), ct, "fest")
             elif src.source == "url":
                 async with self.client_factory() as c:
-                    ct, snippet = await fetch_price(src, c)
-                self.record(key, self._day_start(now), ct, "link")
+                    ct, snippet, series = await fetch_price(src, c, now, self._tz())
+                if series:
+                    self.record_series(key, series)
+                else:
+                    self.record(key, self._day_start(now), ct, "link")
             else:
                 ct, snippet = await self._spot(key, src, now)
             st.update(ok=True, error=None, snippet=snippet, ct=ct)

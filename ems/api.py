@@ -431,7 +431,7 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def check_prices(body: dict | None = None):
         """Quelle jetzt prüfen. Mit body.source: Probelauf mit ungespeicherten Einstellungen (nichts speichern)."""
         from .config import PriceSource
-        from .prices import PriceError, extract
+        from .prices import PriceError, extract_series
         if body and body.get("source"):
             try:
                 src = PriceSource.model_validate(body["source"])
@@ -444,8 +444,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                 async with ems.prices.client_factory() as c:
                     r = await c.get(src.url)
                     r.raise_for_status()
-                ct, snippet = extract(r.text, src)
-                return {"ok": True, "ct": ct, "snippet": snippet}
+                ct, snippet, series = extract_series(r.text, src, tz=ems.cfg.site.timezone)
+                return {"ok": True, "ct": ct, "snippet": snippet, "series": series}
             except (PriceError, httpx.HTTPError) as exc:
                 return {"ok": False, "error": str(exc)}
         return {k: await ems.prices.check(k) for k in ("grid_import", "grid_export")}
