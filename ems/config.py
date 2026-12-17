@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+def _yaml_off(v):
+    """YAML 1.1 liest ein unquotiertes `off` als False – das als "off" behandeln."""
+    return "off" if v is False else v
 
 
 class BatteryConfig(BaseModel):
@@ -49,6 +54,7 @@ class SiteConfig(BaseModel):
 
 class PvControlConfig(BaseModel):
     mode: Literal["off", "fixed", "external", "export_limit"] = "off"
+    _off = field_validator("mode", mode="before")(_yaml_off)
     fixed_limit_w: float | None = None   # Modus "fixed": Gesamtgrenze aller steuerbaren PV-WR
     gain: float = 0.7                    # Reglerverstärkung (0..1) im Modus export_limit
     ramp_up_w: float = 300.0             # max. Zusatz-Spielraum je Zyklus für Batterieladung (kleiner = weniger Einspeisespitzen, aber träger)
@@ -59,6 +65,7 @@ class PvControlConfig(BaseModel):
 
 class BatteryControlConfig(BaseModel):
     mode: Literal["off", "self_consumption", "fixed", "external"] = "off"
+    _off = field_validator("mode", mode="before")(_yaml_off)
     fixed_power_w: float = 0.0           # Modus "fixed": + laden / - entladen
     grid_target_w: float = 0.0           # Modus self_consumption: Ziel-Netzleistung
     gain: float = 0.7

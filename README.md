@@ -33,19 +33,52 @@ python -m ems -c config/sim.yaml               # EMS starten
 pytest                                         # Unit- und End-to-End-Tests
 ```
 
-## Installation auf Proxmox / Ubuntu-VM
+## Installation auf Proxmox (automatisch, mit Menü)
 
-1. VM anlegen: Ubuntu Server 24.04, 1 vCPU, 1 GB RAM und 8 GB Disk reichen aus. Die Netzwerkbrücke muss im
-   selben LAN/VLAN wie die Wechselrichter liegen. Eine feste IP ist empfehlenswert.
-   (Ein LXC-Container funktioniert ebenfalls.)
-2. Projekt auf die VM kopieren (z. B. `git clone` oder `scp`) und installieren:
-   ```bash
-   sudo ./deploy/install.sh
-   sudo nano /etc/ems/config.yaml     # Geräte eintragen
-   sudo systemctl restart ems
-   journalctl -u ems -f
-   ```
-3. Dashboard: `http://<VM-IP>:8080/`
+In der **Shell des Proxmox-Hosts** (als root) ausführen:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/proxmox/ems-vm.sh)"
+```
+
+Das Skript führt durch ein Menü und erledigt den Rest automatisch:
+
+1. **Standard oder Erweitert**:
+   - Standard: Ubuntu 24.04, 2 Kerne, 2 GiB RAM, 16 GiB Disk, `vmbr0`, DHCP.
+   - Erweitert: VM-ID, Ubuntu-Version, Maschinentyp, Disk/Cache, Hostname, CPU, RAM, Bridge, MAC, VLAN, MTU,
+     feste IP, Benutzer, Passwort, SSH-Key, EMS-Port und Branch.
+2. **Demo-Modus** wählbar: Ein Anlagensimulator läuft mit, damit du das EMS ohne echte Geräte ausprobieren kannst.
+3. Auswahl des Speichers für die VM-Festplatte. Für die automatische Installation braucht Proxmox einen Speicher
+   mit Inhaltstyp „Snippets“. Fehlt der, bietet das Skript an, ihn auf `local` zu aktivieren.
+4. Es lädt das offizielle Ubuntu-Cloud-Image, prüft die SHA256-Prüfsumme und legt die VM mit Cloud-Init an
+   (QEMU-Guest-Agent, Autostart, Tag `ems`).
+5. Beim ersten Start installiert Cloud-Init das EMS in der VM. Das Skript wartet, bis alles läuft, und zeigt dann
+   **Dashboard-Adresse, Benutzer und Passwort** an.
+
+Schlägt ein Schritt fehl, wird die halbfertige VM wieder entfernt. Probelauf ohne Änderungen:
+`EMS_DRY_RUN=1 bash ems-vm.sh`. Ohne Menü mit Standardwerten: `bash ems-vm.sh --defaults`.
+
+### Einstellungen, Updates, Demo-Modus – in der VM
+
+```bash
+sudo ems-setup
+```
+
+Das Menü bietet: EMS aktualisieren · Demo-Modus ein/aus · Port ändern · Konfiguration bearbeiten (mit Prüfung) ·
+Dienst neu starten · Status · Log · Deinstallieren.
+
+### Manuelle Installation (jedes Ubuntu 22.04/24.04, auch LXC)
+
+```bash
+git clone https://github.com/gmbh07/ems.git && cd ems
+sudo ./deploy/install.sh                          # mit Menü
+sudo ./deploy/install.sh --unattended [--demo]    # ohne Rückfragen
+# oder direkt:
+curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/deploy/install.sh | sudo bash -s -- --unattended
+```
+
+Weitere Optionen: `--update`, `--port N`, `--no-demo`, `--status`, `--uninstall [--purge]`.
+Eine frische Installation startet bewusst im **Nur-Lesen-Modus** (keine Geräte, beide Regelungen `off`).
 
 ## Inbetriebnahme – wichtig
 

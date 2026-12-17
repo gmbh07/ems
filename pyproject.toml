@@ -23,8 +23,8 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx"]
 ems = "ems.__main__:main"
 ems-sim = "sim.simulator:main"
 
-[tool.setuptools]
-packages = ["ems", "ems.drivers", "ems.control", "sim"]
+[tool.setuptools.packages.find]
+include = ["ems", "ems.*", "sim"]
 
 [tool.setuptools.package-data]
 ems = ["profiles/*.yaml", "static/*"]
