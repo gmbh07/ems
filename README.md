@@ -427,6 +427,13 @@ geneigte Fläche und Temperatur, CC BY 4.0, ohne Schlüssel).
 Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
 API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.
 
+### Farben (System → Farben)
+
+Die Farben aller Datenpunkte (PV, Netzbezug, Einspeisung, Speicher-Ladung/-Entladung, Verbrauch, Wallboxen,
+Heizung …) lassen sich je Anlage anpassen und gelten für alle Benutzer. Standardmäßig ist die
+Speicher-Entladung dunkler als die Ladung, damit beide in den Energie-Säulen gut unterscheidbar sind
+(auch bei Farbsehschwäche). „Standard“ bzw. „Alle auf Standard“ stellt die Vorgaben wieder her.
+
 ## Home Assistant
 
 Das EMS meldet sich per **MQTT Discovery** in Home Assistant an – ohne YAML und ohne eigene Integration.

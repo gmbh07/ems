@@ -136,3 +136,11 @@ def test_service_refresh_and_geocode(tmp_path):
     cfg.planes = []
     with pytest.raises(ForecastError):
         asyncio.run(svc.refresh())
+
+
+def test_custom_colors_validated():
+    from ems.config import SystemConfig
+    assert SystemConfig(colors={"battery_discharge": "#6A4CE2"}).colors == {"battery_discharge": "#6a4ce2"}
+    for bad in ({"battery_discharge": "red"}, {"Bad-Key": "#000000"}, {"pv": "#12345"}):
+        with pytest.raises(ValueError):
+            SystemConfig(colors=bad)

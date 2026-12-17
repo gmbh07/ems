@@ -7,6 +7,7 @@ automatisch in die Datenbank übernommen.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -270,6 +271,17 @@ class SystemConfig(BaseModel):
     demo: bool = False                   # Demo-Modus mit eingebautem Simulator
     demo_port: int = 5020                # Port des eingebauten Simulators (nur 127.0.0.1)
     api_key: str | None = None           # Schlüssel für externe Systeme (Header X-API-Key)
+    colors: dict[str, str] = Field(default_factory=dict)   # eigene Farben der Datenpunkte (Schlüssel -> #rrggbb)
+
+    @field_validator("colors")
+    @classmethod
+    def _colors(cls, v):
+        out = {}
+        for k, c in (v or {}).items():
+            if not re.fullmatch(r"[a-z_]{1,32}", k) or not re.fullmatch(r"#[0-9a-fA-F]{6}", c or ""):
+                raise ValueError(f"Ungültige Farbe für {k}: {c}")
+            out[k] = c.lower()
+        return out
 
 
 # ============================================================================ Strompreise

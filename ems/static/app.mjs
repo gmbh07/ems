@@ -67,8 +67,16 @@ const fmtMetric = (k, v, unit, kind) => {
   return `${nf1.format(v)}${u ? " " + u : ""}`;
 };
 // Farben folgen dem Objekt, nie der Reihenfolge
-const COLOR = { grid: "--s1", grid_import: "--s1", pv: "--s2", pv_direct: "--s2", battery: "--s3", battery_charge: "--s3", battery_discharge: "--s3", grid_export: "--s4", home: "--s5", ev: "--s6", heater: "--s7", soc: "--s3" };
-const color = (k, i = 0) => cssVar(COLOR[k] || `--s${(i % 8) + 1}`);
+const COLOR = { grid: "--s1", grid_import: "--s1", pv: "--s2", pv_direct: "--s2", battery: "--s3", battery_charge: "--s3", battery_discharge: "--batt-out", grid_export: "--s4", home: "--s5", ev: "--s6", heater: "--s7", soc: "--s3" };
+// Eigene Farben (System → Farben) haben Vorrang vor den Standardfarben
+let colorOverrides = {};
+const color = (k, i = 0) => colorOverrides[k] || cssVar(COLOR[k] || `--s${(i % 8) + 1}`);
+const COLOR_POINTS = [
+  ["pv", "PV-Erzeugung"], ["pv_direct", "PV direkt verbraucht (Energie-Säulen)"], ["home", "Hausverbrauch"],
+  ["grid", "Netz (Leistung)"], ["grid_import", "Netzbezug"], ["grid_export", "Einspeisung"],
+  ["battery", "Speicher (Leistung)"], ["battery_charge", "Speicher-Ladung"], ["battery_discharge", "Speicher-Entladung"], ["soc", "Speicher-Ladestand"],
+  ["ev", "Wallboxen"], ["heater", "Heizstäbe / Wärmepumpe"],
+];
 
 // ====================================================================== Zeitbereiche
 const pad = (n) => String(n).padStart(2, "0");
@@ -1706,10 +1714,49 @@ function PasswordDialog({ onClose }) {
     <${Fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} fields=${[["old_password", "Bisheriges Passwort", "pw"], ["new_password", "Neues Passwort (mind. 8 Zeichen)", "pw"]]} /></${Dialog}>`;
 }
 
+// ====================================================================== Farben (System → Farben)
+function Colors({ onDemo }) {
+  const [s, reload] = usePoll(() => api("/api/settings"), 0);
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (s) setD({ ...(s.system.colors || {}) }); }, [s]);
+  if (!s || !d) return html`<p class="muted">Lade …</p>`;
+  const std = (k) => cssVar(COLOR[k]);
+  const cur = (k) => d[k] || std(k);
+  const dirty = JSON.stringify(d) !== JSON.stringify(s.system.colors || {});
+  const save = async (colors) => {
+    setBusy(true);
+    try { await api("/api/settings/system", { method: "PUT", body: { ...s.system, colors } }); toast("Farben gespeichert"); reload(); onDemo(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const set1 = (k, v) => { const n = { ...d }; if (!v || v.toLowerCase() === std(k).toLowerCase()) delete n[k]; else n[k] = v.toLowerCase(); setD(n); };
+  const bar = (keys) => html`<div class="colorbar">${keys.map(([k, n]) => html`<div style=${`background:${cur(k)}`} title=${n}></div>`)}</div>
+    <div class="legend">${keys.map(([k, n]) => html`<span><i class="key" style=${`background:${cur(k)}`}></i>${n}</span>`)}</div>`;
+  return html`<h1>Farben</h1>
+    <p class="muted">Farben der Datenpunkte in Übersicht, Energie, Verlauf und Energiefluss. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
+    <div class="grid g2">
+      <div class="card"><h2>Datenpunkte</h2>
+        <div class="scroll"><table><thead><tr><th>Datenpunkt</th><th>Farbe</th><th></th></tr></thead><tbody>
+          ${COLOR_POINTS.map(([k, n]) => html`<tr><td><span class="swatch" style=${`background:${cur(k)};margin-right:8px`}></span>${n}</td>
+            <td><input type="color" aria-label=${`Farbe ${n}`} value=${cur(k)} onInput=${e => set1(k, e.target.value)} /> <code class="small">${cur(k)}</code></td>
+            <td class="r">${d[k] ? html`<button class="ghost small" onClick=${() => set1(k, null)}>Standard</button>` : html`<span class="muted small">Standard</span>`}</td></tr>`)}
+        </tbody></table></div>
+        <div class="row" style="margin-top:12px"><button class="primary" disabled=${!dirty || busy} onClick=${() => save(d)}>Speichern</button>
+          ${dirty && html`<button class="ghost" onClick=${() => setD({ ...(s.system.colors || {}) })}>Verwerfen</button>`}
+          ${Object.keys(s.system.colors || {}).length > 0 && html`<button class="ghost" disabled=${busy} onClick=${() => confirm("Alle Farben auf Standard zurücksetzen?") && save({})}>Alle auf Standard</button>`}</div></div>
+      <div class="card"><h2>Vorschau</h2>
+        <h3 class="small">Verbrauch gedeckt aus</h3>${bar([["grid_import", "Netzbezug"], ["pv_direct", "PV direkt"], ["battery_discharge", "Speicher-Entladung"]])}
+        <h3 class="small" style="margin-top:12px">Überschuss geht in</h3>${bar([["grid_export", "Einspeisung"], ["battery_charge", "Speicher-Ladung"]])}
+        <h3 class="small" style="margin-top:12px">Leistung</h3>${bar([["pv", "PV"], ["grid", "Netz"], ["battery", "Speicher"], ["home", "Haus"], ["ev", "Wallbox"], ["heater", "Heizung"]])}
+        <p class="muted small" style="margin-top:12px">Tipp: Ladung und Entladung des Speichers gut unterscheidbar wählen, z. B. gleiche Farbe hell/dunkel oder zwei verschiedene Farbtöne.</p></div>
+    </div>`;
+}
+
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["system", "System", "⛭", System, true],
+  ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 
 function App() {
@@ -1727,13 +1774,14 @@ function App() {
   if (!auth) return null;
   if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}`;
   const user = auth.user, admin = user.role === "admin";
+  colorOverrides = auth.colors || {};
   const pages = PAGES.filter(p => admin || !p[4]);
   const page = pages.find(p => p[0] === route) || pages[0];
   const logout = async () => { await api("/api/auth/logout", { method: "POST" }); loadAuth(); };
   return html`<div class="shell">
     <nav class=${`side ${menu ? "open" : ""}`} aria-label="Navigation">
       <div class="brand">${auth.site_name}<small>Energie-Management</small></div>
-      <div class="nav">${pages.map(([id, name, icon]) => html`<a href=${`#/${id}`} class=${id === page[0] ? "active" : ""}><span aria-hidden="true">${icon}</span>${name}</a>`)}
+      <div class="nav">${pages.map(([id, name, icon, , , parent]) => html`<a href=${`#/${id}`} class=${[id === page[0] ? "active" : "", parent ? "sub" : ""].join(" ").trim()}><span aria-hidden="true">${icon}</span>${name}</a>`)}
         <div class="sep"></div>
         <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}><span aria-hidden="true">🔑</span>Passwort ändern</a>
         <a href="#" onClick=${e => { e.preventDefault(); logout(); }}><span aria-hidden="true">⎋</span>Abmelden (${user.username})</a></div>

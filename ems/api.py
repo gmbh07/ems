@@ -169,7 +169,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         except HTTPException:
             user = None
         return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name,
-                "demo": ems.cfg.system.demo, "version": __version__}
+                "demo": ems.cfg.system.demo, "version": __version__,
+                "colors": ems.cfg.system.colors if user else {}}
 
     @app.post("/api/auth/setup")
     def auth_setup(body: UserIn, request: Request, response: Response):

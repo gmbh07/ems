@@ -12,6 +12,7 @@
   --accent-ink: #ffffff;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
   --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --batt-out: #00806a;   /* Speicher-Entladung: dunkler als die Ladung (--s3), auch bei Farbsehschwäche unterscheidbar */
   --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
   --good-text: #006c10; --critical-text: #b3261e;
   --radius: 10px;
@@ -25,6 +26,7 @@
     --grid: #303030; --axis: #474747; --accent: #338ced; --accent-ink: #0b0b0b;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
     --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --batt-out: #00745e;
     --good-text: #53c556; --critical-text: #f08080;
   }
 }
@@ -45,6 +47,7 @@ h3 { font-size: .95rem; margin: 16px 0 8px; font-weight: 600; }
 .brand small { display: block; font-weight: 400; color: var(--text-2); font-size: .8rem; }
 .nav a { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 8px; color: var(--text); text-decoration: none; margin-bottom: 2px; }
 .nav a:hover { background: var(--surface-2); }
+.nav a.sub { padding-left: 34px; font-size: 0.92em; }
 .nav a.active { background: var(--accent); color: var(--accent-ink); }
 .nav .sep { height: 1px; background: var(--border); margin: 10px 6px; }
 .main { padding: 20px 24px 60px; max-width: 1400px; width: 100%; }
@@ -160,3 +163,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 
 pre.log { max-height: 260px; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
   padding: 8px 10px; font-size: .78rem; line-height: 1.4; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
+
+/* Farbeinstellungen */
+.swatch { display: inline-block; width: 34px; height: 22px; border-radius: 4px; vertical-align: middle; }
+input[type=color] { width: 46px; height: 30px; padding: 2px; border-radius: 6px; cursor: pointer; }
+.colorbar { display: flex; height: 26px; border-radius: 4px; overflow: hidden; gap: 2px; margin: 6px 0; }
+.colorbar > div { flex: 1; }
