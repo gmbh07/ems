@@ -422,6 +422,15 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["currency"] = ems.cfg.prices.currency
         return res
 
+    @app.get("/api/economy", dependencies=[Depends(viewer)])
+    async def economy():
+        """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite."""
+        from .economy import calculate
+        ems.recorder.flush()
+        res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time())
+        res["currency"] = ems.cfg.prices.currency
+        return res
+
     # ------------------------------------------------------------------ Strompreise
     @app.get("/api/prices", dependencies=[Depends(viewer)])
     async def get_prices():

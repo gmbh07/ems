@@ -279,6 +279,48 @@ class PriceConfig(BaseModel):
     grid_export: PriceSource = Field(default_factory=lambda: PriceSource(fixed_ct=8.0))
 
 
+INVEST_CATEGORIES = ("pv", "battery", "ems", "wallbox", "heatpump", "heater", "other")
+
+
+class Investment(BaseModel):
+    """Eine Investition (Erstanlage oder Erweiterung). Spätere Erweiterungen einfach mit ihrem Datum ergänzen."""
+    date: str                                              # JJJJ-MM-TT, ab wann die Ausgabe zählt
+    label: str = ""
+    category: Literal["pv", "battery", "ems", "wallbox", "heatpump", "heater", "other"] = "other"
+    amount: float = Field(0.0, ge=0)                       # Kosten brutto
+    subsidy: float = Field(0.0, ge=0)                      # Förderung / Zuschuss
+
+    @field_validator("date")
+    @classmethod
+    def _date(cls, v: str) -> str:
+        from datetime import date
+        try:
+            return date.fromisoformat(str(v)[:10]).isoformat()
+        except ValueError as exc:
+            raise ValueError("Datum im Format JJJJ-MM-TT angeben") from exc
+
+
+class TariffPeriod(BaseModel):
+    """Preis in ct/kWh, gültig ab Datum bis zum nächsten Eintrag."""
+    date: str
+    ct: float = Field(..., ge=-100, le=300)
+
+    _date = field_validator("date")(Investment._date.__func__)
+
+
+class EconomyConfig(BaseModel):
+    investments: list[Investment] = Field(default_factory=list)
+    # Stromtarif für die Wirtschaftlichkeit: leer = Preise aus „Strompreise“ (Link, fest, Börse)
+    import_prices: list[TariffPeriod] = Field(default_factory=list)
+    # Einspeisetarif: eigene Angabe, wird bewusst NICHT aus „Strompreise“ übernommen
+    export_prices: list[TariffPeriod] = Field(default_factory=list)
+    annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
+    benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
+    expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten
+    price_increase_pct: float = Field(0.0, ge=-10, le=20)  # Strompreisänderung je Jahr für die Prognose
+    lifetime_years: int = Field(20, ge=5, le=40)           # Betrachtungszeitraum
+
+
 class Config(BaseModel):
     site: SiteConfig = Field(default_factory=SiteConfig)
     pv_control: PvControlConfig = Field(default_factory=PvControlConfig)
@@ -289,6 +331,7 @@ class Config(BaseModel):
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
     prices: PriceConfig = Field(default_factory=PriceConfig)
+    economy: EconomyConfig = Field(default_factory=EconomyConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -307,7 +350,7 @@ class Config(BaseModel):
 SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
-    "prices": PriceConfig,
+    "prices": PriceConfig, "economy": EconomyConfig,
 }
 
 

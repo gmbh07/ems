@@ -298,6 +298,19 @@ Jeder Preis wird mit dem Tag gespeichert, ab dem er gilt; vergangene Tage behalt
 später nicht erreichbar ist. Fehlende Monate lassen sich unter „Preisverlauf“ nachtragen. Die Energie-Seite zeigt
 für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch und den Vorteil gegenüber „ohne Anlage“.
 
+**Wirtschaftlichkeit** (eigene Seite): Investitionen mit Datum, Art, Kosten und Förderung eintragen – die Erstanlage
+und jede spätere Erweiterung (Speicher, Wallbox, zweites PV-Feld …) als eigene Zeile; ein Datum in der Zukunft gilt
+als geplante Investition. Dazu laufende Kosten je Jahr, ein Vorteil aus der Zeit vor der Aufzeichnung, optional ein
+erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
+- **Stromtarif (Bezug):** eigene Preise mit „gültig ab“-Datum oder – ohne Eintrag – die Preise unter Strompreise.
+- **Einspeisetarif:** eigene Angabe laut Einspeisevertrag, ebenfalls mit Datum für Änderungen. Er wird bewusst
+  *nicht* aus „Strompreise“ übernommen; ohne Eintrag wird Einspeisung mit 0 ct bewertet (mit Hinweis).
+
+Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
+die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Amortisationsdatum,
+Rendite p. a. und internen Zinsfuß über den Betrachtungszeitraum, ein Diagramm Investition gegen Rückfluss und eine
+Tabelle je Jahr. Eine Erweiterung erhöht die Investitionslinie ab ihrem Datum und verschiebt die Amortisation.
+
 **Lastmanagement:** Am Zähler (Netzanschluss oder Unterverteilung) eine Grenze in W bzw. A je Phase eintragen und
 die Verbraucher über „Hängt hinter Zähler“ zuordnen. Bei Überlast werden Verbraucher mit der niedrigsten Priorität
 zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; abschaltbare Schalter aus

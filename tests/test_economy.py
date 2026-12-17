@@ -1,0 +1,104 @@
+"""Wirtschaftlichkeit: Amortisation und Rendite mit Erweiterungen."""
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from ems.config import EconomyConfig, Investment, TariffPeriod
+from ems.db import Database
+from ems.economy import calculate, irr
+
+TZ = "Europe/Vienna"
+
+
+def ts(day, hour=12):
+    return datetime.fromisoformat(f"{day}T{hour:02d}:00").replace(tzinfo=ZoneInfo(TZ)).timestamp()
+
+
+def price(key, t):
+    return 30.0 if key == "grid_import" else 8.0
+
+
+@pytest.fixture
+def db(tmp_path):
+    db = Database(str(tmp_path / "e.db"))
+    start = int(ts("2025-12-17", 12))
+    rows = []
+    for d in range(365):                                     # ein Jahr Messdaten, je Tag eine Stunde
+        b = start + d * 86400
+        rows += [("site:home", b, 10000.0), ("site:grid_import", b, 2000.0), ("site:pv", b, 11000.0),
+                 ("site:grid_export", b, 3000.0)]
+    db.executemany("INSERT INTO energy(key, bucket, wh) VALUES(?,?,?)", rows)
+    return db
+
+
+FEED = [TariffPeriod(date="2020-01-01", ct=8.0)]           # Einspeisetarif der Wirtschaftlichkeit
+DAY_BENEFIT = 10 * 0.30 - (2 * 0.30 - 3 * 0.08)              # ohne Anlage − Netto-Stromkosten = 2,64 €
+
+
+def test_no_investments(db):
+    assert calculate(db, EconomyConfig(), price, TZ, ts("2026-12-17"))["configured"] is False
+
+
+def test_payback_and_return_with_extension(db):
+    base = [Investment(date="2025-12-01", label="PV 10 kWp", category="pv", amount=8000, subsidy=1000)]
+    ext = Investment(date="2026-06-01", label="Speicher", category="battery", amount=3000)
+    now = ts("2026-12-17", 13)
+    r1 = calculate(db, EconomyConfig(investments=base, annual_costs=100, export_prices=FEED), price, TZ, now)
+    r2 = calculate(db, EconomyConfig(investments=[*base, ext], annual_costs=100, export_prices=FEED), price, TZ, now)
+    assert r1["invest_total"] == 7000 and r2["invest_total"] == 10000
+    assert r2["annual_benefit"] == pytest.approx(DAY_BENEFIT * 365, rel=0.01)
+    assert r2["measured_benefit"] == pytest.approx(DAY_BENEFIT * 365, rel=0.01)
+    assert r2["returned"] == pytest.approx(DAY_BENEFIT * 365 - 100 * 1.04, rel=0.02)
+    assert r2["roi_pct"] == pytest.approx(100 * (DAY_BENEFIT * 365 - 100) / 10000, rel=0.01)
+    # Erweiterung verschiebt die Amortisation nach hinten: ~ 7000/864 bzw. 10000/864 Jahre
+    assert r1["payback"]["years"] == pytest.approx(7000 / (DAY_BENEFIT * 365 - 100), abs=0.3)
+    assert r2["payback"]["years"] == pytest.approx(10000 / (DAY_BENEFIT * 365 - 100), abs=0.3)
+    assert r2["payback"]["reached"] is False and r2["irr_pct"] < r1["irr_pct"]
+    assert r2["profit_end"] == pytest.approx(20 * (DAY_BENEFIT * 365 - 100) - 10000, rel=0.03)
+    y2026 = next(y for y in r2["years"] if y["year"] == 2026)
+    assert y2026["invest"] == 3000 and y2026["benefit"] > 0
+    assert any("Erweiterung" in h for h in r2["hints"])          # Speicher erst ein halbes Jahr in den Daten
+
+
+def test_expected_benefit_price_increase_and_planned(db):
+    invs = [Investment(date="2025-12-01", amount=10000),
+            Investment(date="2027-06-01", label="Wallbox", category="wallbox", amount=1500)]
+    now = ts("2026-12-17", 13)
+    r = calculate(db, EconomyConfig(investments=invs, expected_benefit=1500), price, TZ, now)
+    assert r["annual_basis"] == "manuell eingetragen" and r["annual_benefit"] == 1500
+    assert r["invest_until_now"] == 10000 and r["invest_total"] == 11500
+    assert any("Geplante" in h for h in r["hints"])
+    faster = calculate(db, EconomyConfig(investments=invs, expected_benefit=1500, price_increase_pct=5),
+                       price, TZ, now)
+    assert faster["payback"]["years"] < r["payback"]["years"]
+
+
+def test_never_pays_back(db):
+    r = calculate(db, EconomyConfig(investments=[Investment(date="2025-12-01", amount=90000)], lifetime_years=10),
+                  price, TZ, ts("2026-12-17", 13))
+    assert r["payback"] is None and r["profit_end"] < 0 and r["amortized_pct"] < 2
+
+
+def test_irr():
+    assert irr([-1000] + [100] * 12) == pytest.approx(0.0292, abs=0.001)
+    assert irr([100, 100]) is None
+
+
+def test_own_tariffs_feed_in_not_taken_from_prices(db):
+    invs = [Investment(date="2025-12-01", amount=10000)]
+    now = ts("2026-12-17", 13)
+    # ohne eigenen Einspeisetarif: 0 ct, auch wenn „Strompreise“ 8 ct liefern würde
+    r = calculate(db, EconomyConfig(investments=invs), price, TZ, now)
+    assert r["tariffs"]["export_now"] == 0 and r["tariffs"]["import_source"] == "aus Strompreise"
+    assert r["measured_benefit"] == pytest.approx((10 * 0.30 - 2 * 0.30) * 365, rel=0.01)
+    assert any("Einspeisetarif" in h for h in r["hints"])
+    # eigener Stromtarif und Einspeisetarif, der sich zur Jahresmitte ändert
+    cfg = EconomyConfig(investments=invs, import_prices=[TariffPeriod(date="2025-01-01", ct=25.0)],
+                        export_prices=[TariffPeriod(date="2025-01-01", ct=10.0),
+                                       TariffPeriod(date="2026-06-17", ct=5.0)])
+    r = calculate(db, cfg, price, TZ, now)
+    assert r["tariffs"] == {"import_now": 25.0, "export_now": 5.0, "import_source": "eigener Tarif"}
+    days_hi = (date(2026, 6, 17) - date(2025, 12, 17)).days
+    exp = (days_hi * 3 * 0.10 + (365 - days_hi) * 3 * 0.05)
+    assert r["measured_benefit"] == pytest.approx((10 * 0.25 - 2 * 0.25) * 365 + exp, rel=0.01)

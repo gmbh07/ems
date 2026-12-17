@@ -141,7 +141,7 @@ function LineChart({ series, height = 260, unit = "W", range }) {
     const ts = [...new Set(series.flatMap(s => s.t))].sort((a, b) => a - b);
     const idx = new Map(ts.map((t, i) => [t, i]));
     const cols = series.map(s => { const a = new Array(ts.length).fill(null); s.t.forEach((t, i) => { a[idx.get(t)] = s.v[i]; }); return a; });
-    const fmt = (v) => v == null ? "–" : unit === "W" ? W(v) : `${nf1.format(v)} ${unit}`;
+    const fmt = (v) => v == null ? "–" : unit === "W" ? W(v) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`;
     const axis = { stroke: cssVar("--text-2"), grid: { stroke: cssVar("--grid"), width: 1 }, ticks: { stroke: cssVar("--grid"), width: 1 } };
     const opts = {
       width, height,
@@ -149,9 +149,9 @@ function LineChart({ series, height = 260, unit = "W", range }) {
       legend: { live: true },
       scales: { x: { time: true, ...(range ? { range: () => [range[0] / 1000, range[1] / 1000] } : {}) } },
       axes: [{ ...axis, values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min) || 1;
-        return vals.map(v => { const d = new Date(v * 1000); return span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : `${nf1.format(v)} ${unit}`) }],
-      series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
-        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: 2, spanGaps: false, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
+        return vals.map(v => { const d = new Date(v * 1000); return span > 800 * 86400 ? String(d.getFullYear()) : span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`) }],
+      series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : unit === "€" ? new Date(v * 1000).toLocaleDateString("de-DE", { month: "2-digit", year: "numeric" }) : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
+        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: false, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
     };
     plot.current?.destroy();
     plot.current = new uPlot(opts, [ts, ...cols], ref.current);
@@ -316,6 +316,13 @@ const SETTINGS = {
     ["grid_charge_max_price_ct", "… oder wenn Preis höchstens", "num", { unit: "ct/kWh", show: d => d.mode === "self_consumption" && d.tariff?.startsWith("awattar") }],
     ["grid_charge_target_soc", "Netzladen bis SOC", "num", { unit: "%", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
     ["grid_charge_power_w", "Ladeleistung aus dem Netz", "num", { unit: "W", show: d => d.mode === "self_consumption" && d.tariff && d.tariff !== "none" }],
+  ] },
+  economy: { title: "Investitionen und Annahmen", fields: [
+    ["annual_costs", "Laufende Kosten je Jahr", "num", { unit: "€", help: "Wartung, Versicherung, Zählermiete, Rücklage für Wechselrichter …", nullable: false }],
+    ["benefit_before", "Vorteil vor der Aufzeichnung", "num", { unit: "€", help: "Ersparnis aus der Zeit, bevor das EMS gemessen hat (z. B. aus einem früheren Portal)", nullable: false }],
+    ["expected_benefit", "Erwarteter Vorteil je Jahr", "num", { unit: "€", help: "leer = aus den Messdaten der letzten 365 Tage; sinnvoll nach einer Erweiterung oder im ersten Jahr" }],
+    ["price_increase_pct", "Strompreisänderung je Jahr", "num", { unit: "%", help: "für die Prognose, z. B. 2", nullable: false }],
+    ["lifetime_years", "Betrachtungszeitraum", "num", { unit: "Jahre", help: "üblich 20–25 Jahre", nullable: false }],
   ] },
   prices: { title: "Strompreise (Kosten- und Ersparnisrechnung)", fields: [
     ["grid_import.source", "Bezug: Quelle", "sel", { options: [["fixed", "Fester Preis"], ["url", "Link zur Tarifseite (wird regelmäßig geprüft)"], ["spot", "Börsenpreis je Stunde (aWATTar)"]] }],
@@ -870,6 +877,91 @@ function Control() {
 
 const PRICE_NAME = { grid_import: "Bezug", grid_export: "Einspeisung" };
 
+// ====================================================================== Wirtschaftlichkeit
+const INVEST_CAT = { pv: "PV-Anlage", battery: "Speicher", ems: "EMS / Steuerung", wallbox: "Wallbox", heatpump: "Wärmepumpe", heater: "Heizstab", other: "Sonstiges" };
+const fmtDate = (d) => d ? new Date(d + "T00:00").toLocaleDateString("de-DE") : "–";
+const eur0 = (v, cur = "€") => v == null ? "–" : `${nf0.format(v)} ${cur}`;
+
+function InvestEditor({ list, onChange }) {
+  const upd = (i, k, v) => onChange(list.map((x, j) => j === i ? { ...x, [k]: v } : x));
+  const add = () => onChange([...list, { date: new Date().toISOString().slice(0, 10), label: "", category: list.length ? "other" : "pv", amount: 0, subsidy: 0 }]);
+  const sum = list.reduce((a, x) => a + (Number(x.amount) || 0) - (Number(x.subsidy) || 0), 0);
+  return html`<h3 class="small" style="margin-top:12px">Investitionen</h3>
+    <p class="muted small">Erstanlage und jede spätere Erweiterung als eigene Zeile mit Datum (Inbetriebnahme bzw. Kauf). Ein Datum in der Zukunft gilt als geplante Investition.</p>
+    <div class="scroll"><table><thead><tr><th>Datum</th><th>Bezeichnung</th><th>Art</th><th class="r">Kosten</th><th class="r">Förderung</th><th></th></tr></thead><tbody>
+      ${list.map((x, i) => html`<tr>
+        <td><input type="date" aria-label="Datum" value=${x.date} onInput=${e => upd(i, "date", e.target.value)} /></td>
+        <td><input aria-label="Bezeichnung" value=${x.label} placeholder="z. B. PV 10 kWp" onInput=${e => upd(i, "label", e.target.value)} /></td>
+        <td><select aria-label="Art" value=${x.category} onChange=${e => upd(i, "category", e.target.value)}>${Object.entries(INVEST_CAT).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
+        <td class="r"><input type="number" aria-label="Kosten" style="width:8em" min="0" step="any" value=${x.amount} onInput=${e => upd(i, "amount", Number(e.target.value) || 0)} /></td>
+        <td class="r"><input type="number" aria-label="Förderung" style="width:7em" min="0" step="any" value=${x.subsidy} onInput=${e => upd(i, "subsidy", Number(e.target.value) || 0)} /></td>
+        <td class="r"><button class="ghost small" title="Zeile löschen" onClick=${() => onChange(list.filter((_, j) => j !== i))}>✕</button></td></tr>`)}
+      ${list.length > 0 && html`<tr><td colspan="3"><strong>Summe nach Förderung</strong></td><td class="r" colspan="2"><strong>${money(sum)}</strong></td><td></td></tr>`}
+    </tbody></table></div>
+    <div class="row" style="margin:8px 0"><button onClick=${add}>+ Investition / Erweiterung</button></div>`;
+}
+
+// Tarif mit Preisänderungen: jede Zeile gilt ab Datum bis zur nächsten
+function TariffEditor({ title, help, list, onChange, fallback }) {
+  const upd = (i, k, v) => onChange(list.map((x, j) => j === i ? { ...x, [k]: v } : x));
+  const add = () => onChange([...list, { date: list.length ? new Date().toISOString().slice(0, 10) : "2000-01-01", ct: list.at(-1)?.ct ?? 0 }]);
+  return html`<h3 class="small" style="margin-top:12px">${title}</h3><p class="muted small">${help}</p>
+    ${fallback && !list.length ? html`<p class="small">${fallback}</p>` : html`<table><thead><tr><th>gültig ab</th><th class="r">ct/kWh</th><th></th></tr></thead><tbody>
+      ${[...list].map((x, i) => html`<tr><td><input type="date" aria-label="gültig ab" value=${x.date} onInput=${e => upd(i, "date", e.target.value)} /></td>
+        <td class="r"><input type="number" aria-label="ct/kWh" style="width:7em" step="any" value=${x.ct} onInput=${e => upd(i, "ct", Number(String(e.target.value).replace(",", ".")) || 0)} /></td>
+        <td class="r"><button class="ghost small" title="Zeile löschen" onClick=${() => onChange(list.filter((_, j) => j !== i))}>✕</button></td></tr>`)}
+      ${!list.length && html`<tr><td colspan="3" class="muted small">noch kein Tarif eingetragen</td></tr>`}</tbody></table>`}
+    <div class="row" style="margin:8px 0"><button onClick=${add}>${list.length ? "+ Preisänderung" : fallback ? "Eigenen Tarif eintragen" : "+ Tarif eintragen"}</button></div>`;
+}
+
+function Economy({ user }) {
+  const admin = user.role === "admin";
+  const [e, reload] = usePoll(() => api("/api/economy"), 300000);
+  const [s, reloadS] = usePoll(() => admin ? api("/api/settings") : Promise.resolve(null), 0);
+  const chart = useMemo(() => {
+    if (!e?.configured) return [];
+    const past = e.months.filter(m => !m.future), fut = e.months.filter((m, i) => m.future || i === past.length - 1);
+    return [
+      { key: "inv", label: "Investition (kumuliert)", color: cssVar("--s8"), t: e.months.map(m => m.ts), v: e.months.map(m => m.cum_invest) },
+      { key: "ret", label: "Rückfluss gemessen", color: cssVar("--s3"), t: past.map(m => m.ts), v: past.map(m => m.cum_return) },
+      { key: "prog", label: "Rückfluss Prognose", color: cssVar("--s3"), dash: [6, 5], t: fut.map(m => m.ts), v: fut.map(m => m.cum_return) },
+    ];
+  }, [e]);
+  const onSaved = () => { reloadS(); reload(); };
+  const cur = e?.currency || "€";
+  return html`<h1>Wirtschaftlichkeit</h1>
+    ${!e ? html`<p class="muted">Lade …</p>` : !e.configured ? html`<div class="card"><p>Noch keine Investitionen erfasst. ${admin ? "Unten die Kosten der Anlage eintragen – Amortisation und Rendite werden dann aus den gemessenen Ersparnissen berechnet." : "Ein Administrator kann die Investitionen eintragen."}</p></div>` : html`
+    <div class="tiles">
+      <div class="tile"><div class="label">Investition</div><div class="value">${eur0(e.invest_total, cur)}</div><div class="sub">${e.invest_until_now !== e.invest_total ? `bis heute ${money(e.invest_until_now, cur)}, Rest geplant` : "nach Abzug der Förderungen"}</div></div>
+      <div class="tile"><div class="label">Rückfluss bis heute</div><div class="value">${eur0(e.returned, cur)}</div><div class="sub">${e.amortized_pct != null ? `${nf1.format(e.amortized_pct)} % amortisiert` : ""}</div>
+        ${e.amortized_pct != null && html`<div class="meter" role="meter" aria-valuenow=${e.amortized_pct} aria-valuemin="0" aria-valuemax="100" aria-label="Anteil amortisiert"><div style=${`width:${Math.max(0, Math.min(100, e.amortized_pct))}%`}></div></div>`}</div>
+      <div class="tile"><div class="label">Amortisation</div><div class="value">${e.payback ? fmtDate(e.payback.date) : "nicht im Zeitraum"}</div><div class="sub">${e.payback ? `${e.payback.reached ? "erreicht – " : ""}nach ${nf1.format(e.payback.years)} Jahren ab ${fmtDate(e.first)}` : `innerhalb von ${s?.economy?.lifetime_years ?? ""} Jahren nicht erreicht`}</div></div>
+      <div class="tile"><div class="label">Vorteil je Jahr</div><div class="value">${eur0(e.annual_benefit, cur)}</div><div class="sub">${e.annual_basis || "keine Prognose"}${e.annual_net != null ? ` · nach laufenden Kosten ${money(e.annual_net, cur)}` : ""}</div></div>
+      <div class="tile"><div class="label">Rendite p. a.</div><div class="value">${e.roi_pct != null ? `${nf1.format(e.roi_pct)} %` : "–"}</div><div class="sub">Jahresvorteil ÷ Investition${e.irr_pct != null ? ` · interner Zinsfuß ${nf1.format(e.irr_pct)} %` : ""}</div></div>
+      <div class="tile"><div class="label">Ergebnis am Ende</div><div class="value">${eur0(e.profit_end, cur)}</div><div class="sub">bis ${fmtDate(e.end)} (Vorteil − Kosten − Investition)</div></div>
+    </div>
+    <p class="muted small">Stromtarif aktuell ${nf2.format(e.tariffs.import_now)} ct/kWh (${e.tariffs.import_source}) · Einspeisetarif ${nf2.format(e.tariffs.export_now)} ct/kWh</p>
+    ${e.hints.map(h => html`<div class="alert warn">${h}</div>`)}
+    <div class="card"><h2>Amortisationsverlauf</h2><${LineChart} series=${chart} unit="€" height=${280} />
+      <p class="muted small">Die Anlage ist amortisiert, wo der Rückfluss (Vorteil − laufende Kosten) die Investitionslinie kreuzt. Erweiterungen erhöhen die Investitionslinie zu ihrem Datum.</p></div>
+    <details class="card"><summary>Tabelle je Jahr</summary><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">Investition</th><th class="r">Vorteil gemessen</th><th class="r">Vorteil Prognose</th><th class="r">Lauf. Kosten</th><th class="r">Saldo kumuliert</th></tr></thead><tbody>
+      ${e.years.map(y => html`<tr><td>${y.year}${y.future ? html` <span class="muted small">Prognose</span>` : ""}</td><td class="r">${y.invest ? money(y.invest, cur) : "–"}</td><td class="r">${y.benefit ? money(y.benefit, cur) : "–"}</td><td class="r">${y.projected ? money(y.projected, cur) : "–"}</td><td class="r">${y.costs ? money(y.costs, cur) : "–"}</td>
+        <td class="r" style=${y.cum >= 0 ? "color:var(--good-text)" : ""}>${money(y.cum, cur)}</td></tr>`)}
+    </tbody></table></div></details>`}
+    ${admin && s && html`<${SettingsCard} section="economy" data=${s.economy} onSaved=${onSaved}
+      extra=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
+        <div class="grid g2">
+          <div><${TariffEditor} title="Stromtarif (Bezug)" list=${d.import_prices} onChange=${l => setD({ ...d, import_prices: l })}
+            help="Preis je kWh brutto inkl. Netzkosten und Abgaben. Ohne eigene Angabe gelten die Preise unter Regelung → Strompreise (Link, fest oder Börse)."
+            fallback="Es gelten die Preise unter Regelung → Strompreise." /></div>
+          <div><${TariffEditor} title="Einspeisetarif" list=${d.export_prices} onChange=${l => setD({ ...d, export_prices: l })}
+            help="Vergütung je eingespeister kWh laut Einspeisevertrag – eigene Angabe nur für die Wirtschaftlichkeit, wird nicht aus Regelung → Strompreise übernommen. Bei Änderungen eine Zeile mit neuem Datum ergänzen." /></div>
+        </div>`} />`}
+      <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit dem Stromtarif und dem Einspeisetarif dieser Seite; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier.
+        Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
+        <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;
+}
+
 // Tarifseite mit mehreren Preisen: alle gefundenen Preise anzeigen, der Anwender wählt seinen Tarif
 function PricePicker({ name, src, onPick }) {
   const [res, setRes] = useState(null);
@@ -1093,7 +1185,7 @@ function PasswordDialog({ onClose }) {
 }
 
 const PAGES = [
-  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["history", "Verlauf", "∿", History, false],
+  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["system", "System", "⛭", System, true],
 ];
