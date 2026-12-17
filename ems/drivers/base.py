@@ -35,7 +35,7 @@ CANONICAL = (
     "rated_power", "max_charge_w", "max_discharge_w", "temperature",
     "energy_total_wh", "energy_import_wh", "energy_export_wh",
     "current_l1", "current_l2", "current_l3", "voltage_l1", "voltage_l2", "voltage_l3",
-    "power_l1", "power_l2", "power_l3", "frequency",
+    "power_l1", "power_l2", "power_l3", "frequency", "reactive_power", "power_factor",
     "status", "enabled", "phases", "max_current", "session_energy_wh",
     # Speicherdetails (Hybrid-Wechselrichter / BMS), soweit das Gerät sie liefert
     "battery_voltage", "battery_current", "battery_temperature", "battery_soh",

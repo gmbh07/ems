@@ -296,3 +296,23 @@ async def test_shrdzm_only_net_power_and_missing_keys():
     assert v["grid_power"] == pytest.approx(1250)
     assert v["energy_import_wh"] is None and v["voltage_l1"] is None and "power_factor" not in v
     await drv.close()
+
+
+async def test_shrdzm_modbus_profile():
+    h = {0: 1}
+    for addr, val, t in ((1, 0, "u32"), (3, 468, "u32"), (5, -468, "i32"), (7, 4311687, "u32"),
+                         (9, 20986675, "u32"), (11, 237600, "i32"), (13, 235200, "i32"), (15, 237500, "i32"),
+                         (17, 2440, "i32"), (19, 2700, "i32"), (21, 1850, "i32"), (23, 0, "u32"), (25, 120, "u32")):
+        for i, r in enumerate(encode(val, t, "little")):
+            h[addr + i] = r
+    conn = FakeConn(h)
+    drv = ProfileDriver(conn, 1, {}, load_profile(find_profile("shrdzm_modbus")))
+    v = await drv.read()
+    assert v["grid_power"] == pytest.approx(-468) and v["energy_export_wh"] == pytest.approx(20986675)
+    assert v["voltage_l1"] == pytest.approx(237.6) and v["current_l3"] == pytest.approx(1.85)
+    assert v["reactive_power"] == pytest.approx(-120)
+    conn.holding[0] = 0                     # Modul hat (noch) keine gültigen Daten
+    v = await drv.read()
+    assert v["grid_power"] is None and v["voltage_l1"] is None
+    c = {e["id"]: e for e in catalog()}
+    assert "shrdzm_http" in c["shrdzm_modbus"]["alternatives"]

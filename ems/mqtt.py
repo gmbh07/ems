@@ -69,6 +69,8 @@ METRICS: dict[str, tuple] = {
     "power_l2": ("Leistung L2", *POWER, None),
     "power_l3": ("Leistung L3", *POWER, None),
     "frequency": ("Frequenz", "Hz", "frequency", "measurement", None),
+    "reactive_power": ("Blindleistung", "var", "reactive_power", "measurement", None),
+    "power_factor": ("Leistungsfaktor", None, "power_factor", "measurement", None),
     "max_current": ("Ladestrom", "A", "current", "measurement", None),
     "phases": ("Phasen", None, None, "measurement", None),
     "status": ("Status", None, None, None, "diagnostic"),

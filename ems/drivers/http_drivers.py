@@ -376,7 +376,7 @@ HTTP_DRIVERS = {
                                   "relay2_channel": {"label": "Kanal für SG-Ready-Kontakt 2", "default": 1, "type": "int"}},
                        "hint": "Zweikanaliger Shelly (z. B. Plus 2PM, Pro 2) mit potenzialfreien Kontakten an den "
                                "SG-Ready-Eingängen der Wärmepumpe. Zustände: 1 Sperre, 2 Normal, 3 Empfehlung, 4 Befehl."},
-    "shrdzm_http": {"cls": ShrdzmMeter, "name": "SHRDZM Smartmeter-Modul (REST)", "vendor": "SHRDZM",
+    "shrdzm_http": {"cls": ShrdzmMeter, "name": "SHRDZM Smartmeter-Modul (REST)", "vendor": "SHRDZM", "group": "shrdzm",
                     "kind": "meter", "port": 80, "verified": False,
                     "source": "SHRDZM REST-Schnittstelle /getLastData (OBIS-Kennzahlen)",
                     "params": {"user": {"label": "Benutzer (wie im SHRDZM-Webinterface)", "type": "str",

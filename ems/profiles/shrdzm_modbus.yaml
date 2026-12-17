@@ -1,0 +1,37 @@
+# SHRDZM Smartmeter-Modul über Modbus TCP (Holding-Register ab 0x0000).
+# Laut Registertabelle des Herstellers: 32-Bit-Werte mit niederwertigem Wort zuerst (word_order little).
+name: SHRDZM Smartmeter-Modul (Modbus TCP)
+group: shrdzm
+vendor: SHRDZM
+kind: meter
+verified: false
+source: "SHRDZM Modbus-Registertabelle (Holding-Register 0x0000–0x001A)"
+hint: "Modbus TCP im Webinterface des SHRDZM-Moduls aktivieren, Port 502. Rolle „Netzanschlusspunkt“ wählen. Spannungen und Ströme liefert nur ein Teil der Smart Meter. Solange das Modul keine gültigen Daten hat (Register 0 = 0), bleiben alle Werte leer."
+defaults: {unit_id: 1, port: 502, word_order: little}
+points:
+  valid:     {addr: 0x0000, type: u16}
+  p_import:  {addr: 0x0001, type: u32}    # W
+  p_export:  {addr: 0x0003, type: u32}    # W
+  p_sum:     {addr: 0x0005, type: i32}    # W, + = Bezug
+  e_import:  {addr: 0x0007, type: u32}    # Wh
+  e_export:  {addr: 0x0009, type: u32}    # Wh
+  u1:        {addr: 0x000B, type: i32, scale: 0.001}   # mV → V
+  u2:        {addr: 0x000D, type: i32, scale: 0.001}
+  u3:        {addr: 0x000F, type: i32, scale: 0.001}
+  i1:        {addr: 0x0011, type: i32, scale: 0.001}   # mA → A
+  i2:        {addr: 0x0013, type: i32, scale: 0.001}
+  i3:        {addr: 0x0015, type: i32, scale: 0.001}
+  q_import:  {addr: 0x0017, type: u32}    # var
+  q_export:  {addr: 0x0019, type: u32}    # var
+values:
+  power: "p_sum if valid == 1 else None"
+  grid_power: "p_sum if valid == 1 else None"
+  energy_import_wh: "e_import if valid == 1 and e_import > 0 else None"
+  energy_export_wh: "e_export if valid == 1 else None"
+  voltage_l1: "u1 if valid == 1 and u1 > 0 else None"
+  voltage_l2: "u2 if valid == 1 and u2 > 0 else None"
+  voltage_l3: "u3 if valid == 1 and u3 > 0 else None"
+  current_l1: "i1 if valid == 1 else None"
+  current_l2: "i2 if valid == 1 else None"
+  current_l3: "i3 if valid == 1 else None"
+  reactive_power: "q_import - q_export if valid == 1 else None"

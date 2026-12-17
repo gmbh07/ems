@@ -135,6 +135,11 @@ und dort werden Werte angezeigt. Rolle *Netzanschlusspunkt* wählen.
 | 31.7.0 / 51.7.0 / 71.7.0 | Strom L1–L3 |
 | 13.7.0 | Leistungsfaktor |
 
+Alternativ über **Modbus TCP** (Eintrag *SHRDZM · Smartmeter-Modul (Modbus TCP)*, Port 502, Unit-ID 1; Modbus im
+Webinterface des Moduls aktivieren). Holding-Register ab 0: 0 Gültigkeit, 1/3 Bezug/Einspeisung W, 5 Summe W
+(vorzeichenbehaftet), 7/9 Zählerstände Wh, 11–16 Spannungen in mV, 17–22 Ströme in mA, 23/25 Blindleistung var –
+jeweils 32 Bit, niederwertiges Wort zuerst. Meldet Register 0 „ungültig“, bleiben alle Werte leer.
+
 Welche Kennzahlen vorkommen, hängt vom Zähler ab; fehlende bleiben leer. Smart Meter liefern nur alle paar Sekunden
 neue Werte, die Regelung ist damit entsprechend träger als mit einem eigenen Modbus-Zähler.
 
