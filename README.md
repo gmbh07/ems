@@ -48,7 +48,7 @@ Prometheus `/metrics`
 
 | Typ | Geräte |
 |---|---|
-| Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, Victron GX, Deye/Sunsynk |
+| Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, **Solinteg MHT/MHS/Integ ONE** (GEN3, auch M-TEC/Wattsonic), Victron GX, Deye/Sunsynk |
 | Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM |
 | Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, Phoenix Contact EM-CP, Heidelberg (über Gateway), go-eCharger (HTTP) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
@@ -141,6 +141,7 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
    - Fronius: Modbus TCP und „Wechselrichter-Steuerung über Modbus“ aktivieren.
    - SMA: Netzsystemdienste auf „Wirkleistungsvorgabe über Kommunikation“ stellen.
    - Huawei: Zugriff „uneingeschränkt“ einstellen.
+   - Solinteg: per LAN mit Unit-ID 255; über RS485 einen Modbus-TCP-Gateway (9600 8N1) mit der Display-Adresse. Bei Batterievorgabe schaltet das EMS in den Modus „EMS Batteriesteuerung“ und beim Beenden zurück auf „General“.
    - Alfen: Active Load Balancing auf „Energy Management System“ stellen.
 4. **Konflikte vermeiden**: Herstellereigene Überschussregelungen abschalten oder nur als Rückfallebene nutzen
    (Ohmpilot-Regelung im Fronius-WR, Einspeisebegrenzung im WR, Lastmanagement der Wallbox).

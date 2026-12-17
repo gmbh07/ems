@@ -1,0 +1,86 @@
+# Solinteg MHT / MHS / Integ ONE (Hybrid, GEN3) – baugleich u. a. M-TEC, Wattsonic GEN3, Sunways STH
+# Anbindung: LAN-Port des Wechselrichters (Modbus TCP, Unit 255) oder RS485 (9600 8N1) über
+# einen Modbus-TCP-Gateway (dann die am Display eingestellte Modbus-Adresse als Unit-ID).
+# Vorzeichen laut Protokoll: Zähler 11000 + = Einspeisung, Batterie 30258 + = Entladen.
+name: MHT/MHS/Integ ONE (Hybrid, GEN3)
+vendor: Solinteg
+kind: hybrid
+verified: false
+source: "Solinteg Modbus-Protokoll V00.02 (MHT 25–50K) und evcc solinteg-gen3"
+hint: "LAN: Unit-ID 255. RS485: Modbus-TCP-Gateway (9600 8N1) und die Adresse vom Display. Nennleistung ggf. im Assistenten eintragen."
+defaults:
+  unit_id: 255
+  port: 502
+  word_order: big
+  request_delay_ms: 50
+params:
+  max_ac_w:
+    label: "Max. AC-Leistung im Batteriesteuerbetrieb (W)"
+    type: int
+    default: 30000
+    help: "Ober-/Untergrenze der AC-Leistung, solange das EMS die Batterie vorgibt (Register 50208/50209)."
+  release_mode:
+    label: "Betriebsart bei Freigabe"
+    type: int
+    default: 257
+    help: "257 = General (Eigenverbrauch), 258 = Economic, 259 = UPS. Wird gesetzt, wenn das EMS die Batterie freigibt."
+points:
+  model:         {addr: 10008, type: u16}
+  run_status:    {addr: 10105, type: u16, separate: true}   # 0 Warten, 1 Selbsttest, 2 Netz, 3 Fehler, 4 Update, 5 Inselbetrieb
+  meter_pa:      {addr: 10994, type: i32}                   # Zähler Phase A, W (+ = Einspeisung)
+  meter_pb:      {addr: 10996, type: i32}
+  meter_pc:      {addr: 10998, type: i32}
+  meter_p:       {addr: 11000, type: i32}                   # Zähler gesamt, W (+ = Einspeisung)
+  u_a:           {addr: 11009, type: u16, scale: 0.1}
+  i_a:           {addr: 11010, type: u16, scale: 0.1}
+  u_b:           {addr: 11011, type: u16, scale: 0.1}
+  i_b:           {addr: 11012, type: u16, scale: 0.1}
+  u_c:           {addr: 11013, type: u16, scale: 0.1}
+  i_c:           {addr: 11014, type: u16, scale: 0.1}
+  freq:          {addr: 11015, type: u16, scale: 0.01}
+  p_ac:          {addr: 11016, type: i32}                   # AC-Leistung, W (+ = Abgabe)
+  e_total:       {addr: 11020, type: u32, scale: 100}       # kWh/10 -> Wh
+  p_pv:          {addr: 11028, type: u32}                   # PV gesamt, W
+  temp:          {addr: 11032, type: i16, scale: 0.1}
+  batt_p:        {addr: 30258, type: i32}                   # W (+ = Entladen)
+  e_export:      {addr: 31102, type: u32, scale: 100}       # Netz eingespeist gesamt, kWh/10 -> Wh
+  e_import:      {addr: 31104, type: u32, scale: 100}       # Netz bezogen gesamt
+  soc:           {addr: 33000, type: u16, scale: 0.01}
+values:
+  pv_power: p_pv
+  ac_power: p_ac
+  grid_power: "-meter_p"
+  power_l1: "-meter_pa"
+  power_l2: "-meter_pb"
+  power_l3: "-meter_pc"
+  battery_power: "-batt_p"
+  battery_soc: soc
+  temperature: temp
+  energy_total_wh: e_total
+  energy_import_wh: e_import
+  energy_export_wh: e_export
+  voltage_l1: u_a
+  voltage_l2: u_b
+  voltage_l3: u_c
+  current_l1: i_a
+  current_l2: i_b
+  current_l3: i_c
+  frequency: freq
+  status: run_status
+controls:
+  battery_power:
+    # EMS_BattCtrlMode (0x0303): Pbat in 10 W (negativ = Laden), AC-Grenzen in 10 W, Priorität 0 = PV.
+    # Kein Watchdog im Protokoll dokumentiert: Beim Beenden setzt das EMS die Betriebsart zurück,
+    # bei einem Absturz bleibt die letzte Vorgabe aktiv.
+    write:
+      - {addr: 50207, type: i16, value: "clamp(round(-watts / 10), -32000, 32000)"}
+      - {addr: 50208, type: i16, value: "clamp(round(max_ac_w / 10), 0, 32000)"}
+      - {addr: 50209, type: i16, value: "clamp(round(-max_ac_w / 10), -32000, 0)"}
+      - {addr: 50210, type: u16, value: 0}
+      - {addr: 50000, type: u16, value: 771}
+    release:
+      - {addr: 50000, type: u16, value: release_mode}
+    refresh_s: 30
+discovery:
+  # Modellcode: High-Byte = Typ (30–32 MHT/MHS, 40–42 Integ ONE)
+  - {port: 502, unit_ids: [255, 1], read: {addr: 10008, type: u16}, match: "(value >= 7680 and value < 8448) or (value >= 10240 and value < 11008)"}
