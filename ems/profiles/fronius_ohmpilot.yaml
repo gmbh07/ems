@@ -1,12 +1,15 @@
 # Fronius Ohmpilot – Modbus TCP
 # Registerkarte: Community-Dokumentation "Ohmpilot_Register_Map" (vom Anwender bereitgestellt), 0-basierte Adressen.
-# Leistungsvorgabe über "Controller output" (40599, int32, W). Experimentell – bitte an der Anlage prüfen.
+# Leistungsvorgabe über "Controller output" (40599, int32, W, FC16).
+# Wie bei einer im Loxone-Forum gezeigten, funktionierenden Konfiguration wird
+# zusätzlich die Unixzeit (40399, u64, FC16) geschrieben und beides alle 5 s
+# wiederholt. Lesen: Leistung 40800 (u32, W). Wortreihenfolge: High-Word zuerst.
 name: Fronius Ohmpilot (Modbus TCP)
 vendor: Fronius
 kind: heater
 verified: false
 source: "Ohmpilot Register Map (Community, vom Anwender bereitgestellt)"
-hint: "Leistungsvorgabe über Register 40599 ist experimentell. Unit-ID am Gerät prüfen. Läuft parallel ein Fronius-Wechselrichter mit Ohmpilot-Regelung, dort die Eigenregelung deaktivieren."
+hint: "Leistungsvorgabe über Register 40599 (mit Unixzeit in 40399) ist von Anwendern erprobt, aber nicht vom Hersteller dokumentiert. Unit-ID am Gerät prüfen. Läuft parallel ein Fronius-Wechselrichter mit Ohmpilot-Regelung, dort die Eigenregelung deaktivieren."
 defaults: {unit_id: 1, port: 502, word_order: big}
 points:
   model:       {addr: 40009, type: str, count: 10, separate: true}
@@ -28,9 +31,11 @@ values:
 controls:
   power:
     write:
-      - {addr: 40599, type: i32, value: "max(0, watts)"}
+      - {addr: 40399, type: u64, value: unixtime, fc: 16}
+      - {addr: 40599, type: i32, value: "max(0, watts)", fc: 16}
     release:
-      - {addr: 40599, type: i32, value: 0}
-    refresh_s: 10
+      - {addr: 40399, type: u64, value: unixtime, fc: 16}
+      - {addr: 40599, type: i32, value: 0, fc: 16}
+    refresh_s: 5
 discovery:
   - {port: 502, unit_ids: [1], read: {addr: 40009, type: str, count: 10}, match: "contains(value, 'ohmpilot')"}

@@ -18,6 +18,7 @@ Profilformat (siehe ems/profiles/*.yaml):
       write:   [{addr: .., type: u16, value: "<Ausdruck>", when: "<Bedingung>", fc: 16|6|coil}]
       release: [...]
       refresh_s: 0              # zyklisch neu schreiben (Watchdog mancher Geräte)
+      # In Ausdrücken steht zusätzlich "unixtime" (Sekunden seit 1970) zur Verfügung.
   phase_switch: true            # Wallbox kann 1-/3-phasig umschalten
   discovery:                    # Erkennung bei der automatischen Suche
     - {port: 502, unit_ids: [1], read: {addr: .., type: .., fc: ..}, match: "<Ausdruck mit value>"}
@@ -29,6 +30,7 @@ charge: enabled, amps, phases | power: watts | switch: on – plus alle gelesene
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 import yaml
@@ -232,6 +234,7 @@ class ProfileDriver(Driver):
             extra["enabled"] = 1 if extra.get("enabled") else 0
         if name == "switch" and params is not None:
             extra["on"] = 1 if extra.get("on") else 0
+        extra["unixtime"] = int(time.time())
         steps = ctl.get("release") if params is None else ctl.get("write")
         await self._run_steps(steps or [], self._env(extra))
 

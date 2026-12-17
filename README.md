@@ -56,7 +56,9 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 Alle Herstellerprofile außer dem Simulator sind **noch nicht am echten Gerät bestätigt** (Hinweis in der Oberfläche).
 Die Registerkarten stammen aus Herstellerdokumentationen sowie aus evcc und mbmd. Firmware-Stände unterscheiden sich.
 Vor dem Freischalten der Steuerung deshalb mit der aktuellen Modbus-Dokumentation abgleichen.
-Die Leistungsvorgabe des **Fronius Ohmpilot** über Register 40599 ist experimentell.
+Der **Fronius Ohmpilot** wird wie in einer von Anwendern erprobten Loxone-Konfiguration angesteuert: Leistungsvorgabe
+in Register 40599 (int32, W) plus aktuelle Unixzeit in 40399 (uint64), beides per FC16 und alle 5 s wiederholt.
+Vom Hersteller ist das nicht dokumentiert. Eine parallele Ohmpilot-Regelung durch den Fronius-WR muss aus sein.
 
 ## Installation auf Proxmox (automatisch, mit Menü)
 
