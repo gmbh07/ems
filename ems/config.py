@@ -175,6 +175,9 @@ class MqttConfig(BaseModel):
     password: str | None = None
     topic_prefix: str = "ems"
     publish_interval_s: float = 5.0
+    ha_discovery: bool = True            # Home Assistant: Entitäten automatisch anlegen (MQTT Discovery)
+    ha_prefix: str = "homeassistant"     # Discovery-Präfix in Home Assistant
+    ha_setpoints_expire: bool = False    # Vorgaben aus HA verfallen wie andere externe Vorgaben (Timeout)
 
 
 class NotifyConfig(BaseModel):

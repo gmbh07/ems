@@ -41,7 +41,8 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 - Herstellerunabhängige Aufteilung, Failsafe bei Ausfall des Netzzählers, Verfall externer Vorgaben,
   Freigabe aller Vorgaben beim Beenden
 
-**Schnittstellen:** REST-API mit API-Key (`/api/docs`), MQTT, Prometheus `/metrics`
+**Schnittstellen:** Home Assistant (MQTT Discovery, Werte und Vorgaben), REST-API mit API-Key (`/api/docs`), MQTT,
+Prometheus `/metrics`
 
 ## Unterstützte Geräte
 
@@ -147,7 +148,53 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
 
-## Externe Vorgaben (Direktvermarkter, Home Assistant, Node-RED …)
+## Home Assistant
+
+Das EMS meldet sich per **MQTT Discovery** in Home Assistant an – ohne YAML und ohne eigene Integration.
+
+1. In Home Assistant das Add-on **Mosquitto broker** installieren und starten, unter *Einstellungen → Personen*
+   einen Benutzer für das EMS anlegen (oder einen vorhandenen MQTT-Benutzer verwenden).
+2. *Einstellungen → Geräte & Dienste*: die Integration **MQTT** einrichten (wird meist automatisch vorgeschlagen).
+3. In der EMS-Oberfläche unter **System → MQTT / Home Assistant**: MQTT aktivieren, als Broker die IP-Adresse von
+   Home Assistant, Port 1883, Benutzer und Passwort eintragen, speichern. Die Karte zeigt „verbunden · N Entitäten“.
+
+In Home Assistant erscheinen dann ein Gerät **EMS <Anlagenname>** und darunter jedes EMS-Gerät:
+
+| Bereich | Entitäten |
+|---|---|
+| Anlage | Netz-, PV-, Speicher-, Haus-, Wallbox- und Heizstab-Leistung, Ladestand, PV-Überschuss, aktuelle Vorgaben |
+| Energie-Dashboard | Zählerstände (kWh, `total_increasing`) für Netzbezug, Einspeisung, PV, Speicher geladen/entladen, Haus, Wallboxen, Heizstäbe |
+| je Gerät | alle Messwerte (Leistung, Zählerstände, Temperatur, Ströme, Spannungen …), im Assistenten gewählte Zusatzwerte, Verbindung, vom EMS gezählte Energie |
+| Wallbox / Heizstab / Schalter | Auswahl **Betriebsart** (z. B. Aus/PV/Min+PV/Sofort), geplante Leistung, Regelstatus |
+| Steuerung | Auswahl PV-Regelung und Speicher-Regelung, feste Werte (PV-Grenze, Speicherleistung, Ziel-Netzleistung, Einspeise-/Bezugsgrenze) |
+| Vorgaben | Zahlenfelder PV-Grenze (W/%), Einspeisegrenze, Speicherleistung, Ziel-Netzleistung; Taste „Externe Vorgaben löschen“ |
+
+Damit Vorgaben aus Home Assistant wirken, die passende Betriebsart auf **Externe Vorgabe** stellen (geht ebenfalls
+aus Home Assistant). Vorgaben aus den Zahlenfeldern gelten, bis sie geändert oder gelöscht werden. Soll ein
+Ausfall von Home Assistant auffallen, die Option „Vorgaben aus Home Assistant verfallen nach dem Timeout“ einschalten
+und die Vorgabe per Automation regelmäßig senden; nach Ablauf greift das Rückfallverhalten (**Regelung → Externe
+Vorgaben**). Betriebsarten und feste Werte aus Home Assistant werden dauerhaft gespeichert.
+
+Die Entitäten-IDs hängen an der Messreihe des Geräts: Wird ein Gerät in der EMS-Oberfläche **ersetzt**, übernimmt
+das neue Gerät die Entitäten samt Verlauf in Home Assistant. Gelöschte Geräte verschwinden aus Home Assistant.
+
+Beispiel-Automation (Speicher nachts aus dem Netz laden, Ende über die Taste/Automation „Externe Vorgaben löschen“):
+
+```yaml
+- alias: Speicher günstig laden
+  triggers: [{trigger: time, at: "02:00:00"}]
+  actions:
+    - action: select.select_option
+      target: {entity_id: select.ems_xxxxxxxx_site_battery_mode}
+      data: {option: Externe Vorgabe}
+    - action: number.set_value
+      target: {entity_id: number.ems_xxxxxxxx_ext_battery_power_w}
+      data: {value: 3000}
+```
+
+(`xxxxxxxx` ist die Kennung der EMS-Installation; die genauen IDs zeigt Home Assistant beim Gerät.)
+
+## Externe Vorgaben (Direktvermarkter, Node-RED, eigene Skripte …)
 
 Unter **System** einen API-Key erzeugen. Vorgaben verfallen nach `timeout_s` und müssen regelmäßig gesendet werden:
 
@@ -167,6 +214,8 @@ MQTT (unter **System → MQTT** einschalten, `topic_prefix: ems`):
 | `ems/site/<wert>`, `ems/device/<id>/<wert>` | ← | Anlagen- und Gerätewerte |
 | `ems/set/pv_limit_w` · `pv_limit_pct` · `export_limit_w` · `battery_power_w` · `grid_target_w` | → | Zahl, leer = löschen |
 | `ems/set/mode/pv_mode` · `battery_mode` · `max_export_w` · … | → | Betriebsart ändern |
+| `ems/ha/site`, `ems/ha/device/<id>` | ← | Zustand als JSON (für Home Assistant, retained) |
+| `ems/ha/set/<vorgabe>` · `ems/ha/set/mode/<name>` · `ems/ha/device/<id>/mode` | → | Befehle aus Home Assistant (Vorgaben ohne Verfall) |
 
 ## Eigenes Geräteprofil
 

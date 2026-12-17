@@ -66,6 +66,8 @@ class EmsApp:
         self.started_at = time.time()
         self._tasks: list[asyncio.Task] = []
         self._mqtt_task: asyncio.Task | None = None
+        from .mqtt import MqttBridge
+        self.mqtt = MqttBridge(self)
         self._demo = None            # (server, physics-task, plant)
 
     @property
@@ -152,8 +154,7 @@ class EmsApp:
             self._mqtt_task.cancel()
             self._mqtt_task = None
         if self.cfg.mqtt.enabled:
-            from .mqtt import run_mqtt
-            self._mqtt_task = asyncio.create_task(run_mqtt(self.cfg.mqtt, self.ctrl), name="mqtt")
+            self._mqtt_task = asyncio.create_task(self.mqtt.run(), name="mqtt")
 
     def _first_start_import(self) -> None:
         """Erster Start: Einstellungen und Geräte aus einer vorhandenen config.yaml übernehmen."""
@@ -356,6 +357,7 @@ class EmsApp:
                     self.db.execute("DELETE FROM energy WHERE key LIKE 'site:%' AND bucket >= ?",
                                     (int(since // 3600) * 3600,))
                     self.db.execute("DELETE FROM series WHERE key LIKE 'site:%' AND ts >= ?", (since,))
+                self.recorder.reset()
             await self._stop_sim()
             if since:
                 self.alerts.event("info", "Demo-Modus ausgeschaltet", "Demo-Geräte und Demo-Messwerte entfernt",

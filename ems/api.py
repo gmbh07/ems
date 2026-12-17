@@ -448,7 +448,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"version": __version__, "uptime_s": round(time.time() - ems.started_at),
                 "database": ems.boot.database, "database_size": size, "demo": ems.cfg.system.demo,
                 "api_key": ems.api_key, "devices": len(ems.devices),
-                "cycle_ms": round(ems.ctrl.last_cycle_ms, 1)}
+                "cycle_ms": round(ems.ctrl.last_cycle_ms, 1), "mqtt": ems.mqtt.info()}
 
     @app.post("/api/system/api_key", dependencies=[Depends(admin)])
     async def new_api_key():

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ems"
-version = "0.2.0"
+version = "0.3.0"
 description = "Herstellerunabhängiges Energie-Management-System für PV, Speicher, Wallboxen und Heizstäbe (Modbus TCP)"
 requires-python = ">=3.10"
 dependencies = [

@@ -45,6 +45,9 @@ class Recorder:
         self._slot: int | None = None
         self._last_flush = time.monotonic()
         self._last_cleanup = 0.0
+        # Fortlaufende Zählerstände (Wh) je Schlüssel, z. B. für Home Assistant (total_increasing)
+        self._totals: dict[str, float] = {
+            r["key"]: r["wh"] for r in db.query("SELECT key, SUM(wh) AS wh FROM energy GROUP BY key")}
 
     # ------------------------------------------------------------------ Erfassung (jeder Regelzyklus)
     def hook(self, ctrl, dt: float) -> None:
@@ -58,7 +61,19 @@ class Recorder:
 
     def _add(self, key: str, watts: float, dt: float, hour: int) -> None:
         if watts > 0:
-            self._energy[(key, hour)] += watts * dt / 3600.0
+            wh = watts * dt / 3600.0
+            self._energy[(key, hour)] += wh
+            self._totals[key] = self._totals.get(key, 0.0) + wh
+
+    def reset(self) -> None:
+        """Ungespeicherte Werte verwerfen und Zählerstände neu aus der Datenbank laden (nach Löschungen)."""
+        self._energy = defaultdict(float)
+        self._acc = {}
+        self._totals = {r["key"]: r["wh"] for r in self.db.query("SELECT key, SUM(wh) AS wh FROM energy GROUP BY key")}
+
+    def totals(self) -> dict[str, float]:
+        """Zählerstände in Wh seit Beginn der Aufzeichnung (inkl. noch nicht gespeicherter Werte)."""
+        return dict(self._totals)
 
     def _integrate(self, ctrl, site: dict, dt: float, now: float) -> None:
         hour = int(now // 3600) * 3600

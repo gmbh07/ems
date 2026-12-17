@@ -284,11 +284,15 @@ const SETTINGS = {
     ["timeout_s", "Vorgabe gilt für", "num", { unit: "s", help: "danach greift das Rückfallverhalten" }],
     ["fallback", "Rückfallverhalten", "sel", { options: [["fixed", "Feste Werte verwenden"], ["hold", "Letzten Wert halten"], ["release", "Freigeben"]] }],
   ] },
-  mqtt: { title: "MQTT", fields: [
+  mqtt: { title: "MQTT / Home Assistant", fields: [
     ["enabled", "MQTT aktivieren", "bool"],
-    ["host", "Broker", "text"], ["port", "Port", "num", { nullable: false }],
-    ["username", "Benutzer", "text", { nullable: true }], ["password", "Passwort", "pw", { nullable: true }],
-    ["topic_prefix", "Topic-Präfix", "text"], ["publish_interval_s", "Sendeintervall", "num", { unit: "s" }],
+    ["host", "Broker", "text", { help: "IP-Adresse von Home Assistant, wenn dort das Mosquitto-Add-on läuft", show: d => d.enabled }],
+    ["port", "Port", "num", { nullable: false, show: d => d.enabled }],
+    ["username", "Benutzer", "text", { nullable: true, show: d => d.enabled }], ["password", "Passwort", "pw", { nullable: true, show: d => d.enabled }],
+    ["ha_discovery", "Entitäten in Home Assistant automatisch anlegen", "bool", { show: d => d.enabled }],
+    ["ha_setpoints_expire", "Vorgaben aus Home Assistant verfallen nach dem Timeout (Watchdog)", "bool", { show: d => d.enabled && d.ha_discovery }],
+    ["topic_prefix", "Topic-Präfix", "text", { show: d => d.enabled }], ["ha_prefix", "Discovery-Präfix", "text", { show: d => d.enabled && d.ha_discovery }],
+    ["publish_interval_s", "Sendeintervall", "num", { unit: "s", show: d => d.enabled }],
   ] },
   notify: { title: "Benachrichtigungen", fields: [
     ["notify_offline", "Melden, wenn ein Gerät offline ist", "bool"],
@@ -719,7 +723,7 @@ function Users({ user }) {
 }
 
 function System({ onDemo }) {
-  const [sys, reloadSys] = usePoll(() => api("/api/system"), 0);
+  const [sys, reloadSys] = usePoll(() => api("/api/system"), 5000);
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -743,7 +747,9 @@ function System({ onDemo }) {
         <div class="row"><input readonly value=${sys.api_key ? (showKey ? sys.api_key : "••••••••••••••••") : "kein Schlüssel"} style="max-width:320px" aria-label="API-Key" />
           ${sys.api_key && html`<button onClick=${() => setShowKey(!showKey)}>${showKey ? "Verbergen" : "Anzeigen"}</button>`}<button onClick=${newKey}>Neu erzeugen</button></div></div>
       <${SettingsCard} section="system" data=${s.system} onSaved=${reload} />
-      <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${reload} />
+      <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${() => { reload(); setTimeout(reloadSys, 1500); }}>
+        <span class="muted small">${!sys.mqtt.enabled ? "" : sys.mqtt.connected ? `✓ verbunden${s.mqtt.ha_discovery ? ` · ${sys.mqtt.ha_entities} Entitäten in Home Assistant` : ""}` : `✗ nicht verbunden${sys.mqtt.error ? ": " + sys.mqtt.error : ""}`}</span>
+      <//>
     </div>`;
 }
 

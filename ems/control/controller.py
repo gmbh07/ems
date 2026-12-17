@@ -35,10 +35,16 @@ class ExternalSetpoints:
 
     def __init__(self) -> None:
         self._v: dict[str, tuple[float, float]] = {}
+        self._pinned: set[str] = set()      # Vorgaben ohne Ablaufzeit (z. B. Zahlenfelder in Home Assistant)
+
+    def pin(self, key: str) -> None:
+        if key in self._v:
+            self._pinned.add(key)
 
     def set(self, key: str, value: float | None, source: str = "api") -> None:
         if key not in EXTERNAL_KEYS:
             raise KeyError(key)
+        self._pinned.discard(key)
         if value is None:
             self._v.pop(key, None)
         else:
@@ -47,18 +53,20 @@ class ExternalSetpoints:
 
     def clear(self) -> None:
         self._v.clear()
+        self._pinned.clear()
 
     def get(self, key: str, timeout: float) -> float | None:
         item = self._v.get(key)
         if item is None:
             return None
-        if timeout > 0 and time.time() - item[1] > timeout:
+        if timeout > 0 and key not in self._pinned and time.time() - item[1] > timeout:
             return None
         return item[0]
 
     def to_dict(self, timeout: float) -> dict:
         now = time.time()
-        return {k: {"value": v, "age_s": round(now - ts, 1), "valid": timeout <= 0 or now - ts <= timeout}
+        return {k: {"value": v, "age_s": round(now - ts, 1), "pinned": k in self._pinned,
+                    "valid": timeout <= 0 or k in self._pinned or now - ts <= timeout}
                 for k, (v, ts) in self._v.items()}
 
 
