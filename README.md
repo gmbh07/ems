@@ -149,7 +149,9 @@ In der smart1-Konfiguration unter System → Kommunikation → Modbus den TCP-Mo
 „Auto-Address“ ausführen (Port 502). Das Profil liest die Datenpunkte ab Register 20000 in 100er-Schritten
 (Input-Register, Gleitkommazahl): Einspeisung, Bezug, PV gesamt, Lade-/Entladeleistung und SOC der Speicher,
 Ohmpilot, Spannungen, Ströme, Leistungen je Phase, Netzfrequenz, Temperaturen u. a. – alle mit Namen und Einheit in
-der Geräteansicht (auch als Kachel für die Übersicht wählbar). Für die Anlage zählen PV-Erzeugung, Speicher und SOC;
+der Geräteansicht (auch als Kachel für die Übersicht wählbar). Das Gerät erscheint als eigene Art
+„Energiemanager (Fremd-EMS)“ – es ist kein Wechselrichter, sondern ein zweites EMS, dessen Messwerte übernommen
+werden. Mit „Netzanschlusspunkt“ dient seine Netzleistung als Netzmessung des EMS. Für die Anlage zählen PV-Erzeugung, Speicher und SOC;
 sind Wechselrichter oder Speicher schon als eigenes Gerät eingebunden, „PV übernehmen“ bzw. „Speicher übernehmen“ auf
 0 stellen. Die automatische Suche erkennt das Gerät an seiner Modbus-Kennung. Weicht die Adresszuordnung in der
 smart1-Konfiguration ab, das Profil kopieren und die Adressen anpassen. Nur lesen, keine Steuerung.
@@ -550,7 +552,7 @@ das Gerät im Assistenten zur Auswahl. Vorlagen: `sim_hybrid.yaml` (Hybrid-WR), 
 ```yaml
 name: Mein Wechselrichter
 vendor: Hersteller
-kind: hybrid                  # inverter | hybrid | meter | wallbox | heater | switch
+kind: hybrid                  # inverter | hybrid | ems | meter | wallbox | heater | switch | heatpump
 verified: false
 hint: "Hinweis für den Assistenten"
 defaults: {unit_id: 1, port: 502, word_order: big}
@@ -559,7 +561,8 @@ params:                       # erscheinen als Eingabefelder im Assistenten
 points:                       # addr 0-basiert (auch Ausdruck über params); type u16|i16|u32|i32|f32|u64|f64|str|bool
   p_ac:   {addr: "base", type: i32}
   p_bat:  {addr: "base + 10", type: i16}      # Hersteller: + = Entladen
-  soc:    {addr: 112, type: u16, scale: 0.1, fc: input}
+  soc:    {addr: 112, type: u16, scale: 0.1, fc: input, label: "Ladestand", uom: "%"}
+  temp:   {addr: 120, type: i16, scale: 0.1, unit: 2, optional: true}   # unit = Modbus-Unit-ID (Zahl), uom = Anzeigeeinheit
 values:                       # kanonische Werte: Punktname, Zahl oder Ausdruck
   ac_power: p_ac
   battery_power: "-p_bat"     # EMS-Konvention: + = Laden

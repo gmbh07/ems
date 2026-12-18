@@ -121,7 +121,7 @@ class DeviceConfig(BaseModel):
     enabled: bool = True
     timeout_s: float = 3.0
     request_delay_ms: float | None = None   # Pause zwischen Anfragen (z. B. Huawei)
-    kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch", "heatpump"] | None = None
+    kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch", "heatpump", "ems"] | None = None
     parent_meter: str | None = None         # Zähler, hinter dem dieses Gerät hängt (Bereich)
     grid_meter: bool = False       # Kurzform für meter.role = "grid" (Kompatibilität)
     invert_grid: bool = False      # Vorzeichen der Zählerleistung umdrehen

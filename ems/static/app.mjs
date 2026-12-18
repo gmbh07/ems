@@ -34,11 +34,12 @@ const set = (o, p, v) => { const ks = p.split("."); const c = structuredClone(o)
 const DEVICE_GROUPS = [
   { key: "pv", name: "Wechselrichter / Erzeuger", kinds: ["inverter"], power: ["ac_power", "pv_power"] },
   { key: "storage", name: "Speicher / Hybrid-Wechselrichter", kinds: ["hybrid"], power: ["pv_power"] },
+  { key: "ems", name: "Energiemanager (Fremd-EMS)", kinds: ["ems"], power: ["pv_power"] },
   { key: "meter", name: "Zähler", kinds: ["meter"], power: null },
   { key: "wallbox", name: "Wallboxen", kinds: ["wallbox"], power: ["power"] },
   { key: "consumer", name: "Verbraucher (Heizstäbe, Wärmepumpen, Schalter)", kinds: ["heater", "heatpump", "switch"], power: ["power"] },
 ];
-const KIND = { inverter: "Wechselrichter", hybrid: "Hybrid-Wechselrichter", meter: "Zähler", wallbox: "Wallbox", heater: "Heizstab", heatpump: "Wärmepumpe (SG-Ready)", switch: "Schalter / Relais" };
+const KIND = { inverter: "Wechselrichter", hybrid: "Hybrid-Wechselrichter", meter: "Zähler", wallbox: "Wallbox", heater: "Heizstab", heatpump: "Wärmepumpe (SG-Ready)", switch: "Schalter / Relais", ems: "Energiemanager (Fremd-EMS)" };
 const ROLE = { grid: "Netzanschlusspunkt", sub: "Unterverteilung / Teilbereich", pv: "Erzeugungszähler", consumer: "Einzelverbraucher" };
 const METRIC = {
   pv_power: "PV-Leistung", ac_power: "AC-Leistung", grid_power: "Netzleistung", power: "Leistung", battery_power: "Speicherleistung",
@@ -490,7 +491,7 @@ function Overview({ user }) {
       <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
     <div class="card"><h2>Geräte</h2><div class="scroll"><table><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
       ${devs.map(d => html`<tr><td>${d.name}<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div></td><td>${KIND[d.kind] || d.kind}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
-        <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
+        <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" || d.kind === "ems" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
           ${d.values.battery_soc != null && html`<div class="muted small">SOC ${pct(d.values.battery_soc)}</div>`}</td>
         <td class="small">${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
         <td>${d.online ? html`<span class="badge"><i class="dot good"></i>online</span>` : html`<span class="badge" title=${d.error || ""}><i class="dot bad"></i>offline</span>`}</td></tr>`)}
@@ -712,6 +713,9 @@ function deviceFields(kind, entry, devices, selfId) {
       ["battery.min_soc", "Speicher nicht entladen unter", "num", { unit: "%" }], ["battery.max_soc", "Speicher nicht laden über", "num", { unit: "%" }],
       ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W" }],
       ["battery.max_discharge_w", "Max. Entladeleistung", "num", { unit: "W" }]],
+    ems: [["grid_meter", "Netzleistung dieses Geräts als Netzanschlusspunkt verwenden", "bool", { help: "nur, wenn kein eigener Netzzähler im EMS eingebunden ist" }],
+      ["battery.capacity_wh", "Speicherkapazität gesamt", "num", { unit: "Wh", help: "für die PV-Prognose und die Speicherplanung" }],
+      ["battery.min_soc", "Speicher-Mindest-SOC", "num", { unit: "%" }], ["battery.max_soc", "Speicher-Höchst-SOC", "num", { unit: "%" }]],
     meter: [["meter.role", "Einbauort", "sel", { options: Object.entries(ROLE) }], ["invert_grid", "Vorzeichen umdrehen (Zähler falsch herum eingebaut)", "bool"],
       ["meter.limit_w", "Lastgrenze Leistung", "num", { unit: "W", help: "Lastmanagement: Verbraucher dahinter werden gedrosselt bzw. abgeschaltet" }],
       ["meter.limit_a", "Lastgrenze Strom je Phase", "num", { unit: "A", help: "z. B. Absicherung der Unterverteilung" }],

@@ -99,7 +99,7 @@ class Recorder:
                 continue
             p = f"dev:{d.series_id}:"
             k = d.kind
-            if k in ("inverter", "hybrid"):
+            if k in ("inverter", "hybrid", "ems"):
                 pv = d.v("pv_power") if d.v("pv_power") is not None else d.v("ac_power")
                 add(p + "pv", _pos(pv), dt, hour)
                 if d.v("battery_power") is not None:
@@ -126,7 +126,8 @@ class Recorder:
             if not d.state.online:
                 continue
             p = f"dev:{d.series_id}:"
-            main = {"meter": d.meter_power, "inverter": d.v("ac_power"), "hybrid": d.v("ac_power")}.get(
+            main = {"meter": d.meter_power, "inverter": d.v("ac_power"), "hybrid": d.v("ac_power"),
+                    "ems": d.v("ac_power")}.get(
                 d.kind, d.load_power)
             if main is not None:
                 vals[p + "power"] = main

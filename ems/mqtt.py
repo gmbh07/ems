@@ -270,7 +270,7 @@ def discovery(app: EmsApp, instance: str) -> dict[str, dict]:
             add("sensor", f"{sid}_{k}", {"name": sc.label or (base[0] if base else k), "state_topic": st,
                                           "value_template": f"{{{{ value_json['values']['{k}'] }}}}",
                                           **sensor_meta(unit, dclass, sclass, None)}, dev, dav)
-        if d.kind in ("inverter", "hybrid"):
+        if d.kind in ("inverter", "hybrid", "ems"):
             ekeys = ["pv"] + (["charge", "discharge"] if "battery_power" in d.state.values else [])
         elif d.kind == "meter":
             ekeys = ["import", "export"]

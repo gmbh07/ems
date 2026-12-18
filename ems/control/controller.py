@@ -176,7 +176,7 @@ class Controller:
         meters = [d for d in online if d.cfg.grid_meter and d.meter_power is not None]
         configured_meters = [d for d in self.devices if d.cfg.grid_meter]
         grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
-        gens = [d for d in online if d.kind in ("inverter", "hybrid")]
+        gens = [d for d in online if d.kind in ("inverter", "hybrid", "ems")]   # ems: Erzeugung aus einem Fremd-EMS
         loads = {k: sum(d.load_power for d in online if d.kind == k) for k in ("wallbox", "heater", "switch", "heatpump")}
         pv = sum(d.v("pv_power") if d.v("pv_power") is not None
                  else (d.v("ac_power") or 0) if d.kind == "inverter" else 0 for d in gens)

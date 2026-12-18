@@ -353,3 +353,58 @@ async def test_smart1_local_profile_and_probe():
     probe = prof["discovery"][0]
     assert await Discovery._profile_probe(FakeConn(inp=inp), 1, probe)
     assert not await Discovery._profile_probe(FakeConn(), 1, probe)
+
+
+def test_profiles_unit_ids_are_numbers():
+    """„unit“ bei einem Punkt ist die Modbus-Unit-ID – Maßeinheiten stehen in „uom“."""
+    from ems.drivers.profile_driver import list_profiles
+    for pid in list_profiles():
+        prof = load_profile(find_profile(pid))
+        for name, p in (prof.get("points") or {}).items():
+            assert p.get("unit") is None or isinstance(p["unit"], int), f"{pid}.{name}: unit={p['unit']!r}"
+
+
+async def test_smart1_local_is_ems_and_counts_in_site():
+    from ems.config import Config, DeviceConfig
+    from ems.control.controller import Controller
+    from ems.device import Device
+    inp = {}
+    for addr, val in ((20000, 0.0), (20100, 12.5), (20500, 0.0), (21000, 0.0), (21100, 82.5), (23300, 64.0)):
+        put(inp, addr, val, "f32")
+    prof = load_profile(find_profile("smart1_local"))
+    assert prof["kind"] == "ems"
+    drv = ProfileDriver(FakeConn(inp=inp), 1, {}, prof)
+    dev = Device(DeviceConfig(id="s1", name="smart1", driver="smart1_local", host="x"), drv)
+    meter = Device(DeviceConfig(id="m", name="Netz", driver="shrdzm_modbus", host="y", grid_meter=True),
+                   ProfileDriver(FakeConn(), 1, {}, load_profile(find_profile("shrdzm_modbus"))))
+    await dev.poll()
+    ctrl = Controller(Config(), [dev])
+    site = ctrl._site_values()
+    assert site["inverter_ac_power"] == pytest.approx(82.5) and site["battery_soc"] == pytest.approx(64)
+    assert meter.kind == "meter" and dev.kind == "ems"
+
+
+async def test_smart1_local_over_real_modbus_tcp():
+    """Ende-zu-Ende über TCP (der Fehler „unit %“ trat nur mit echter Verbindung auf)."""
+    from sim.simulator import ModbusTcpServer, RegisterBank
+    from sim.simulator import f32 as sf32
+    from sim.simulator import put as sput
+
+    from ems.discovery import Discovery
+    from ems.modbus import ModbusConnection
+    bank = RegisterBank()
+    sput(bank.ir, 5, [0x1111, 0x1337])
+    for addr, val in ((20100, 300.0), (20500, 4200.0), (21000, 1500.0), (21100, 0.0), (23300, 55.0), (21500, 61.5)):
+        sput(bank.ir, addr, sf32(val))
+    srv = await asyncio.start_server(ModbusTcpServer({1: bank}).handle, "127.0.0.1", 5337)
+    conn = ModbusConnection("127.0.0.1", 5337, timeout=2)
+    try:
+        prof = load_profile(find_profile("smart1_local"))
+        v = await ProfileDriver(conn, 1, {}, prof).read()
+        assert v["pv_power"] == pytest.approx(4200) and v["battery_power"] == pytest.approx(1500)
+        assert v["grid_power"] == pytest.approx(300) and v["ac_power"] == pytest.approx(2700)
+        assert await Discovery._profile_probe(conn, 1, prof["discovery"][0])
+    finally:
+        await conn.close()
+        srv.close()
+        await srv.wait_closed()

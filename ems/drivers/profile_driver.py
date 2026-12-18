@@ -4,7 +4,7 @@ Profilformat (siehe ems/profiles/*.yaml):
 
   name: Anzeigename
   vendor: Hersteller
-  kind: inverter | hybrid | meter | wallbox | heater | switch
+  kind: inverter | hybrid | meter | wallbox | heater | switch | heatpump | ems (Fremd-EMS, nur Daten)
   verified: true|false
   source: Herkunft der Registerkarte (Herstellerdokumentation, ...)
   defaults: {unit_id: 1, port: 502, word_order: big|little, request_delay_ms: 0, write_fc: 16}
@@ -12,7 +12,7 @@ Profilformat (siehe ems/profiles/*.yaml):
     coil: {label: "Relais-Coil", default: 0, type: int}
   points:                       # Rohregister
     <name>: {addr: 30775, type: i32|u16|...|f32|f64|str, count: 5 (str), fc: holding|input|coil|discrete, scale: 1,
-             label: "Anzeigename", unit: "°C", optional: true}
+             label: "Anzeigename", uom: "°C", optional: true}   # unit = abweichende Modbus-Unit-ID
   values:                       # kanonische Werte: Punktname, Zahl oder Ausdruck
   controls:
     <pv_limit|battery_power|charge|power|switch>:
@@ -153,8 +153,9 @@ class ProfileDriver(Driver):
         for name, p in (profile.get("points") or {}).items():
             self.points[name] = {**p, "addr": _resolve_addr(p["addr"], self.params)}
         # Anzeigename und Einheit je Rohpunkt (optional: label, unit), für Oberfläche und Sensoren
-        self.point_meta: dict = {n: {"label": p.get("label"), "unit": p.get("unit")}
-                                 for n, p in self.points.items() if p.get("label") or p.get("unit")}
+        # (uom = Maßeinheit; "unit" ist bei Punkten die Modbus-Unit-ID)
+        self.point_meta: dict = {n: {"label": p.get("label"), "unit": p.get("uom")}
+                                 for n, p in self.points.items() if p.get("label") or p.get("uom")}
         self.values: dict = profile.get("values") or {}
         self.controls: dict = profile.get("controls") or {}
         self.blocks = _build_blocks(self.points, max_len=int(d.get("max_block", 100)))
