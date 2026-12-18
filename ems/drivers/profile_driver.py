@@ -11,7 +11,8 @@ Profilformat (siehe ems/profiles/*.yaml):
   params:                       # vom Benutzer einstellbare Werte (erscheinen im UI)
     coil: {label: "Relais-Coil", default: 0, type: int}
   points:                       # Rohregister
-    <name>: {addr: 30775, type: i32|u16|...|f32|f64|str, count: 5 (str), fc: holding|input|coil|discrete, scale: 1}
+    <name>: {addr: 30775, type: i32|u16|...|f32|f64|str, count: 5 (str), fc: holding|input|coil|discrete, scale: 1,
+             label: "Anzeigename", unit: "°C", optional: true}
   values:                       # kanonische Werte: Punktname, Zahl oder Ausdruck
   controls:
     <pv_limit|battery_power|charge|power|switch>:
@@ -151,6 +152,9 @@ class ProfileDriver(Driver):
         self.points: dict = {}
         for name, p in (profile.get("points") or {}).items():
             self.points[name] = {**p, "addr": _resolve_addr(p["addr"], self.params)}
+        # Anzeigename und Einheit je Rohpunkt (optional: label, unit), für Oberfläche und Sensoren
+        self.point_meta: dict = {n: {"label": p.get("label"), "unit": p.get("unit")}
+                                 for n, p in self.points.items() if p.get("label") or p.get("unit")}
         self.values: dict = profile.get("values") or {}
         self.controls: dict = profile.get("controls") or {}
         self.blocks = _build_blocks(self.points, max_len=int(d.get("max_block", 100)))

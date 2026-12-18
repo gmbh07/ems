@@ -272,6 +272,7 @@ class Device:
             "rated_power": self.rated_power,
             "values": self.state.values,
             "raw": raw,
+            "raw_meta": getattr(self.driver, "point_meta", {}),
             "flex": self.flex,
             "sensors": {k: v.model_dump() for k, v in self.cfg.sensors.items()},
             "setpoints": {

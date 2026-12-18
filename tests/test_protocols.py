@@ -330,3 +330,26 @@ async def test_shrdzm_discovery_probe_and_hidden_currents():
     drv = ProfileDriver(FakeConn(h), 1, {}, load_profile(find_profile("shrdzm_modbus")))
     v = await drv.read()                      # Zähler liefert weder Spannung noch Strom
     assert v["grid_power"] == pytest.approx(-72) and v["current_l1"] is None and v["voltage_l1"] is None
+
+
+async def test_smart1_local_profile_and_probe():
+    from ems.discovery import Discovery
+    inp = {5: 0x1111, 6: 0x1337}
+    for addr, val in ((20000, 0.0), (20100, 12.5), (20500, 0.0), (21000, 0.0), (21100, 82.5), (23300, 64.0),
+                      (21300, 50.02), (21500, 70.1), (21600, 231.4), (20300, 0.0), (20400, 60.0)):
+        put(inp, addr, val, "f32")
+    prof = load_profile(find_profile("smart1_local"))
+    drv = ProfileDriver(FakeConn(inp=inp), 1, {}, prof)
+    v = await drv.read()
+    # Speicher entlädt nachts 82,5 W ins Haus: Verbrauch = Netz + Erzeugung = 12,5 + 82,5
+    assert v["battery_power"] == pytest.approx(-82.5) and v["battery_soc"] == pytest.approx(64)
+    assert v["grid_power"] == pytest.approx(12.5) and v["ac_power"] == pytest.approx(82.5)
+    assert v["frequency"] == pytest.approx(50.02, abs=1e-3) and v["voltage_l1"] == pytest.approx(231.4, abs=1e-3)
+    assert drv.last["temp_boiler"] == pytest.approx(70.1, abs=1e-3)
+    assert drv.point_meta["temp_boiler"] == {"label": "Temperatur Boiler", "unit": "°C"}
+    # Speicher schon als eigenes Gerät eingebunden -> hier nicht doppelt zählen
+    v = await ProfileDriver(FakeConn(inp=inp), 1, {"use_battery": 0}, prof).read()
+    assert v.get("battery_power") is None and v["ac_power"] == pytest.approx(0)
+    probe = prof["discovery"][0]
+    assert await Discovery._profile_probe(FakeConn(inp=inp), 1, probe)
+    assert not await Discovery._profile_probe(FakeConn(), 1, probe)

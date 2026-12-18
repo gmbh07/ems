@@ -1,0 +1,79 @@
+# smart1 local (Energiemanager) über Modbus TCP.
+# Herstellerangaben: Input-Register (Funktion 0x04), Port 502. Jedes Element der Anlage (Zähler, Sensor, Regelung)
+# belegt 100 Register ab seiner Startadresse (20000–40000); die ersten beiden Register enthalten den aktuellen
+# Wert als IEEE-754-Float in der Basiseinheit (W, °C, %, V, A …). Kennung: Register 5 = 0x1111, Register 6 = 0x1337.
+# Die Zuordnung der Startadressen legt man in der smart1-Konfiguration fest („Auto-Address“ beginnt bei 20000).
+# Diese Liste entspricht einer typischen Konfiguration mit Netzzähler, PV, Ohmpilot und zwei Speichern
+# (HVM und Dyness). Abweichende Adressen: Gerät als eigenes Profil kopieren und anpassen.
+name: smart1 local (Modbus TCP)
+group: smart1
+vendor: smart1
+kind: hybrid
+verified: false
+source: "smart1 Modbus-Beschreibung lokales Gerät (Input-Register, Float je 100-Register-Block) und Adressliste der Anlage"
+hint: "In der smart1-Konfiguration unter System → Kommunikation → Modbus den TCP-Modbus-Server einschalten und „Auto-Address“ ausführen (Port 502). Sind PV-Wechselrichter oder Speicher schon als eigenes Gerät im EMS eingebunden, hier „PV übernehmen“ bzw. „Speicher übernehmen“ auf 0 stellen, damit nichts doppelt gezählt wird. Steuern kann das EMS über dieses Profil nichts (nur lesen)."
+defaults: {unit_id: 1, port: 502, word_order: big}
+params:
+  use_pv: {label: "PV übernehmen (1 = ja, 0 = nein)", default: 1, type: int, help: "0, wenn die Wechselrichter schon als eigene Geräte eingebunden sind"}
+  use_battery: {label: "Speicher übernehmen (1 = ja, 0 = nein)", default: 1, type: int, help: "0, wenn die Speicher schon als eigene Geräte eingebunden sind"}
+points:
+  einspeisung:         {addr: 20000, type: f32, fc: input, label: "Einspeisung", unit: "W"}
+  bezug:               {addr: 20100, type: f32, fc: input, label: "Bezug", unit: "W"}
+  ohmpilot_leistung:   {addr: 20200, type: f32, fc: input, optional: true, label: "Leistung Ohmpilot", unit: "W"}
+  hvm_laden:           {addr: 20300, type: f32, fc: input, optional: true, label: "HVM Ladeleistung", unit: "W"}
+  hvm_entladen:        {addr: 20400, type: f32, fc: input, optional: true, label: "HVM Entladeleistung", unit: "W"}
+  pv_gesamt:           {addr: 20500, type: f32, fc: input, label: "PV gesamt", unit: "W"}
+  pv_stall:            {addr: 20600, type: f32, fc: input, optional: true, label: "PV Stall", unit: "W"}
+  eigenverbrauch:      {addr: 20700, type: f32, fc: input, optional: true, label: "Eigenverbrauch", unit: "W"}
+  dyness_laden:        {addr: 20800, type: f32, fc: input, optional: true, label: "Dyness Ladeleistung", unit: "W"}
+  dyness_entladen:     {addr: 20900, type: f32, fc: input, optional: true, label: "Dyness Entladeleistung", unit: "W"}
+  speicher_laden:      {addr: 21000, type: f32, fc: input, label: "Speicher Ladeleistung gesamt", unit: "W"}
+  speicher_entladen:   {addr: 21100, type: f32, fc: input, label: "Speicher Entladeleistung gesamt", unit: "W"}
+  einspeisung_m500:    {addr: 21200, type: f32, fc: input, optional: true, label: "Einspeisung −500", unit: "W"}
+  netzfrequenz:        {addr: 21300, type: f32, fc: input, optional: true, label: "Netzfrequenz", unit: "Hz"}
+  soc_hvm:             {addr: 21400, type: f32, fc: input, optional: true, label: "SOC HVM", unit: "%"}
+  temp_boiler:         {addr: 21500, type: f32, fc: input, optional: true, label: "Temperatur Boiler", unit: "°C"}
+  u_l1:                {addr: 21600, type: f32, fc: input, optional: true, label: "Spannung L1", unit: "V"}
+  u_l2:                {addr: 21700, type: f32, fc: input, optional: true, label: "Spannung L2", unit: "V"}
+  u_l3:                {addr: 21800, type: f32, fc: input, optional: true, label: "Spannung L3", unit: "V"}
+  p_l1:                {addr: 21900, type: f32, fc: input, optional: true, label: "Leistung L1", unit: "W"}
+  p_l2:                {addr: 22000, type: f32, fc: input, optional: true, label: "Leistung L2", unit: "W"}
+  p_l3:                {addr: 22100, type: f32, fc: input, optional: true, label: "Leistung L3", unit: "W"}
+  i_l1:                {addr: 22200, type: f32, fc: input, optional: true, label: "Strom L1", unit: "A"}
+  i_l2:                {addr: 22300, type: f32, fc: input, optional: true, label: "Strom L2", unit: "A"}
+  i_l3:                {addr: 22400, type: f32, fc: input, optional: true, label: "Strom L3", unit: "A"}
+  zellspannung_mittel: {addr: 22500, type: f32, fc: input, optional: true, label: "Zellspannung Mittel", unit: "V"}
+  nvp_va:              {addr: 22600, type: f32, fc: input, optional: true, label: "Scheinleistung Netzanschluss", unit: "VA"}
+  evu_var:             {addr: 22700, type: f32, fc: input, optional: true, label: "Blindleistung EVU", unit: "var"}
+  soc_dyness:          {addr: 22800, type: f32, fc: input, optional: true, label: "SOC Dyness", unit: "%"}
+  leistungsanforderung: {addr: 22900, type: f32, fc: input, optional: true, label: "Leistungsanforderung", unit: "W"}
+  dyness_zelle_min:    {addr: 23000, type: f32, fc: input, optional: true, label: "Dyness Zelltemperatur min", unit: "°C"}
+  dyness_zelle_max:    {addr: 23100, type: f32, fc: input, optional: true, label: "Dyness Zelltemperatur max", unit: "°C"}
+  dyness_zelle_mittel: {addr: 23200, type: f32, fc: input, optional: true, label: "Dyness Zelltemperatur Mittel", unit: "°C"}
+  soc_gesamt:          {addr: 23300, type: f32, fc: input, label: "SOC gesamt", unit: "%"}
+  hvm_temp_min:        {addr: 23400, type: f32, fc: input, optional: true, label: "HVM Temperatur min", unit: "°C"}
+  hvm_temp_max:        {addr: 23500, type: f32, fc: input, optional: true, label: "HVM Temperatur max", unit: "°C"}
+  soc_puffer:          {addr: 23600, type: f32, fc: input, optional: true, label: "SOC Pufferspeicher", unit: "%"}
+  evu_abschaltung:     {addr: 23700, type: f32, fc: input, optional: true, label: "EVU-Abschaltung", unit: ""}
+  ohmpilot_regler:     {addr: 23800, type: f32, fc: input, optional: true, label: "Ohmpilot Regler", unit: "%"}
+  min_einspeisung_nvp: {addr: 23900, type: f32, fc: input, optional: true, label: "Mindesteinspeisung NVP", unit: "W"}
+values:
+  pv_power: "pv_gesamt if use_pv else None"
+  battery_power: "speicher_laden - speicher_entladen if use_battery else None"
+  battery_soc: "soc_gesamt if use_battery else None"
+  # Wechselstromseitige Erzeugung für die Verbrauchsrechnung (Netz + Erzeugung = Verbrauch)
+  ac_power: "(pv_gesamt if use_pv else 0) + ((speicher_entladen - speicher_laden) if use_battery else 0)"
+  grid_power: "bezug - einspeisung"
+  frequency: netzfrequenz
+  voltage_l1: "u_l1 if u_l1 > 0 else None"
+  voltage_l2: "u_l2 if u_l2 > 0 else None"
+  voltage_l3: "u_l3 if u_l3 > 0 else None"
+  current_l1: i_l1
+  current_l2: i_l2
+  current_l3: i_l3
+  power_l1: p_l1
+  power_l2: p_l2
+  power_l3: p_l3
+  reactive_power: evu_var
+discovery:
+  - {port: 502, unit_ids: [1], read: {addr: 5, type: u32, fc: input}, match: "value == 286331703"}   # 0x1111, 0x1337

@@ -143,6 +143,17 @@ jeweils 32 Bit, niederwertiges Wort zuerst. Meldet Register 0 „ungültig“, b
 Welche Kennzahlen vorkommen, hängt vom Zähler ab; fehlende bleiben leer. Smart Meter liefern nur alle paar Sekunden
 neue Werte, die Regelung ist damit entsprechend träger als mit einem eigenen Modbus-Zähler.
 
+### smart1 local (Energiemanager, Modbus TCP)
+
+In der smart1-Konfiguration unter System → Kommunikation → Modbus den TCP-Modbus-Server einschalten und
+„Auto-Address“ ausführen (Port 502). Das Profil liest die Datenpunkte ab Register 20000 in 100er-Schritten
+(Input-Register, Gleitkommazahl): Einspeisung, Bezug, PV gesamt, Lade-/Entladeleistung und SOC der Speicher,
+Ohmpilot, Spannungen, Ströme, Leistungen je Phase, Netzfrequenz, Temperaturen u. a. – alle mit Namen und Einheit in
+der Geräteansicht (auch als Kachel für die Übersicht wählbar). Für die Anlage zählen PV-Erzeugung, Speicher und SOC;
+sind Wechselrichter oder Speicher schon als eigenes Gerät eingebunden, „PV übernehmen“ bzw. „Speicher übernehmen“ auf
+0 stellen. Die automatische Suche erkennt das Gerät an seiner Modbus-Kennung. Weicht die Adresszuordnung in der
+smart1-Konfiguration ab, das Profil kopieren und die Adressen anpassen. Nur lesen, keine Steuerung.
+
 ### Fronius (Symo, GEN24 Plus)
 
 | | Symo / Primo / Eco (Datamanager) | Symo / Primo GEN24 Plus |
@@ -425,6 +436,13 @@ geneigte Fläche und Temperatur, CC BY 4.0, ohne Schlüssel).
   abends trotzdem voll.
 * „Mit diesem Anteil der Prognose planen“ (Standard 80 %) macht die Planung vorsichtig.
 * Für beide Anpassungen muss beim Speicher die **Kapazität** eingetragen sein.
+
+**Plausibilität:** Jede Stunde hält das EMS die Prognose fest – als Vortagsprognose (Stand am Vorabend),
+Kurzfristprognose (Stand vor Beginn der Stunde) und Modell mit dem eingetretenen Wetter – und vergleicht sie mit der
+gemessenen PV-Erzeugung. Die Prognose-Karte zeigt für die letzten 30 Tage Tendenz (zu hoch/zu niedrig), mittlere
+Abweichung und den Anteil der Tage innerhalb ±20 %, dazu ein Tagesdiagramm und die Werte je Tag. Weicht auch das Modell
+deutlich ab, liegt es an der Anlagenbeschreibung, an nicht eingebundenen Erzeugern oder an Abregelung – nicht am Wetter.
+API: `GET /api/forecast/accuracy?days=30`.
 
 Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
 API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.

@@ -144,3 +144,30 @@ def test_custom_colors_validated():
     for bad in ({"battery_discharge": "red"}, {"Bad-Key": "#000000"}, {"pv": "#12345"}):
         with pytest.raises(ValueError):
             SystemConfig(colors=bad)
+
+
+def test_forecast_log_and_accuracy(tmp_path):
+    db = Database(tmp_path / "a.db")
+    cfg = ForecastConfig(enabled=True, latitude=47.1, longitude=15.2, planes=[{"kwp": 5}])
+    svc = ForecastService(db, lambda: cfg, lambda: "UTC")
+    day0 = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp())
+    hours = [day0 + h * H for h in range(10 * 24)]
+    sunny = {b: (2000.0 if 8 <= (b // H) % 24 <= 15 else 0.0) for b in hours}        # 16 kWh je Tag
+    # Tag für Tag: am Vorabend und zu jeder Stunde wird die Prognose festgehalten
+    for d in range(9):
+        svc.raw = sunny
+        for h in range(24):
+            svc.log_forecast(now=day0 + d * 86400 + h * H + 60)
+    # gemessen: 20 % weniger als prognostiziert
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)",
+                   [("site:pv", b, w * 0.8) for b, w in sunny.items() if w and b < day0 + 9 * 86400])
+    acc = svc.accuracy(days=30, now=day0 + 9 * 86400 + 3600)
+    full = [d for d in acc["days"] if d["dayahead_kwh"] is not None]
+    assert len(acc["days"]) == 9 and len(full) == 8                    # erster Tag ohne Vortagsprognose
+    assert full[0]["actual_kwh"] == pytest.approx(12.8) and full[0]["dayahead_kwh"] == pytest.approx(16)
+    assert full[0]["dayahead_dev_pct"] == pytest.approx(25)
+    s = acc["summary"]["dayahead"]
+    assert s["days"] == 8 and s["bias_pct"] == pytest.approx(25) and s["within20_pct"] == 0
+    assert acc["summary"]["model"]["bias_pct"] == pytest.approx(25)
+    assert "über der Messung" in acc["hint"]
+    assert ForecastService(db, lambda: cfg, lambda: "UTC").accuracy(days=1, now=day0)["days"] == []

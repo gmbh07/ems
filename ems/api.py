@@ -526,6 +526,11 @@ def create_app(ems: EmsApp) -> FastAPI:
     def forecast_status():
         return {**ems.forecast.status(), "control": ems.ctrl.forecast_info}
 
+    @app.get("/api/forecast/accuracy", dependencies=[Depends(viewer)])
+    async def forecast_accuracy(days: int = Query(30, ge=1, le=400)):
+        """Prognose (Vortag, kurzfristig, Modell) im Vergleich zur gemessenen PV-Erzeugung je Tag."""
+        return await ems.db.run(ems.forecast.accuracy, days)
+
     @app.post("/api/forecast/geocode", dependencies=[Depends(admin)])
     async def forecast_geocode(body: dict):
         from .forecast import ForecastError

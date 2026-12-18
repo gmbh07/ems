@@ -37,6 +37,38 @@ CALIB_QUANTILE = 0.7
 REFRESH_S = 3600
 
 
+LOG_TABLE = ("CREATE TABLE IF NOT EXISTS forecast_log(kind TEXT NOT NULL, bucket INTEGER NOT NULL, "
+             "wh REAL NOT NULL, PRIMARY KEY(kind, bucket)) WITHOUT ROWID")
+LOG_KEEP_DAYS = 400
+
+
+def _accuracy_summary(days: list[dict], kind: str) -> dict | None:
+    """Kennzahlen je Prognoseart: Tendenz (Summe), mittlere Abweichung je Tag, Anteil Tage innerhalb ±20 %."""
+    rows = [d for d in days if d[f"{kind}_kwh"] is not None and d["actual_kwh"] >= 0.5]
+    if not rows:
+        return None
+    fc, act = sum(d[f"{kind}_kwh"] for d in rows), sum(d["actual_kwh"] for d in rows)
+    devs = [abs(d[f"{kind}_kwh"] - d["actual_kwh"]) / d["actual_kwh"] for d in rows]
+    return {"days": len(rows), "forecast_kwh": round(fc, 1), "actual_kwh": round(act, 1),
+            "bias_pct": round((fc - act) / act * 100, 1) if act else None,
+            "mean_abs_pct": round(sum(devs) / len(devs) * 100, 1),
+            "within20_pct": round(sum(1 for x in devs if x <= 0.2) / len(devs) * 100)}
+
+
+def _accuracy_hint(summary: dict) -> str | None:
+    """Einschätzung in Worten, sobald genug Tage vorliegen."""
+    m, d = summary.get("model"), summary.get("dayahead")
+    if m and m["days"] >= 5 and m["bias_pct"] is not None and abs(m["bias_pct"]) > 15:
+        return (f"Auch mit dem eingetretenen Wetter liegt die Rechnung im Mittel {abs(m['bias_pct']):.0f} % "
+                f"{'über' if m['bias_pct'] > 0 else 'unter'} der Messung – das deutet auf die Anlagenbeschreibung "
+                "hin (kWp, Ausrichtung, Wirkungsgrad), auf nicht eingebundene Wechselrichter oder auf Abregelung.")
+    if d and d["days"] >= 7:
+        quality = "gut" if d["within20_pct"] >= 70 else "mittel" if d["within20_pct"] >= 45 else "unsicher"
+        return (f"Vortagsprognose: {d['within20_pct']} % der Tage innerhalb ±20 %, im Mittel "
+                f"{d['mean_abs_pct']:.0f} % Abweichung – Verlässlichkeit {quality}.")
+    return None
+
+
 class ForecastError(Exception):
     pass
 
@@ -240,6 +272,7 @@ class ForecastService:
         self.fetched = time.time()
         self.error = None
         await self.db.run(self._update_history)
+        await self.db.run(self.log_forecast)
         self._save_cache()
         log.info("PV-Prognose aktualisiert: heute %.1f kWh, morgen %.1f kWh (Faktor %.2f)",
                  self.day_kwh(0), self.day_kwh(1), self.factor)
@@ -259,6 +292,75 @@ class ForecastService:
         rows = self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:home' AND bucket >= ? "
                              "AND bucket < ?", (since, int(time.time()) // 3600 * 3600))
         self.profile = consumption_profile(rows, tz, cfg.base_load_w)
+
+    # -------------------------------------------------------------- Prognose-Protokoll (Plausibilität)
+    def _ensure_log(self) -> None:
+        if not getattr(self, "_log_ready", False):
+            self.db.execute(LOG_TABLE)
+            self._log_ready = True
+
+    def log_forecast(self, now: float | None = None) -> None:
+        """Prognose je Stunde festhalten, um sie später mit der gemessenen Erzeugung zu vergleichen.
+
+        dayahead – letzter Stand vom Vortag (Grundlage der Tagesplanung)
+        latest   – letzter Stand vor Beginn der Stunde (Kurzfristprognose)
+        model    – Modell mit dem eingetretenen Wetter (zeigt Fehler in kWp/Ausrichtung/fehlenden Geräten)
+        """
+        if not self.raw:
+            return
+        self._ensure_log()
+        now = now or time.time()
+        tz = ZoneInfo(self.get_tz())
+        today = datetime.fromtimestamp(now, tz).date()
+        hour0 = int(now) // 3600 * 3600
+        rows = []
+        for b in self.raw:
+            w = round(self.power_at(b), 1)
+            if b >= hour0:
+                rows.append(("latest", b, w))
+            if datetime.fromtimestamp(b, tz).date() > today:
+                rows.append(("dayahead", b, w))
+            if b + 3600 <= now:
+                rows.append(("model", b, w))
+        self.db.executemany("INSERT INTO forecast_log(kind,bucket,wh) VALUES(?,?,?) "
+                            "ON CONFLICT(kind,bucket) DO UPDATE SET wh = excluded.wh", rows)
+        self.db.execute("DELETE FROM forecast_log WHERE bucket < ?", (hour0 - LOG_KEEP_DAYS * 86400,))
+
+    def accuracy(self, days: int = 30, now: float | None = None) -> dict:
+        """Vergleich Prognose – gemessene PV-Erzeugung je Tag (nur abgeschlossene Tage)."""
+        self._ensure_log()
+        now = now or time.time()
+        tz = ZoneInfo(self.get_tz())
+        today = datetime.fromtimestamp(now, tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = int((today - timedelta(days=days)).timestamp())
+        end = int(today.timestamp())
+        per: dict[str, dict] = {}
+
+        def add(day_key, k, wh):
+            per.setdefault(day_key, {"actual": 0.0, "dayahead": None, "latest": None, "model": None})
+            per[day_key][k] = (per[day_key][k] or 0.0) + wh
+
+        logged = self.db.query("SELECT kind, bucket, wh FROM forecast_log WHERE bucket >= ? AND bucket < ?", (start, end))
+        if not logged:
+            return {"days": [], "summary": {}, "hint": None}
+        for r in logged:
+            add(datetime.fromtimestamp(r["bucket"], tz).date().isoformat(), r["kind"], r["wh"])
+        for r in self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:pv' AND bucket >= ? AND bucket < ?",
+                               (start, end)):
+            d = datetime.fromtimestamp(r["bucket"], tz).date().isoformat()
+            if d in per:
+                per[d]["actual"] += r["wh"]
+        out = []
+        for d in sorted(per):
+            v = per[d]
+            row = {"date": d, "actual_kwh": round(v["actual"] / 1000, 2)}
+            for k in ("dayahead", "latest", "model"):
+                row[f"{k}_kwh"] = None if v[k] is None else round(v[k] / 1000, 2)
+                row[f"{k}_dev_pct"] = (round((v[k] - v["actual"]) / v["actual"] * 100, 1)
+                                       if v[k] is not None and v["actual"] >= 500 else None)
+            out.append(row)
+        summary = {k: _accuracy_summary(out, k) for k in ("dayahead", "latest", "model")}
+        return {"days": out, "summary": summary, "hint": _accuracy_hint(summary)}
 
     def wake(self) -> None:
         self._wake.set()

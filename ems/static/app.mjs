@@ -486,8 +486,8 @@ function Overview({ user }) {
     </div>
     ${loads.length > 0 && html`<h2 style="margin-top:8px">Steuerbare Verbraucher</h2><div class="grid g3" style="margin-bottom:16px">${loads.map(d => html`<${LoadCard} key=${d.id} d=${d} admin=${admin} />`)}</div>`}
     ${limits.length > 0 && html`<div class="card"><h2>Lastmanagement</h2>${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${devs.find(d => d.id === id)} />`)}</div>`}
-    ${sensors.length > 0 && html`<div class="tiles">${sensors.map(({ d, m, c }) => html`<div class="tile"><div class="label">${c.label || METRIC[m] || m}</div>
-      <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
+    ${sensors.length > 0 && html`<div class="tiles">${sensors.map(({ d, m, c }) => html`<div class="tile"><div class="label">${c.label || METRIC[m] || d.raw_meta?.[m]?.label || m}</div>
+      <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
     <div class="card"><h2>Geräte</h2><div class="scroll"><table><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
       ${devs.map(d => html`<tr><td>${d.name}<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div></td><td>${KIND[d.kind] || d.kind}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
         <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
@@ -778,6 +778,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
   const onField = (p, v) => setCfg(c => set(c, p, v));
   const values = test?.values || dev?.live?.values || {};
   const raw = dev?.live?.raw || {};
+  const rawMeta = dev?.live?.raw_meta || {};
   return html`<${Dialog} title=${title} onClose=${onClose} footer=${step === 2 && html`
       <button onClick=${doTest} disabled=${busy || !cfg.host}>Verbindung testen</button><span style="flex:1"></span>
       ${!editing && html`<button onClick=${() => setStep(mode === "replace" ? 1 : 0)}>Zurück</button>`}
@@ -801,9 +802,9 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
       ${test && html`<div class=${`alert ${test.ok ? "" : "err"}`} style="margin-top:12px">${test.ok ? html`<strong>✓ Verbindung erfolgreich</strong> – ${test.vendor} ${test.model}` : html`<strong>Keine Verbindung:</strong> ${test.error}`}</div>`}
       ${Object.keys(values).length > 0 && html`<h3>Messwerte & Anzeige</h3><p class="muted small">„Übersicht“ zeigt den Wert als Kachel auf der Startseite. Alle Werte stehen für Alarme zur Verfügung.</p>
         <table><thead><tr><th>Wert</th><th class="r">Aktuell</th><th>Bezeichnung</th><th>Übersicht</th><th>Aufzeichnen</th></tr></thead><tbody>
-        ${Object.entries({ ...raw, ...values }).filter(([, v]) => typeof v === "number").map(([k, v]) => { const sc = cfg.sensors?.[k] || {};
-          return html`<tr><td>${METRIC[k] || k}</td><td class="r">${fmtMetric(k, v)}</td>
-            <td><input value=${sc.label || ""} placeholder=${METRIC[k] || k} onInput=${e => onField(`sensors.${k}`, { record: true, ...sc, label: e.target.value || null })} /></td>
+        ${Object.entries({ ...raw, ...values }).filter(([, v]) => typeof v === "number").map(([k, v]) => { const sc = cfg.sensors?.[k] || {}, pm = rawMeta[k] || {};
+          return html`<tr><td>${METRIC[k] || pm.label || k}</td><td class="r">${fmtMetric(k, v, pm.unit ?? undefined)}</td>
+            <td><input value=${sc.label || ""} placeholder=${METRIC[k] || pm.label || k} onInput=${e => onField(`sensors.${k}`, { record: true, ...sc, label: e.target.value || null })} /></td>
             <td><input type="checkbox" aria-label="auf Übersicht" checked=${!!sc.dashboard} onChange=${e => onField(`sensors.${k}`, { record: true, ...sc, dashboard: e.target.checked })} /></td>
             <td><input type="checkbox" aria-label="aufzeichnen" checked=${sc.record ?? ["temperature", "battery_soc"].includes(k)} onChange=${e => onField(`sensors.${k}`, { ...sc, record: e.target.checked })} /></td></tr>`; })}
         </tbody></table>`}`}
@@ -1012,6 +1013,32 @@ function ForecastSetup({ d, setD }) {
       <span class="muted small">Ausrichtung: 0° = Süd, −90° = Ost, 90° = West. Ost/West-Dächer als zwei Flächen anlegen.</span></div>`;
 }
 
+const FC_KIND = { dayahead: "Vortagsprognose", latest: "Kurzfristprognose", model: "Modell mit eingetretenem Wetter" };
+function ForecastAccuracy() {
+  const [a] = usePoll(() => api("/api/forecast/accuracy?days=30"), 3600000);
+  if (!a) return null;
+  const sign = (v) => v == null ? "–" : `${v > 0 ? "+" : ""}${nf1.format(v)} %`;
+  const t = a.days.map(d => +new Date(d.date + "T12:00") / 1000);
+  const series = a.days.length ? [
+    { key: "pv", label: "Gemessen", t, v: a.days.map(d => d.actual_kwh) },
+    { key: "dayahead", label: "Vortagsprognose", color: cssVar("--s7"), dash: [6, 4], span: true, t, v: a.days.map(d => d.dayahead_kwh) },
+    { key: "model", label: "Modell (eingetretenes Wetter)", color: cssVar("--s4"), dash: [2, 4], span: true, t, v: a.days.map(d => d.model_kwh) },
+  ] : [];
+  const kinds = Object.entries(a.summary || {}).filter(([, v]) => v);
+  return html`<h3 style="margin-top:16px">Prognose im Vergleich zur Messung (30 Tage)</h3>
+    ${!a.days.length ? html`<p class="muted small">Das EMS hält jede Stunde die Prognose fest und vergleicht sie mit der gemessenen PV-Erzeugung. Nach den ersten Tagen erscheinen hier Kennzahlen.</p>` : html`
+    ${a.hint && html`<div class="alert small">${a.hint}</div>`}
+    ${kinds.length > 0 && html`<div class="scroll"><table><thead><tr><th>Prognose</th><th class="r">Tage</th><th class="r">Tendenz</th><th class="r">Ø Abweichung je Tag</th><th class="r">Tage innerhalb ±20 %</th></tr></thead><tbody>
+      ${kinds.map(([k, v]) => html`<tr><td>${FC_KIND[k]}</td><td class="r">${v.days}</td><td class="r" title="Summe Prognose gegenüber Summe gemessen">${sign(v.bias_pct)}</td><td class="r">${nf1.format(v.mean_abs_pct)} %</td><td class="r">${v.within20_pct} %</td></tr>`)}
+    </tbody></table></div>`}
+    <${LineChart} series=${series} unit="kWh" height=${200} />
+    <details><summary class="muted small">Werte je Tag (kWh)</summary><div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Tag</th><th class="r">Gemessen</th><th class="r">Vortag</th><th class="r">Abw.</th><th class="r">Kurzfristig</th><th class="r">Abw.</th><th class="r">Modell</th><th class="r">Abw.</th></tr></thead><tbody>
+      ${[...a.days].reverse().map(d => html`<tr><td>${fmtDate(d.date)}</td><td class="r">${nf1.format(d.actual_kwh)}</td>
+        ${["dayahead", "latest", "model"].map(k => html`<td class="r">${d[k + "_kwh"] == null ? "–" : nf1.format(d[k + "_kwh"])}</td><td class="r muted">${d[k + "_dev_pct"] == null ? "–" : `${d[k + "_dev_pct"] > 0 ? "+" : ""}${nf0.format(d[k + "_dev_pct"])} %`}</td>`)}</tr>`)}
+    </tbody></table></div></details>
+    <p class="muted small">Gemessen wird die PV-Erzeugung aller im EMS eingebundenen Erzeuger. Fehlen Wechselrichter oder wurde wegen der Einspeisegrenze abgeregelt, liegt die Messung unter der Prognose – das „Modell mit eingetretenem Wetter“ macht solche Fehler sichtbar, unabhängig von der Wettervorhersage.</p>`}`;
+}
+
 function ForecastCard({ admin }) {
   const [f, reload] = usePoll(() => api("/api/forecast"), 60000);
   const [busy, setBusy] = useState(false);
@@ -1032,6 +1059,7 @@ function ForecastCard({ admin }) {
     ${c && html`<p class="small" style="margin-top:8px"><strong>Auswirkung auf die Regelung:</strong>
       ${c.capacity_missing ? html` <span class="muted">Speicherkapazität fehlt – bitte beim Speicher (Geräte → Bearbeiten) die Kapazität eintragen.</span>` : html`
       Netzladen bis ${pct(c.grid_charge_target_soc)} · Bedarf bis zum nächsten Überschuss ${kWh(p?.bridge_need)}${c.delay ? " · Laden wird verzögert" : ""}`}</p>`}
+    <${ForecastAccuracy} />
     <div class="row" style="margin-top:8px">${admin && html`<button disabled=${busy} onClick=${refresh}>${busy ? "Lade …" : "Jetzt aktualisieren"}</button>`}
       <span class="muted small">${f.fetched ? `Stand ${new Date(f.fetched * 1000).toLocaleString("de-DE")} · ` : ""}${f.attribution}</span></div></div>`;
 }
