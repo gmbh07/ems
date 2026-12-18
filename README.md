@@ -156,6 +156,12 @@ sind Wechselrichter oder Speicher schon als eigenes Gerät eingebunden, „PV ü
 0 stellen. Die automatische Suche erkennt das Gerät an seiner Modbus-Kennung. Weicht die Adresszuordnung in der
 smart1-Konfiguration ab, das Profil kopieren und die Adressen anpassen. Nur lesen, keine Steuerung.
 
+**Alternativ: smart1 Local API (XML-RPC, Port 20000).** Ohne Modbus-Einrichtung nutzbar (ab smart1-Firmware 1.19,
+standardmäßig aktiv). Passwort ist der Unlock Key, falls in der smart1-Konfiguration nicht geändert. Das EMS liest alle
+Sensoren, Zähler und Regelungen (`getAllCurrentLinearValues`) und zeigt sie mit ihrem Namen und ihrer Einheit an. PV,
+Bezug, Einspeisung, Speicher-Lade-/Entladeleistung und SOC werden über den Namen des Elements zugeordnet (Vorgabe wie
+in der Modbus-Liste, z. B. „PV gesamt“, „Bezug“; „-“ = nicht verwenden). Nur lesen.
+
 ### Fronius (Symo, GEN24 Plus)
 
 | | Symo / Primo / Eco (Datamanager) | Symo / Primo GEN24 Plus |

@@ -1,7 +1,9 @@
-"""HTTP-basierte Geräte: go-e Charger, Shelly (Gen1/Gen2+), Fronius Ohmpilot (Solar API)."""
+"""HTTP-basierte Geräte: go-e Charger, Shelly (Gen1/Gen2+), Fronius Ohmpilot (Solar API), OpenDTU, SHRDZM, smart1 Local API."""
 from __future__ import annotations
 
 import logging
+import re
+import xmlrpc.client
 
 import httpx
 
@@ -342,6 +344,126 @@ class ShrdzmMeter(HttpDriver):
         return out
 
 
+# ----------------------------------------------------------------------------- smart1 Local API
+def _num(x) -> float | None:
+    if isinstance(x, bool):
+        return float(x)
+    if isinstance(x, (int, float)):
+        return float(x)
+    if isinstance(x, str) and x.strip():
+        try:
+            return float(x.strip().replace(",", "."))
+        except ValueError:
+            return None
+    return None
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9äöüß]+", "", str(text or "").lower())
+
+
+# Zuordnung: Optionsname -> Standard-Anzeigename des smart1-Elements (wie in der smart1-Konfiguration)
+SMART1_MAP = {
+    "item_pv": "PV gesamt",
+    "item_import": "Bezug",
+    "item_export": "Einspeisung",
+    "item_charge": "Speicher Ladeleistung gesamt",
+    "item_discharge": "Speicher Entladeleistung gesamt",
+    "item_soc": "SOC gesamt",
+}
+_UNIT_FACTOR = {"w": 1.0, "kw": 1000.0, "mw": 1e6}
+
+
+class Smart1LocalApi(HttpDriver):
+    """smart1 Energiemanager über die lokale XML-RPC-Schnittstelle (Port 20000, nur lesen).
+
+    getAllCurrentLinearValues(passwort) liefert alle Sensoren, Zähler und Regelungen mit Schlüssel,
+    Namen, aktuellem Wert und Einheit. Alle Elemente werden als Rohwerte mit Namen angezeigt; die
+    Werte für die Anlage werden über den Namen (oder Schlüssel) des Elements zugeordnet.
+    """
+    vendor = "smart1"
+    model = "smart1 Local API"
+    kind = "ems"
+    verified = False
+
+    def __init__(self, host, port=20000, options=None):
+        super().__init__(host, port, options)
+        self.point_meta: dict[str, dict] = {}
+
+    async def call(self, method: str, *args):
+        body = xmlrpc.client.dumps((str(self.options.get("password") or ""), *args), method)
+        r = await self.client.post(self.base + "/", content=body.encode("utf-8"),
+                                   headers={"Content-Type": "text/xml"})
+        r.raise_for_status()
+        try:
+            (res,), _ = xmlrpc.client.loads(r.content)
+        except xmlrpc.client.Fault as e:
+            raise RuntimeError(f"smart1 Local API: {e.faultString.strip()[:120]}") from None
+        if not isinstance(res, dict):
+            raise RuntimeError("smart1 Local API: unerwartete Antwort")
+        if res.get("ErrorCode") not in (0, "0", None):
+            msg = str(res.get("ErrorString") or "").strip() or f"Fehlercode {res.get('ErrorCode')}"
+            raise RuntimeError(f"smart1 Local API: {msg[:120]}")
+        return res.get("Reply") or {}
+
+    @staticmethod
+    def _flag(v, default=True) -> bool:
+        if v is None or v == "":
+            return default
+        if isinstance(v, str):
+            return v.strip().lower() not in ("0", "false", "nein", "no", "aus")
+        return bool(v)
+
+    async def read(self):
+        reply = await self.call("getAllCurrentLinearValues")
+        raw: dict[str, float | None] = {}
+        meta: dict[str, dict] = {}
+        by_name: dict[str, tuple[float | None, str]] = {}
+        for key, item in reply.items():
+            if not isinstance(item, dict):
+                continue
+            k = re.sub(r"[^A-Za-z0-9_]+", "_", str(item.get("Key") or key))[:64]
+            unit = str(item.get("Unit") or "")
+            val = _num(item.get("Current_Value")) if self._flag(item.get("Valid")) else None
+            raw[k] = val
+            meta[k] = {"label": str(item.get("Name") or k)[:60], "unit": unit[:12]}
+            for ident in (item.get("Name"), item.get("Key"), key):
+                if ident:
+                    by_name.setdefault(_norm(ident), (val, unit))
+        self.point_meta = meta
+
+        def pick(opt: str) -> float | None:
+            name = self.options.get(opt)
+            name = str(SMART1_MAP[opt] if name is None or not str(name).strip() else name).strip()
+            if name == "-":
+                return None
+            val, unit = by_name.get(_norm(name), (None, ""))
+            f = _UNIT_FACTOR.get(unit.strip().lower(), 1.0)
+            return val * f if val is not None else None
+
+        use_pv = self._flag(self.options.get("use_pv"))
+        use_bat = self._flag(self.options.get("use_battery"))
+        pv, imp, exp = pick("item_pv"), pick("item_import"), pick("item_export")
+        chg, dis, soc = pick("item_charge"), pick("item_discharge"), pick("item_soc")
+        out: dict[str, float | None] = dict(raw)
+        out["pv_power"] = pv if use_pv else None
+        bat = None
+        if use_bat and (chg is not None or dis is not None):
+            bat = (chg or 0.0) - (dis or 0.0)
+        out["battery_power"] = bat
+        out["battery_soc"] = soc if use_bat else None
+        if (use_pv and pv is not None) or bat is not None:
+            out["ac_power"] = ((pv or 0.0) if use_pv else 0.0) - (bat or 0.0)
+        else:
+            out["ac_power"] = None
+        out["grid_power"] = (imp or 0.0) - (exp or 0.0) if (imp is not None or exp is not None) else None
+        self.last = dict(out)
+        return out
+
+    async def device_info(self) -> dict:
+        return await self.call("getDeviceInfo")
+
+
 HTTP_DRIVERS = {
     "goe_http": {"cls": GoeCharger, "name": "go-e Charger (HTTP-API v2)", "vendor": "go-e", "kind": "wallbox",
                  "port": 80, "verified": False, "source": "go-e API v2 Dokumentation",
@@ -388,6 +510,32 @@ HTTP_DRIVERS = {
                             "Werte müssen dort angezeigt werden. Benutzer und Passwort sind die Zugangsdaten des "
                             "Moduls. Netzleistung = 1.7.0 − 2.7.0 (positiv = Bezug). Der Zähler liefert je nach "
                             "Typ nur alle 1–5 s neue Werte; fehlende Kennzahlen bleiben leer."},
+    "smart1_localapi": {"cls": Smart1LocalApi, "name": "smart1 Local API (XML-RPC)", "vendor": "smart1",
+                        "group": "smart1", "kind": "ems", "port": 20000, "verified": False,
+                        "source": "smart1 LocalAPI (XML-RPC, getAllCurrentLinearValues)",
+                        "params": {
+                            "password": {"label": "Local-API-Passwort (Standard: Unlock Key)", "type": "password",
+                                         "default": ""},
+                            "use_pv": {"label": "PV übernehmen", "type": "bool", "default": True,
+                                       "help": "aus, wenn die Wechselrichter schon als eigene Geräte eingebunden sind"},
+                            "use_battery": {"label": "Speicher übernehmen", "type": "bool", "default": True,
+                                            "help": "aus, wenn die Speicher schon als eigene Geräte eingebunden sind"},
+                            "item_pv": {"label": "Element PV-Leistung", "type": "str", "default": SMART1_MAP["item_pv"]},
+                            "item_import": {"label": "Element Netzbezug", "type": "str",
+                                            "default": SMART1_MAP["item_import"]},
+                            "item_export": {"label": "Element Einspeisung", "type": "str",
+                                            "default": SMART1_MAP["item_export"]},
+                            "item_charge": {"label": "Element Speicher-Ladeleistung", "type": "str",
+                                            "default": SMART1_MAP["item_charge"]},
+                            "item_discharge": {"label": "Element Speicher-Entladeleistung", "type": "str",
+                                               "default": SMART1_MAP["item_discharge"]},
+                            "item_soc": {"label": "Element Ladestand (SOC)", "type": "str",
+                                         "default": SMART1_MAP["item_soc"]}},
+                        "hint": "Lokale Schnittstelle des smart1 auf Port 20000 (ab Firmware 1.19, standardmäßig "
+                                "aktiv). Passwort ist der Unlock Key, sofern in der smart1-Konfiguration nicht "
+                                "geändert. Alle Sensoren, Zähler und Regelungen erscheinen mit ihrem Namen in der "
+                                "Geräteansicht. Für die Anlage werden die Elemente über ihren Namen zugeordnet "
+                                "(Groß-/Kleinschreibung egal; leeres Feld = grau angezeigter Standardname, „-“ = nicht verwenden). Nur lesen."},
     "shelly_em": {"cls": ShellyEM, "name": "Shelly Pro 3EM / 3EM", "vendor": "Shelly", "kind": "meter",
                   "port": 80, "verified": False, "source": "Shelly API"},
     "fronius_ohmpilot_solarapi": {"cls": FroniusOhmpilot, "name": "Fronius Ohmpilot (nur Anzeige über Solar API des Wechselrichters)",

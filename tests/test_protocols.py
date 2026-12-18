@@ -408,3 +408,54 @@ async def test_smart1_local_over_real_modbus_tcp():
         await conn.close()
         srv.close()
         await srv.wait_closed()
+
+
+async def test_smart1_localapi_xmlrpc():
+    import xmlrpc.client
+
+    import httpx
+
+    from ems.drivers.http_drivers import HTTP_DRIVERS, Smart1LocalApi
+    seen = []
+
+    def items():
+        def it(key, name, val, unit, valid=True):
+            return {"Key": key, "Name": name, "Current_Value": val, "Unit": unit, "Valid": valid}
+        return {"counter_1": it("counter_1", "Bezug", "120", "W"),
+                "counter_2": it("counter_2", "Einspeisung", "0", "W"),
+                "sensor_3": it("sensor_3", "PV gesamt", "3,5", "kW"),
+                "sensor_4": it("sensor_4", "Speicher Ladeleistung gesamt", "1000", "W"),
+                "sensor_5": it("sensor_5", "Speicher Entladeleistung gesamt", "0", "W"),
+                "sensor_6": it("sensor_6", "SOC gesamt", "71.5", "%"),
+                "onewire_7": it("onewire_7", "Boiler oben", "40.8125", "°C"),
+                "onewire_8": it("onewire_8", "defekt", "0", "°C", False)}
+
+    def handler(request):
+        params, method = xmlrpc.client.loads(request.content)
+        seen.append((method, params))
+        if params[0] != "geheim":
+            res = {"ErrorCode": 3, "ErrorString": "wrong password", "Reply": {}}
+        else:
+            res = {"ErrorCode": 0, "ErrorString": "", "Reply": items()}
+        body = xmlrpc.client.dumps((res,), methodresponse=True, encoding="iso-8859-1")
+        return httpx.Response(200, content=body.encode("iso-8859-1"), headers={"Content-Type": "text/xml"})
+
+    assert HTTP_DRIVERS["smart1_localapi"]["kind"] == "ems" and HTTP_DRIVERS["smart1_localapi"]["port"] == 20000
+    drv = Smart1LocalApi("127.0.0.1", 20000, {"password": "geheim"})
+    drv.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    v = await drv.read()
+    assert seen[-1] == ("getAllCurrentLinearValues", ("geheim",))
+    assert v["pv_power"] == pytest.approx(3500) and v["grid_power"] == pytest.approx(120)
+    assert v["battery_power"] == pytest.approx(1000) and v["battery_soc"] == pytest.approx(71.5)
+    assert v["ac_power"] == pytest.approx(2500)
+    assert v["onewire_7"] == pytest.approx(40.8125) and v["onewire_8"] is None
+    assert drv.point_meta["onewire_7"] == {"label": "Boiler oben", "unit": "°C"}
+    # Speicher nicht übernehmen, PV über anderen Namen (Groß-/Kleinschreibung egal)
+    drv.options.update({"use_battery": False, "item_pv": "pv GESAMT", "item_export": "-", "item_import": ""})
+    v = await drv.read()
+    assert v["battery_power"] is None and v["battery_soc"] is None and v["ac_power"] == pytest.approx(3500)
+    assert v["grid_power"] == pytest.approx(120)
+    drv.options["password"] = "falsch"
+    with pytest.raises(RuntimeError, match="wrong password"):
+        await drv.read()
+    await drv.close()
