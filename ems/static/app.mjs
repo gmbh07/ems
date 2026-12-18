@@ -131,14 +131,21 @@ function RangePicker({ unit, start, onChange, hours = false }) {
 
 // ====================================================================== Diagramme
 function useWidth(ref) {
-  const [w, setW] = useState(600);
+  // Breite des Elements beobachten – auch wenn es erst später erscheint (z. B. leeres Diagramm, dann Daten)
+  const [w, setW] = useState(0);
+  const seen = useRef(null), ro = useRef(null);
   useEffect(() => {
-    if (!ref.current) return;
-    const ro = new ResizeObserver(e => setW(Math.max(280, Math.floor(e[0].contentRect.width))));
-    ro.observe(ref.current);
-    return () => ro.disconnect();
-  }, []);
-  return w;
+    const el = ref.current;
+    if (el === seen.current) return;
+    ro.current?.disconnect(); seen.current = el;
+    if (!el) return;
+    const upd = (px) => setW(Math.max(240, Math.floor(px)));
+    upd(el.clientWidth);
+    ro.current = new ResizeObserver(e => upd(e[0].contentRect.width));
+    ro.current.observe(el);
+  });
+  useEffect(() => () => ro.current?.disconnect(), []);
+  return w || 600;
 }
 
 // Linien-Diagramm (uPlot) mit Fadenkreuz und Werteanzeige für alle Reihen
@@ -197,16 +204,19 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
   if (!buckets.length) return html`<div ref=${ref} class="muted" style="padding:40px 0;text-align:center">Noch keine Daten für diesen Zeitraum.</div>`;
   const maxP = Math.max(1, ...rows.map(r => pos.reduce((s, [k]) => s + r[k], 0)));
   const maxN = Math.max(0, ...rows.map(r => neg.reduce((s, [k]) => s + r[k], 0)));
-  const nice = (v) => { const e = Math.pow(10, Math.floor(Math.log10(v || 1))); return Math.ceil(v / e) * e; };
-  const top = nice(maxP), step = top / 2, bot = maxN > maxP * 0.02 ? Math.ceil(maxN / step) * step : 0;
-  const dec = step >= 10000 ? 0 : step >= 1000 ? 1 : step >= 100 ? 2 : 3;
-  const tickLabel = (wh) => `${(wh / 1000).toLocaleString("de-DE", { maximumFractionDigits: dec })} kWh`;
-  const L = 56, R = 8, T = 8, B = 24, ph = height - T - B, pw = width - L - R;
+  // Einheitlicher Teilstrich-Abstand (1-2-5) für beide Richtungen, höchstens ~6 Linien
+  const niceStep = (v) => { const e = Math.pow(10, Math.floor(Math.log10(v))), f = v / e; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * e; };
+  const showNeg = maxN > maxP * 0.02;
+  const step = niceStep(Math.max(1, (maxP + (showNeg ? maxN : 0)) / 4));
+  const top = Math.max(step, Math.ceil(maxP / step) * step), bot = showNeg ? Math.ceil(maxN / step) * step : 0;
+  const dec = Math.min(3, Math.max(0, Math.ceil(-Math.log10(step / 1000) - 1e-9)));
+  const tickLabel = (wh) => `${(wh / 1000).toLocaleString("de-DE", { minimumFractionDigits: dec, maximumFractionDigits: dec })} kWh`;
+  const L = 66, R = 8, T = 8, B = 24, ph = height - T - B, pw = width - L - R;
   const y = (v) => T + ph * (top - v) / (top + bot);
   const band = pw / rows.length, bw = Math.min(24, Math.max(3, band * 0.7));
   const label = (t) => group === "hour" ? t.slice(11, 13) : group === "day" ? `${t.slice(8, 10)}.` : group === "month" ? new Date(t + "-01T00:00").toLocaleDateString("de-DE", { month: "short" }) : t;
   const every = Math.ceil(rows.length / Math.max(1, Math.floor(pw / 34)));
-  const ticks = [top, step, 0]; for (let v = step; v <= bot + 1e-9; v += step) ticks.push(-v);
+  const ticks = []; for (let v = top; v >= -bot - 1e-9; v -= step) ticks.push(Math.abs(v) < step / 2 ? 0 : v);
   const seg = (x, y0, y1, k, roundTop, roundBot) => {
     const h = Math.abs(y1 - y0); if (h < 1.5) return null;
     const yy = Math.min(y0, y1), r = Math.min(4, h / 2, bw / 2);
@@ -214,7 +224,7 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
     const d = `M${x},${yy + rt} q0,-${rt} ${rt},-${rt} h${bw - 2 * rt} q${rt},0 ${rt},${rt} v${h - rt - rb} q0,${rb} -${rb},${rb} h-${bw - 2 * rb} q-${rb},0 -${rb},-${rb} z`;
     return html`<path d=${d} fill=${color(k)} />`;
   };
-  const kw = (wh) => Math.abs(wh) >= 10000 ? `${nf0.format(wh / 1000)} kWh` : `${nf1.format(wh / 1000)} kWh`;
+  const kw = (wh) => Math.abs(wh) >= 10000 ? `${nf0.format(wh / 1000)} kWh` : Math.abs(wh) >= 1000 ? `${nf1.format(wh / 1000)} kWh` : `${nf0.format(wh)} Wh`;
   return html`<div class="chart" ref=${ref} onMouseLeave=${() => setHover(null)}>
     <div class="legend">${[...pos, ...neg].map(([k, n]) => html`<span><i class="key" style=${`background:${color(k)}`}></i>${n}</span>`)}</div>
     <svg width=${width} height=${height} role="img" aria-label="Energie je Zeitabschnitt">
@@ -234,7 +244,7 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
             onMouseEnter=${() => setHover(i)} onFocus=${() => setHover(i)} onBlur=${() => setHover(null)} /></g>`;
       })}
     </svg>
-    ${hover != null && html`<div class="tip" style=${`left:${Math.min(width - 190, L + band * hover + band)}px;top:10px`}>
+    ${hover != null && html`<div class="tip" style=${`left:${Math.max(0, Math.min(width - 236, L + band * hover + band))}px;top:10px`}>
       <div class="t">${rows[hover].t.replace("T", " ")}</div>
       <div class="r"><i class="key line" style=${`background:${color("home")}`}></i>Verbrauch<b>${kw(rows[hover].home)}</b></div>
       <div class="r"><i class="key line" style=${`background:${color("pv")}`}></i>PV-Erzeugung<b>${kw(rows[hover].pv)}</b></div>
@@ -245,7 +255,7 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
 
 // Energiefluss (live)
 function Flow({ site }) {
-  const g = site.grid_power, pv = site.pv_power, b = site.battery_power, home = site.load_power;
+  const g = site.grid_power, pv = site.pv_power, b = site.battery_power, home = site.load_power == null ? null : Math.max(0, site.load_power);
   const ev = site.ev_power || 0, heat = site.heater_power || 0;
   const node = (x, y, k, name, v, sub) => html`<g class="node" transform=${`translate(${x},${y})`}>
     <circle r="40" stroke=${color(k)} /><text class="v" text-anchor="middle" y="2">${v}</text>
@@ -461,8 +471,8 @@ function Overview({ user }) {
         <div class="value">${W(s.grid_power == null ? null : Math.abs(s.grid_power))}</div><div class="sub">${st.modes.max_export_w != null ? `Einspeisegrenze ${W(st.modes.max_export_w)}` : ""}</div></div>
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("battery")}`}></i>Speicher</div><div class="value">${pct(s.battery_soc)}</div>
         <div class="sub">${s.battery_power == null ? "kein Speicher" : s.battery_power > 20 ? `lädt ${W(s.battery_power)}` : s.battery_power < -20 ? `entlädt ${W(-s.battery_power)}` : "Ruhe"}${st.battery_note ? html`<br/>${st.battery_note}` : ""}</div></div>
-      <div class="tile"><div class="label"><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</div><div class="value">${W(s.load_power)}</div>
-        <div class="sub">davon Wallbox ${W(s.ev_power)}, Heizstab ${W(s.heater_power)}</div></div>
+      <div class="tile"><div class="label"><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</div><div class="value">${W(s.load_power == null ? null : Math.max(0, s.load_power))}</div>
+        <div class="sub">${s.load_power < -50 ? html`<span>⚠ Messwerte passen nicht zusammen: ${W(-s.grid_power)} Einspeisung bei ${W(s.inverter_ac_power)} Erzeugung – Erzeuger fehlt oder Vorzeichen des Netzzählers prüfen</span>` : `davon Wallbox ${W(s.ev_power)}, Heizstab ${W(s.heater_power)}`}</div></div>
       ${st.tariff?.price_ct != null && html`<div class="tile"><div class="label">Strompreis jetzt</div><div class="value">${nf1.format(st.tariff.price_ct)} ct</div>
         <div class="sub">${st.tariff.cheap_now ? "günstige Stunde – Netzladen erlaubt" : st.tariff.min_ct != null ? `heute ab ${nf1.format(st.tariff.min_ct)} ct/kWh` : ""}</div></div>`}
       ${fc?.enabled && fc.today_kwh != null && html`<div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Prognose</div><div class="value">${nf1.format(fc.today_kwh)} kWh</div>
@@ -594,7 +604,7 @@ function History() {
   (avail || []).forEach(a => (byDev[a.device + (a.deleted ? " (archiviert)" : "")] ||= []).push(a));
   return html`<h1>Verlauf</h1>
     <${RangePicker} hours unit=${unit} start=${start} onChange=${(u, d) => { setUnit(u); setStart(d); }} />
-    <div class="grid" style="grid-template-columns:minmax(220px,280px) 1fr;align-items:start">
+    <div class="grid g-side">
       <div class="card"><h2>Messwerte</h2><p class="muted small">Bis zu 8 Werte gleichzeitig. Je Einheit ein eigenes Diagramm.</p>
         ${Object.entries(byDev).map(([dev, items]) => html`<h3>${dev}</h3>${items.map(a => html`<label class="check small"><input type="checkbox" checked=${keys.includes(a.key)}
           disabled=${!keys.includes(a.key) && keys.length >= 8} onChange=${e => setKeys(e.target.checked ? [...keys, a.key] : keys.filter(x => x !== a.key))} />${METRIC[a.metric] || a.metric}</label>`)}`)}
