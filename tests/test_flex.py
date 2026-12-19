@@ -210,3 +210,64 @@ def test_switch_threshold_on_battery_soc():
     sw.state.values = {"on": True, "power": 500}
     assert plan_of(fc.compute([sw], {**site, "battery_soc": 85}, SITE, now=20), "sw").params["on"] is True
     assert plan_of(fc.compute([sw], {**site, "battery_soc": 79}, SITE, now=30), "sw").params["on"] is False
+
+
+def _amps(res, dev_id):
+    p = plan_of(res, dev_id)
+    return p.params["amps"] if p.params["enabled"] else 0
+
+
+def test_wallboxes_same_priority_share_equally():
+    lp = {"mode": "pv", "enable_delay_s": 0, "disable_delay_s": 0, "priority": 5}
+    a = dev("a", "wallbox", {"status": 1, "power": 0}, loadpoint=lp)
+    b = dev("b", "wallbox", {"status": 1, "power": 0}, loadpoint=lp)
+    fc = FlexController()
+    site = {"grid_power": -11040, "battery_power": 0, "battery_soc": 50}     # 11 kW = 2 × 8 A × 3 × 230 V
+    res = fc.compute([a, b], site, SITE, now=0)
+    res = fc.compute([a, b], site, SITE, now=1)
+    assert _amps(res, "a") == 8 and _amps(res, "b") == 8
+    assert "geteilt" in plan_of(res, "a").note
+
+
+def test_wallboxes_share_only_as_many_as_surplus_allows():
+    lp = {"mode": "pv", "enable_delay_s": 0, "disable_delay_s": 0, "priority": 5}
+    a = dev("a", "wallbox", {"status": 1, "power": 0}, loadpoint=lp)
+    b = dev("b", "wallbox", {"status": 1, "power": 0}, loadpoint=lp)
+    fc = FlexController()
+    site = {"grid_power": -6000, "battery_power": 0, "battery_soc": 50}      # reicht nur für eine (min 4,1 kW)
+    for t in range(3):
+        res = fc.compute([a, b], site, SITE, now=t)
+    assert _amps(res, "a") == 8 and _amps(res, "b") == 0                     # die zuerst angelegte lädt
+
+
+def test_higher_priority_first_then_equal_share():
+    hi = dev("hi", "wallbox", {"status": 1, "power": 0},
+             loadpoint={"mode": "pv", "enable_delay_s": 0, "priority": 7, "max_current": 10})
+    lp = {"mode": "pv", "enable_delay_s": 0, "priority": 5}
+    a = dev("a", "wallbox", {"status": 1, "power": 0}, loadpoint=lp)
+    b = dev("b", "wallbox", {"status": 1, "power": 0}, loadpoint=lp)
+    fc = FlexController()
+    site = {"grid_power": -(6900 + 8280), "battery_power": 0, "battery_soc": 50}   # 10 A für hi, Rest 2 × 6 A
+    for t in range(3):
+        res = fc.compute([a, hi, b], site, SITE, now=t)
+    assert _amps(res, "hi") == 10 and _amps(res, "a") == 6 and _amps(res, "b") == 6
+
+
+def test_shared_wallbox_capped_gives_rest_to_other():
+    a = dev("a", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "pv", "enable_delay_s": 0, "max_current": 6})
+    b = dev("b", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "pv", "enable_delay_s": 0})
+    fc = FlexController()
+    site = {"grid_power": -11040, "battery_power": 0, "battery_soc": 50}
+    for t in range(3):
+        res = fc.compute([a, b], site, SITE, now=t)
+    assert _amps(res, "a") == 6 and _amps(res, "b") == 10                    # a hat nur 6 A, Rest an b
+
+
+def test_minpv_and_pv_share():
+    a = dev("a", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "minpv", "priority": 5})
+    b = dev("b", "wallbox", {"status": 1, "power": 0}, loadpoint={"mode": "pv", "enable_delay_s": 0, "priority": 5})
+    fc = FlexController()
+    site = {"grid_power": -8280, "battery_power": 0, "battery_soc": 50}      # 8,3 kW: a hat 4,1 kW Pflicht
+    for t in range(3):
+        res = fc.compute([a, b], site, SITE, now=t)
+    assert _amps(res, "a") == 6 and _amps(res, "b") == 6

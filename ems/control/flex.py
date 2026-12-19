@@ -64,6 +64,29 @@ class _MeterState:
 
 
 @dataclass
+class _ShareRound:
+    """Budgets einer Gruppe gleich priorisierter Wallboxen in einem Regelzyklus."""
+    order: list
+    alloc: dict
+    carry: float = 0.0
+
+    def __post_init__(self):
+        self.left = sum(1 for d in self.order if d.id in self.alloc)
+
+    def budget(self, d) -> float:
+        if d.id not in self.alloc:
+            return 0.0
+        extra = self.carry / max(1, self.left)
+        self.carry -= extra
+        self.left -= 1
+        return self.alloc[d.id] + extra
+
+    def give_back(self, unused: float) -> None:
+        if unused > 1e-6:
+            self.carry += unused
+
+
+@dataclass
 class FlexResult:
     plans: list[Plan] = field(default_factory=list)
     delta_w: float = 0.0           # erwartete Änderung der Netzleistung
@@ -152,8 +175,25 @@ class FlexController:
         # 1. Pflichtanteile (Sofort-Laden, Mindeststrom, "Ein")
         mandatory = {d.id: self._mandatory(d) for d in flex}
         remaining = None if surplus is None else surplus - sum(mandatory.values())
-        # 2. Überschuss nach Priorität verteilen
+        # 2. Überschuss nach Priorität verteilen; Wallboxen gleicher Priorität teilen sich ihren Anteil gleichmäßig
+        self._share_groups = self._share_groups_for(flex) if remaining is not None else {}
+        shared: set[str] = set()
         for d in flex:
+            if d.id in shared:
+                continue
+            if d.kind == "wallbox" and d.id in self._share_groups:
+                group = self._share_groups[d.id]
+                rnd = self._share_round(group, remaining) if remaining is not None else None
+                for wb in (rnd.order if rnd else group):
+                    b = rnd.budget(wb) if rnd else None
+                    plan, used = self._wallbox(wb, b, now)
+                    if rnd:
+                        remaining -= used
+                        rnd.give_back(b - used)
+                    plan.note += " · geteilt" if plan.planned_w > 0 else ""
+                    res.plans.append(plan)
+                    shared.add(wb.id)
+                continue
             if d.kind == "wallbox":
                 plan, used = self._wallbox(d, remaining, now)
             elif d.kind == "heater":
@@ -221,6 +261,57 @@ class FlexController:
     def _connected(d: Device) -> bool:
         st = d.v("status")
         return st is None or st in (1, 2)
+
+    # ------------------------------------------------------------------ gleichmäßige Aufteilung
+    def _sharing(self, d: Device) -> bool:
+        return (d.kind == "wallbox" and d.cfg.loadpoint.mode in ("pv", "minpv") and self._connected(d))
+
+    def _share_groups_for(self, flex: list[Device]) -> dict[str, list[Device]]:
+        """Gruppen gleicher Priorität mit mindestens zwei ladebereiten Wallboxen (PV / Min+PV)."""
+        by_prio: dict[int, list[Device]] = {}
+        for d in flex:
+            if self._sharing(d):
+                by_prio.setdefault(self._priority(d), []).append(d)
+        return {d.id: g for g in by_prio.values() if len(g) >= 2 for d in g}
+
+    def _need(self, d: Device) -> float:
+        """Mindestanteil, mit dem eine Wallbox im PV-Modus laden (bzw. starten) kann; Min+PV: 0 (Basis ist Pflicht)."""
+        lp = d.cfg.loadpoint
+        if lp.mode == "minpv":
+            return 0.0
+        s = self.st(d.id, lp.phases)
+        ph = 1 if (lp.phase_switching and d.driver.supports_phase_switch and lp.phases == 3) else self._phases(d)
+        pmin = lp.min_current * lp.voltage * ph
+        return pmin if s.enabled else pmin + lp.enable_threshold_w
+
+    def _share_cap(self, d: Device) -> float:
+        lp = d.cfg.loadpoint
+        ph = self._phases(d) if lp.mode == "minpv" else lp.phases
+        full = lp.max_current * lp.voltage * ph
+        return full - lp.min_current * lp.voltage * ph if lp.mode == "minpv" else full
+
+    def _share_round(self, group: list[Device], remaining: float) -> "_ShareRound":
+        """Aufteilung für Wallboxen gleicher Priorität.
+
+        1. So viele Wallboxen laden lassen, wie der Überschuss für ihre Mindestanteile reicht; reicht er nicht für
+           alle, fallen zuerst die noch nicht ladenden, dann die zuletzt angelegten heraus (bleibt stabil).
+        2. Jede bekommt ihren Mindestanteil, der Rest wird gleich aufgeteilt („Wasserstand“): wer den Höchststrom
+           erreicht, gibt den Rest an die anderen ab. Was eine Wallbox nicht nutzt (z. B. wartet noch auf den Start),
+           geht an die folgenden."""
+        R = max(0.0, remaining)
+        cands = list(group)
+        while cands and sum(self._need(d) for d in cands) > R + 1e-6:
+            waiting = [d for d in cands if not self.st(d.id).enabled]
+            cands.remove(waiting[-1] if waiting else cands[-1])
+        alloc = {d.id: self._need(d) for d in cands}
+        rest = R - sum(alloc.values())
+        room = sorted(cands, key=lambda d: self._share_cap(d) - alloc[d.id])
+        for i, d in enumerate(room):
+            give = min(max(0.0, self._share_cap(d) - alloc[d.id]), rest / (len(room) - i))
+            alloc[d.id] += give
+            rest -= give
+        order = sorted(group, key=lambda d: self.st(d.id).enabled)     # wartende zuerst: ihr Anteil wandert weiter
+        return _ShareRound(order, alloc, max(0.0, rest))
 
     # ------------------------------------------------------------------ Wallbox
     def _wallbox(self, d: Device, budget: float | None, now: float) -> tuple[Plan, float]:
