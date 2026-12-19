@@ -235,6 +235,17 @@ Technisch legt das EMS (ohne Root-Rechte) nur `/var/lib/ems/update-request` an; 
 `ems-update.path` startet daraufhin `ems-update.service`, das `deploy/update.sh` als root ausführt (neuesten Stand
 holen, Installer starten). Protokoll: `/var/lib/ems/update.log`.
 
+**Frühere Version wiederherstellen:** Macht ein Update Probleme, lässt sich unter **System → Update → „Frühere Version
+wiederherstellen“** ein älterer Stand installieren – entweder ein zuvor installierter (aus dem Verlauf) oder ein
+beliebiger älterer Stand aus dem Repository. Vor jedem Update und jeder Rückkehr
+- sichert `update.sh` die Datenbank nach `/var/lib/ems/backups/` (die 5 neuesten bleiben erhalten) und
+- merkt sich den bisherigen Stand in `/var/lib/ems/update-history.json`.
+
+Optional lässt sich bei der Rückkehr auch die Datenbank auf die Sicherung vor dem damaligen Update zurücksetzen – nur
+nötig, wenn ein Update Daten oder Einstellungen beschädigt hat; Messwerte und Änderungen seit der Sicherung gehen dabei
+verloren. „Jetzt aktualisieren“ führt jederzeit wieder auf den neuesten Stand. Hinweis: Stände vor Einführung dieser
+Funktion haben selbst noch keine Rückkehr-Funktion in der Oberfläche; von dort geht es mit „Jetzt aktualisieren“ zurück.
+
 **Auf der Konsole:** `sudo ems-setup` → „Aktualisieren“, oder ohne Menü
 `curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/deploy/install.sh | sudo bash -s -- --update --unattended`.
 Installationen vor dieser Version einmalig so aktualisieren – danach steht der Knopf in der Oberfläche bereit.

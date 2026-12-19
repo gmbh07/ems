@@ -1730,6 +1730,50 @@ function Users({ user }) {
         ["role", "Rolle", "sel", { options: [["viewer", "Betrachter (nur lesen)"], ["admin", "Administrator"]] }]]} /></${Dialog}>`}`;
 }
 
+// Rückkehr zu einer früheren Version (falls ein Update Probleme macht)
+function RollbackSection({ installed, busy, onStart }) {
+  const [open, setOpen] = useState(false);
+  const [v, setV] = useState(null);
+  const [pick, setPick] = useState(null);        // gewählte Version
+  const [restore, setRestore] = useState(false);
+  const [all, setAll] = useState(false);
+  useEffect(() => { if (open && !v) api("/api/system/update/versions").then(setV).catch(e => setV({ error: e.message, history: [], commits: [] })); }, [open]);
+  const short = (c) => (c || "").slice(0, 7);
+  const when = (d) => d ? new Date(d).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "";
+  const cur = installed.commit || "";
+  const hist = (v?.history || []).filter(h => h.commit !== cur);
+  const known = new Set([cur, ...hist.map(h => h.commit)]);
+  const idx = (v?.commits || []).findIndex(c => c.commit === cur);
+  const older = (v?.commits || []).filter((c, i) => !known.has(c.commit) && (idx < 0 || i > idx));
+  const start = () => {
+    const what = `${short(pick.commit)} – ${pick.subject || ""}`;
+    if (!confirm(`Zur Version ${what} zurückkehren?\n\nDas EMS ist dabei 1–3 Minuten nicht erreichbar.${restore ? "\n\nDie Datenbank wird auf den Stand der Sicherung zurückgesetzt – alles, was seitdem aufgezeichnet oder eingestellt wurde, geht verloren (die aktuelle Datenbank wird vorher gesichert)." : ""}`)) return;
+    onStart({ action: "rollback", commit: pick.commit, restore_db: restore ? pick.backup : null }); setPick(null);
+  };
+  const row = (c, label) => html`<tr class=${pick?.commit === c.commit ? "hl" : ""}>
+    <td><code>${short(c.commit)}</code>${c.version ? html` <span class="muted small">v${c.version}</span>` : ""}</td>
+    <td>${c.subject}<div class="muted small">${label}</div></td>
+    <td class="r"><button class="small" disabled=${busy} onClick=${() => { setPick(c); setRestore(false); }}>Auswählen</button></td></tr>`;
+  return html`<details style="margin-top:12px" open=${open} onToggle=${e => setOpen(e.target.open)}><summary>Frühere Version wiederherstellen</summary>
+    <p class="small muted">Macht ein Update Probleme, lässt sich hier eine frühere Version installieren. Vor jedem Update bzw. jeder Rückkehr merkt sich das EMS den bisherigen Stand und sichert die Datenbank (die letzten 5 Sicherungen bleiben erhalten). Mit „Jetzt aktualisieren“ geht es jederzeit wieder auf den neuesten Stand.</p>
+    ${!v ? html`<p class="muted small">Lade …</p>` : html`
+      ${v.error && html`<p class="small muted">${v.error}</p>`}
+      <div class="scroll"><table class="small"><tbody>
+        ${hist.map(h => row(h, `zuvor installiert${h.left_at ? `, bis ${when(h.left_at)}` : ""}${h.backup ? " · Datenbank-Sicherung vorhanden" : ""}`))}
+        ${(all ? older : older.slice(0, 5)).map(c => row(c, when(c.date)))}
+      </tbody></table></div>
+      ${!hist.length && !older.length && html`<p class="small muted">Noch keine früheren Versionen bekannt.</p>`}
+      ${older.length > 5 && html`<button class="ghost small" onClick=${() => setAll(!all)}>${all ? "weniger anzeigen" : `${older.length - 5} ältere Stände anzeigen`}</button>`}
+      ${pick && html`<div class="card" style="margin-top:10px;padding:12px">
+        <strong>Zurück zu <code>${short(pick.commit)}</code></strong><div class="small">${pick.subject}</div>
+        ${pick.backup ? html`<label class="check small" style="margin-top:8px;align-items:flex-start"><input type="checkbox" style="width:auto;flex:none;margin-top:3px" checked=${restore} onChange=${e => setRestore(e.target.checked)} />
+            <span>Auch die Datenbank auf den Stand vor dem damaligen Update zurücksetzen<br /><span class="muted">nur nötig, wenn das Update Daten oder Einstellungen beschädigt hat – Messwerte und Änderungen seitdem gehen verloren</span></span></label>`
+          : html`<p class="small muted">Die aktuelle Datenbank bleibt erhalten (sie wird vorher gesichert).</p>`}
+        <div class="row" style="margin-top:8px"><button class="primary" disabled=${busy} onClick=${start}>Diese Version installieren</button><button class="ghost" onClick=${() => setPick(null)}>Abbrechen</button></div>
+      </div>`}`}
+  </details>`;
+}
+
 function UpdateCard() {
   const [st, setSt] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1749,7 +1793,7 @@ function UpdateCard() {
         const u = s.update;
         if (["ok", "failed"].includes(u.state) && u.time >= watch) {
           setWatch(null);
-          if (u.state === "ok") { toast("Update abgeschlossen – Seite wird neu geladen"); setTimeout(() => location.reload(), 2000); }
+          if (u.state === "ok") { toast(`${u.message || "Update abgeschlossen"} – Seite wird neu geladen`); setTimeout(() => location.reload(), 2000); }
           else toast(u.message || "Update fehlgeschlagen", true);
         }
       } catch (e) { setDown(true); }
@@ -1778,6 +1822,10 @@ function UpdateCard() {
     <div class="row" style="margin-top:12px">
       <button disabled=${busy || running} onClick=${check}>Nach Updates suchen</button>
       <button class="primary" disabled=${busy || running || !st.supported || !(rem && rem.available)} onClick=${start}>Jetzt aktualisieren</button></div>
+    ${!running && st.supported && html`<${RollbackSection} installed=${inst} busy=${busy} onStart=${async (body) => {
+      setBusy(true);
+      try { setSt(await api("/api/system/update", { method: "POST", body })); setWatch(Date.now() / 1000 - 5); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+    }} />`}
     ${(running || (st.log && u.state === "failed")) && html`<details open style="margin-top:10px"><summary>Protokoll</summary><pre class="log" ref=${logRef}>${st.log || "…"}</pre></details>`}
     ${!running && st.log && u.state !== "failed" && html`<details style="margin-top:10px"><summary class="muted small">Protokoll des letzten Updates</summary><pre class="log" ref=${logRef}>${st.log}</pre></details>`}
   </div>`;

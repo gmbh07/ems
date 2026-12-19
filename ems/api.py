@@ -885,13 +885,33 @@ def create_app(ems: EmsApp) -> FastAPI:
         return ems.updater.status()
 
     @app.post("/api/system/update", dependencies=[Depends(admin)])
-    def update_start():
+    def update_start(body: dict | None = Body(None)):
+        body = body or {}
+        action = str(body.get("action") or "update")
         try:
-            ems.updater.request()
+            ems.updater.request(action, body.get("commit"), body.get("restore_db") or None)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
-        ems.alerts.event("info", "Update gestartet", "über die Weboberfläche", notify=False)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if action == "rollback":
+            ems.alerts.event("info", "Rückkehr zu früherer Version gestartet",
+                             f"Version {str(body.get('commit'))[:7]}" + (", mit Datenbank-Sicherung" if body.get("restore_db") else ""),
+                             notify=False)
+        else:
+            ems.alerts.event("info", "Update gestartet", "über die Weboberfläche", notify=False)
         return ems.updater.status()
+
+    @app.get("/api/system/update/versions", dependencies=[Depends(admin)])
+    async def update_versions():
+        """Frühere Stände: zuvor installierte (mit Datenbank-Sicherung) und die letzten Stände auf GitHub."""
+        try:
+            commits = await ems.updater.commits()
+            err = None
+        except Exception as exc:
+            commits, err = [], f"GitHub nicht erreichbar: {exc}"
+        return {"installed": ems.updater.installed(), "history": ems.updater.history(),
+                "backups": ems.updater.backups(), "commits": commits, "error": err}
 
     @app.post("/api/system/api_key", dependencies=[Depends(admin)])
     async def new_api_key():

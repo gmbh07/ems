@@ -2,7 +2,9 @@
 
 Das EMS läuft ohne Root-Rechte. Für ein Update legt es nur die Datei /var/lib/ems/update-request an;
 die systemd-Einheit ems-update.path bemerkt das und startet ems-update.service (root), das
-deploy/update.sh ausführt: neuesten Stand holen, Installer starten, Dienst neu starten.
+deploy/update.sh ausführt: neuesten (oder einen früheren) Stand holen, Installer starten, Dienst neu starten.
+Vor jeder Änderung hält das Skript den bisherigen Stand fest (update-history.json) und sichert die Datenbank
+(backups/), damit man zu einer früheren Version zurückkehren kann.
 Fortschritt: /var/lib/ems/update.log und update.status.
 """
 from __future__ import annotations
@@ -30,6 +32,8 @@ class Updater:
     def __init__(self) -> None:
         self._remote: dict | None = None
         self._checked = 0.0
+        self._commits: list[dict] = []
+        self._commits_at = 0.0
 
     # ------------------------------------------------------------------ installierter Stand
     def installed(self) -> dict:
@@ -96,13 +100,71 @@ class Updater:
         self._checked = time.time()
         return self._remote
 
-    # ------------------------------------------------------------------ Update anfordern
-    def request(self) -> None:
+    # ------------------------------------------------------------------ frühere Versionen
+    def history(self) -> list[dict]:
+        """Zuvor installierte Stände (neueste zuerst), vom Update-Skript vor jeder Änderung festgehalten."""
+        try:
+            hist = json.loads((STATE_DIR / "update-history.json").read_text())
+        except (OSError, ValueError):
+            return []
+        backups = {b["name"] for b in self.backups()}
+        out = []
+        for h in hist if isinstance(hist, list) else []:
+            if isinstance(h, dict) and re.fullmatch(r"[0-9a-f]{7,40}", str(h.get("commit") or "")):
+                out.append({k: h.get(k) for k in ("commit", "subject", "date", "version", "installed_at", "left_at")}
+                           | {"backup": h.get("backup") if h.get("backup") in backups else None})
+        return out
+
+    def backups(self) -> list[dict]:
+        d = STATE_DIR / "backups"
+        try:
+            files = sorted(d.glob("ems-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            return []
+        return [{"name": f.name, "size": f.stat().st_size, "time": f.stat().st_mtime} for f in files]
+
+    async def commits(self, limit: int = 30) -> list[dict]:
+        """Letzte Stände des Zweigs auf GitHub (für die Auswahl einer älteren Version)."""
+        if self._commits and time.time() - self._commits_at < 600:
+            return self._commits
+        inst = self.installed()
+        m = re.search(r"github\.com[/:]([^/]+)/([^/.]+?)(?:\.git)?/?$", inst.get("repo") or "https://github.com/gmbh07/ems.git")
+        if not m:
+            return []
+        owner, name = m.groups()
+        async with httpx.AsyncClient(timeout=10, headers={"Accept": "application/vnd.github+json",
+                                                          "User-Agent": "ems-update-check"}) as http:
+            r = await http.get(f"https://api.github.com/repos/{owner}/{name}/commits",
+                               params={"sha": inst.get("branch") or "main", "per_page": limit})
+            r.raise_for_status()
+        self._commits = [{"commit": c["sha"], "subject": ((c.get("commit") or {}).get("message") or "").split("\n")[0],
+                          "date": ((c.get("commit") or {}).get("committer") or {}).get("date")}
+                         for c in r.json() if isinstance(c, dict) and c.get("sha")]
+        self._commits_at = time.time()
+        return self._commits
+
+    # ------------------------------------------------------------------ Update / Rückkehr anfordern
+    def request(self, action: str = "update", commit: str | None = None, restore_db: str | None = None) -> None:
         ok, reason = self.supported()
         if not ok:
             raise RuntimeError(reason)
         st = self.status()["update"]
         if st.get("state") in ("running", "requested") and time.time() - float(st.get("time") or 0) < 1800:
             raise RuntimeError("Ein Update läuft bereits")
+        job: dict = {"action": "update"}
+        if action == "rollback":
+            commit = str(commit or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+                raise ValueError("Ungültige Version")
+            if commit == str(self.installed().get("commit") or ""):
+                raise ValueError("Diese Version ist bereits installiert")
+            job = {"action": "rollback", "commit": commit}
+            if restore_db:
+                if restore_db not in {b["name"] for b in self.backups()}:
+                    raise ValueError("Datenbank-Sicherung nicht gefunden")
+                job["restore_db"] = restore_db
+        elif action != "update":
+            raise ValueError("Unbekannte Aktion")
+        (STATE_DIR / "update-action.json").write_text(json.dumps(job))
         (STATE_DIR / "update-request").write_text(str(time.time()))
-        log.info("Update aus der Weboberfläche angefordert")
+        log.info("Aus der Weboberfläche angefordert: %s", job)

@@ -77,3 +77,34 @@ async def test_check_without_install_info_uses_version(env, monkeypatch):
     assert (await u.check(force=True))["available"] is False
     fake_github(monkeypatch, "c" * 40, "99.0.0")
     assert (await u.check(force=True))["available"] is True
+
+
+def test_rollback_request_history_and_backups(env):
+    app, state, unit = env
+    unit.write_text("[Path]\n")
+    (app / "install-info.json").write_text(json.dumps({"repo": "https://github.com/gmbh07/ems.git",
+                                                       "branch": "main", "commit": "a" * 40}))
+    (state / "backups").mkdir()
+    (state / "backups" / "ems-20261218-101500-bbbbbbb.db").write_bytes(b"x")
+    (state / "update-history.json").write_text(json.dumps([
+        {"commit": "b" * 40, "subject": "Vorher", "version": "1.0", "backup": "ems-20261218-101500-bbbbbbb.db"},
+        {"commit": "c" * 40, "subject": "Älter", "backup": "ems-weg.db"},
+        {"commit": "kein-sha"}]))
+    u = updater.Updater()
+    h = u.history()
+    assert [x["commit"] for x in h] == ["b" * 40, "c" * 40]
+    assert h[0]["backup"] == "ems-20261218-101500-bbbbbbb.db" and h[1]["backup"] is None   # Sicherung fehlt
+    for bad in ({"commit": "xyz"}, {"commit": "a" * 40}, {"commit": "b" * 40, "restore_db": "../ems.db"}):
+        with pytest.raises(ValueError):
+            u.request("rollback", **bad)
+    u.request("rollback", "B" * 40, "ems-20261218-101500-bbbbbbb.db")
+    job = json.loads((state / "update-action.json").read_text())
+    assert job == {"action": "rollback", "commit": "b" * 40, "restore_db": "ems-20261218-101500-bbbbbbb.db"}
+    assert (state / "update-request").exists()
+
+
+def test_update_script_syntax():
+    import subprocess
+    from pathlib import Path
+    script = Path(__file__).resolve().parent.parent / "deploy" / "update.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
