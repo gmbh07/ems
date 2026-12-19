@@ -571,6 +571,71 @@ class Smart1LocalApi(HttpDriver):
                 "suggest": self._suggest(items),
                 "unsupported": sorted(self._unsupported)}
 
+    async def config_files(self) -> dict[str, str]:
+        """Konfiguration des smart1 abrufen (nur lesen) → {dateiname: text}."""
+        from ..smart1_config import unpack
+        last = None
+        for method in ("getConfigurationFileCompressed", "getConfigurationFile"):
+            if method in self._unsupported:
+                continue
+            try:
+                reply = await self.call(method)
+            except RuntimeError as exc:
+                if "password" in str(exc).lower() or "passwort" in str(exc).lower():
+                    raise
+                self._unsupported.add(method)
+                last = exc
+                continue
+            data = self._payload(reply)
+            if data:
+                return unpack(data)
+        raise RuntimeError("Die Firmware liefert die Konfiguration nicht über die Local API"
+                           + (f" ({last})" if last else "") + " – stattdessen die Sicherungsdatei (.s1conf) hochladen")
+
+    @staticmethod
+    def _payload(reply):
+        """Dateiinhalt aus der Antwort: Binärdaten, Base64-/Klartext oder ein Feld eines Dicts."""
+        if isinstance(reply, xmlrpc.client.Binary):
+            return reply.data
+        if isinstance(reply, (bytes, bytearray)):
+            return bytes(reply)
+        if isinstance(reply, str):
+            return reply if len(reply) > 20 else None
+        if isinstance(reply, dict):
+            keys = sorted(reply, key=lambda k: not any(w in str(k).lower() for w in ("file", "data", "content", "conf")))
+            for k in keys:
+                v = Smart1LocalApi._payload(reply[k])
+                if v:
+                    return v
+        if isinstance(reply, list):
+            for v in reply:
+                v = Smart1LocalApi._payload(v)
+                if v:
+                    return v
+        return None
+
+    @staticmethod
+    def _alerts(reply) -> list[dict]:
+        """Antwort von getAlertList → Gerätemeldungen [{level, text}] (nur aktive Alarme)."""
+        items = list(reply.values()) if isinstance(reply, dict) else reply if isinstance(reply, list) else []
+        out = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            active = it.get("Active", it.get("active", it.get("State", True)))
+            if isinstance(active, str):
+                active = active.strip().lower() not in ("0", "false", "off", "inactive", "inaktiv", "no")
+            if not active:
+                continue
+            text = next((str(it[k]).strip() for k in ("Text", "Message", "Description", "Name", "text", "message", "name")
+                         if it.get(k)), "")
+            if not text:
+                continue
+            lvl = str(it.get("Level") or it.get("Priority") or it.get("Type") or it.get("Severity") or "").lower()
+            level = "error" if any(w in lvl for w in ("error", "fehler", "critical", "alarm", "high", "3", "2")) else "warn"
+            out.append({"level": level, "text": f"smart1-Alarm: {text[:150]}"})
+        return out[:20]
+
     async def _optional(self, method: str):
         """Aufruf, den ältere Firmware evtl. nicht kennt – Fehler werden gemerkt und nicht wiederholt."""
         if method in self._unsupported:
@@ -619,6 +684,11 @@ class Smart1LocalApi(HttpDriver):
             if st and st not in ("info", "ok", "normal", "running", "online"):
                 level = "error" if any(w in st for w in ("error", "fehler", "critical", "fatal", "alarm")) else "warn"
                 msgs.append({"level": level, "text": f"Systemstatus „{status}“" + (f" (Code {code})" if code not in (None, "") else "")})
+
+        # Alarme des smart1 (ältere Firmware kennt den Aufruf evtl. nicht)
+        alerts = await self._optional("getAlertList")
+        if alerts:
+            msgs += self._alerts(alerts)
 
         # Tages-, 30-Tage- und Jahreswerte der Zähler, Schaltzustand der Regelungen
         lin = await self._optional("getLinearDevices")

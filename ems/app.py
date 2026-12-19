@@ -97,6 +97,7 @@ class EmsApp:
         self.logic = LogicEngine(self)
         self.ctrl.logic = self.logic
         self._demo = None            # (server, physics-task, plant)
+        self._s1_config = None       # zuletzt eingelesene smart1-Konfiguration (Übernahme-Vorschläge)
 
     @property
     def profile_dirs(self) -> list[str]:

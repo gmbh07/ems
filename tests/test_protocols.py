@@ -446,6 +446,7 @@ async def test_smart1_localapi_xmlrpc():
                 "desc": "WR 1", "Configured": "error", "Monitoring": "on",
                 "String_1": {"StringID": 1, "PAC": 1000, "PDC": 1100, "UDC": 480, "Temperature": 40},
                 "String_2": {"StringID": 2, "PAC": 900, "PDC": 1000, "UDC": 470, "Temperature": 0}}}},
+            "getAlertList": {"1": {"Text": "Speicher nicht erreichbar", "Level": "error", "Active": True}},
         }
         if params[0] != "geheim":
             res = {"ErrorCode": 3, "ErrorString": "wrong password", "Reply": {}}
@@ -468,6 +469,7 @@ async def test_smart1_localapi_xmlrpc():
     texts = [m["text"] for m in drv.messages]
     assert any("Systemstatus" in t for t in texts) and any("WR 1" in t for t in texts)
     assert any("defekt" in t for t in texts)                          # Element ohne gültigen Wert
+    assert {"level": "error", "text": "smart1-Alarm: Speicher nicht erreichbar"} in drv.messages
     n_calls = len(seen)
     await drv.read()
     assert len(seen) == n_calls + 1                                  # Details nur alle 60 s

@@ -169,13 +169,31 @@ Zusätzlich (jede Minute): Firmware, Seriennummer, Hardware und Systemstatus (Ge
 Heute-/30-Tage-/Jahreswerte der Zähler, Schaltzustand und -modus der Regelungen sowie je Wechselrichter AC-/DC-Leistung
 und je String Spannung, DC-Leistung und Temperatur aus der PV-Konfiguration. Meldungen – Systemstatus ungleich „info“,
 Wechselrichter mit Konfigurationsfehler, Elemente ohne gültigen Wert – erscheinen in der Gerätekarte und als Ereignis
-(mit Benachrichtigung); verschwinden sie, wird „behoben“ eingetragen. Ein Fehlerprotokoll bietet die Local API nicht.
+(mit Benachrichtigung); verschwinden sie, wird „behoben“ eingetragen. Aktive **Alarme des smart1** (`getAlertList`, sofern die Firmware den Aufruf kennt) erscheinen ebenso als Meldung „smart1-Alarm: …“.
 
 **Übernahme-Assistent:** In der Gerätekarte „Aus smart1 übernehmen“ liest den smart1 einmal komplett aus und zeigt
 Geräteinfo, alle Sensoren/Zähler/Regelungen, die Zählerstände (heute, 30 Tage, Jahr) und die Wechselrichter der
 PV-Konfiguration. Für PV, Netz und Speicher wird eine Zuordnung aus den Namen der Elemente vorgeschlagen (prüfen,
 bei Bedarf ändern). Je Element lässt sich eine eigene Bezeichnung vergeben und wählen, ob das EMS es aufzeichnet
 (Verlauf, Alarme) und auf der Übersicht zeigt. „Übernehmen“ speichert das im Gerät – am smart1 wird nichts verändert.
+
+**smart1-Konfiguration übernehmen:** „smart1-Konfiguration“ in der Gerätekarte liest die komplette Konfiguration über die
+Local API (bzw. Geräte → „smart1-Konfiguration …“ mit einer im Konfigurationsprogramm gespeicherten Sicherung `.s1conf`).
+Nur lesen – am smart1 wird nichts geändert, Passwörter und Lizenzen werden nicht übernommen. Vorgeschlagen werden:
+- **Speicher** mit passendem EMS-Profil (z. B. Fronius → GEN24, M-TEC → Solinteg-Profil) inkl. Kapazität,
+  Lade-/Entladeleistung und SOC-Grenzen; zugehörige PV-Wechselrichter werden zusammengeführt
+- **PV-Wechselrichter** (Fronius Symo/GEN24) mit Nennleistung und Adresse
+- **Zähler** (Siemens PAC2200, Janitza, Eastron …) – misst der Zähler im smart1 Einspeisung/Bezug, wird er
+  Netzanschlusspunkt
+- **Remote-IO-Geräte** wie Ohmpilot (mit Leistung), my-PV, KEBA, go-e, Shelly
+- **Dynamic-Modbus-Geräte** (frei definierte Register) als **eigenes Profil** (Register, Datentyp, Faktor, Einheit);
+  eine OpenDTU wird erkannt und bekommt das fertige Profil
+- **PV-Felder** als Dachflächen der PV-Prognose (kWp aus den Strings, Neigung, Ausrichtung – bitte prüfen, 0° = Süd)
+- **Regelungen**: Handwerte werden als Logik-Baustein „Handwert“ angelegt; für die anderen Regelungstypen zeigt die
+  Liste den passenden Baustein unter Regelung → Logik & Regeln
+Bereits vorhandene Geräte (gleiche Adresse und gleiches Profil) sind markiert und abgewählt. Neue Geräte starten mit
+„nur lesen“. Geräte ohne IP-Adresse in der Konfiguration (RS485, über Seriennummer verbunden) werden aufgeführt und
+lassen sich mit dem Geräte-Assistenten suchen.
 
 ### Fronius (Symo, GEN24 Plus)
 
@@ -450,7 +468,7 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Speicher-Regelung | Wirkung |
 |---|---|
 | Aus | Speicher regeln selbst |
-| Eigenverbrauch | alle Speicher gemeinsam auf die Ziel-Netzleistung |
+| Eigenverbrauch | alle Speicher gemeinsam auf den **Netzregelpunkt** (Regelung → Speicher; negativ = Einspeisung, Standard −20 W = Regelpunkt der Anlage; das ⓘ zeigt ein Rechenbeispiel mit aktuellen Werten) |
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
 

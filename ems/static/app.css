@@ -223,3 +223,10 @@ a.tile.link:hover { border-color: var(--accent); }
   .lb-note { text-align: left; }
   .lb-sum, .lb-quick { padding-left: 12px; }
 }
+
+/* Info-Symbol mit Erklärung beim Überfahren / Antippen */
+.info { position: relative; display: inline-block; cursor: help; color: var(--accent); margin-left: 4px; outline: none; }
+.info-pop { display: none; position: absolute; left: 50%; top: 1.6em; transform: translateX(-50%); z-index: 20; width: min(340px, 80vw);
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15);
+  padding: 10px 12px; font-size: .82rem; line-height: 1.45; white-space: normal; text-align: left; }
+.info:hover .info-pop, .info:focus .info-pop, .info:focus-within .info-pop { display: block; }

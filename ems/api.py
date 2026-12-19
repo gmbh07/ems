@@ -374,6 +374,106 @@ def create_app(ems: EmsApp) -> FastAPI:
                          f"{n} Werte werden aufgezeichnet", dev_id, notify=False)
         return {"ok": True, "recorded": n}
 
+    # smart1-Konfiguration: Geräte, Speicher, PV-Felder und Regelungen übernehmen
+    def _s1_existing() -> list[dict]:
+        return [{"id": d["id"], "name": d["name"], "host": (d.get("config") or {}).get("host"),
+                 "driver": (d.get("config") or {}).get("driver")} for d in ems.devices_view(False)]
+
+    def _s1_store(files: dict) -> dict:
+        from .smart1_config import analyse
+        res = analyse(files, _s1_existing())
+        known = {p["id"] for p in list_custom_profiles()}
+        for p in res["proposals"]:
+            if p.get("profile") and p["profile"]["id"] in known:
+                p["notes"].append("eigenes Profil gibt es schon – wird aktualisiert")
+        ems._s1_config = res
+        return res
+
+    def list_custom_profiles():
+        from .modbus_scan import list_custom
+        return list_custom(ems.custom_profile_dir)
+
+    @app.get("/api/devices/{dev_id}/smart1/config", dependencies=[Depends(admin)])
+    async def smart1_config(dev_id: str):
+        rt = _smart1_runtime(dev_id)
+        try:
+            files = await rt.driver.config_files()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        except Exception as exc:                          # noqa: BLE001
+            raise HTTPException(502, f"smart1: {str(exc)[:200] or type(exc).__name__}")
+        return _s1_store(files)
+
+    @app.post("/api/smart1/config/upload", dependencies=[Depends(admin)])
+    async def smart1_config_upload(request: Request):
+        from .smart1_config import MAX_BYTES, unpack
+        data = await request.body()
+        if not data or len(data) > MAX_BYTES:
+            raise HTTPException(400, "Datei fehlt oder ist zu groß")
+        try:
+            files = unpack(data)
+        except (ValueError, OSError, EOFError) as exc:
+            raise HTTPException(422, f"Datei nicht lesbar: {exc}")
+        return _s1_store(files)
+
+    @app.post("/api/smart1/config/apply", dependencies=[Depends(admin)])
+    async def smart1_config_apply(body: dict):
+        """Ausgewählte Vorschläge anlegen: Geräte (nur lesen), eigene Profile, PV-Dachflächen, Handwerte."""
+        from .modbus_scan import build_profile, save_profile
+        res = getattr(ems, "_s1_config", None)
+        if not res:
+            raise HTTPException(409, "Zuerst die smart1-Konfiguration einlesen")
+        want = set(body.get("devices") or [])
+        added, profiles, errors = [], [], []
+        for p in res["proposals"]:
+            if p["key"] not in want:
+                continue
+            try:
+                if p.get("profile"):
+                    pid, prof = build_profile({**p["profile"], "id": p["profile"]["id"]})
+                    save_profile(ems.custom_profile_dir, pid, prof)
+                    profiles.append(prof["name"])
+                cfg = {**p["config"], "control": {"active": False}}
+                added.append({"name": p["name"], "id": await ems.add_device(cfg)})
+            except (ValueError, ValidationError, FileNotFoundError, KeyError, TypeError) as exc:
+                errors.append(f"{p['name']}: {str(exc)[:160]}")
+        planes_added = 0
+        fields = set(body.get("planes") or [])
+        if fields:
+            fc = ems.settings()["forecast"]
+            have = {(x.get("name"), round(float(x.get("kwp") or 0), 2)) for x in fc.get("planes") or []}
+            new = [{"name": pl["name"][:60], "kwp": pl["kwp"], "tilt": pl["tilt"], "azimuth": pl["azimuth"]}
+                   for pl in res["planes"] if pl["field"] in fields and (pl["name"][:60], pl["kwp"]) not in have]
+            if new:
+                try:
+                    await ems.set_settings("forecast", {**fc, "planes": [*(fc.get("planes") or []), *new]})
+                    planes_added = len(new)
+                except (ValueError, ValidationError) as exc:
+                    errors.append(f"PV-Dachflächen: {str(exc)[:160]}")
+        blocks_added = 0
+        regs = set(body.get("regulations") or [])
+        if regs:
+            cfg = ems.logic.config()
+            blocks = list(cfg["blocks"])
+            ids = {b["id"] for b in blocks}
+            for r in res["regulations"]:
+                if r["id"] not in regs or not r.get("auto"):
+                    continue
+                bid, n = "s1_hand", 1
+                while f"{bid}{n}" in ids:
+                    n += 1
+                ids.add(f"{bid}{n}")
+                blocks.append({"id": f"{bid}{n}", "type": "manual", "name": r["name"][:60], "group": "aus smart1",
+                               "enabled": True, "inputs": {}, "params": {"value": r.get("value") or 0}})
+                blocks_added += 1
+            if blocks_added:
+                async with ems.ctrl.lock:
+                    ems.logic.save({**cfg, "blocks": blocks})
+        if added or planes_added or blocks_added:
+            ems.alerts.event("info", "smart1-Konfiguration übernommen",
+                             f"{len(added)} Geräte, {planes_added} PV-Dachflächen, {blocks_added} Handwerte", None, notify=False)
+        return {"devices": added, "profiles": profiles, "planes": planes_added, "blocks": blocks_added, "errors": errors}
+
     @app.post("/api/devices/test", dependencies=[Depends(admin)])
     async def test_device(body: DeviceIn):
         """Verbindung prüfen: Gerät einmal lesen, ohne es anzulegen."""

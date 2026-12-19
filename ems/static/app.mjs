@@ -335,7 +335,7 @@ const SETTINGS = {
   ] },
   battery_control: { title: "Speicher-Regelung", fields: [
     ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT)"]] }],
-    ["grid_target_w", "Ziel-Netzleistung (Verschiebung)", "num", { unit: "W", help: "zusätzlich zum Regelpunkt am Standort; meist 0 lassen" }],
+    ["grid_target_w", "Ziel-Netzleistung (Verschiebung)", "num", { unit: "W", show: () => false }],   // als „Netzregelpunkt“ unter Regelung → Speicher
     ["fixed_power_w", "Feste Leistung (+ laden / − entladen)", "num", { unit: "W" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
     ["balance_soc", "Ladezustände mehrerer Speicher angleichen", "bool"],
@@ -640,6 +640,7 @@ function Devices({ user }) {
     try { setEdit({ mode: "add", preset: JSON.parse(p) }); } catch { /* ungültig */ } }, []);
   const [del, setDel] = useState(null);
   const [imp, setImp] = useState(null);      // smart1-Übernahme-Assistent
+  const [s1cfg, setS1cfg] = useState(null);  // smart1-Konfiguration übernehmen ({dev} oder {upload: true})
   const [collapsed, setCollapsed] = useState(() => { try { return JSON.parse(localStorage.getItem("ems.devgroups") || "{}"); } catch { return {}; } });
   const toggleGroup = (k) => setCollapsed(c => { const n = { ...c, [k]: !c[k] }; localStorage.setItem("ems.devgroups", JSON.stringify(n)); return n; });
   if (!list || !cat) return html`<p class="muted">Lade …</p>`;
@@ -654,7 +655,8 @@ function Devices({ user }) {
   };
   const remove = async () => { try { await api(`/api/devices/${del.id}`, { method: "DELETE" }); toast("Gerät entfernt – Messdaten bleiben erhalten"); setDel(null); reload(); } catch (e) { toast(e.message, true); } };
   return html`<div class="topbar"><h1 style="margin:0">Geräte</h1><span class="spacer"></span>
-      ${admin && html`<button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
+      ${admin && html`<button onClick=${() => setS1cfg({ upload: true })} title="Geräte, Speicher, PV-Felder und Handwerte aus einer smart1-Sicherungsdatei (.s1conf) übernehmen">smart1-Konfiguration …</button>
+        <button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
     ${!active.length && html`<div class="card"><p>Noch keine Geräte eingerichtet.</p>${admin && html`<p>Mit <strong>Gerät hinzufügen</strong> das Netzwerk automatisch durchsuchen oder ein Gerät aus der Liste wählen.</p>`}</div>`}
     ${DEVICE_GROUPS.map(g => { const items = active.filter(d => g.kinds.includes(d.kind)); if (!items.length) return null;
       const online = items.filter(d => d.live?.online).length;
@@ -691,12 +693,14 @@ function Devices({ user }) {
         ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
           <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
           <button class="danger" onClick=${() => setDel(d)}>Entfernen</button>
-          ${d.driver === "smart1_localapi" && d.enabled && html`<button onClick=${() => setImp(d)} title="Elemente, Zähler und Wechselrichter des smart1 auswählen und übernehmen">Aus smart1 übernehmen</button>`}</div>`}
+          ${d.driver === "smart1_localapi" && d.enabled && html`<button onClick=${() => setImp(d)} title="Elemente, Zähler und Wechselrichter des smart1 auswählen und übernehmen">Aus smart1 übernehmen</button>
+            <button onClick=${() => setS1cfg({ dev: d })} title="Konfiguration des smart1 lesen und angeschlossene Geräte, Speicher und PV-Felder ins EMS übernehmen">smart1-Konfiguration</button>`}</div>`}
       </div>`; })}</div>`}</section>`; })}
     ${archived.length > 0 && html`<div class="card" style="margin-top:16px"><h2>Archiv</h2><p class="muted small">Entfernte oder ersetzte Geräte. Ihre Messdaten bleiben in Statistik und Verlauf erhalten.</p>
       <table><thead><tr><th>Gerät</th><th>Typ</th><th>Entfernt am</th></tr></thead><tbody>${archived.map(d => html`<tr><td>${d.name}</td><td>${KIND[d.kind] || d.kind || "–"}</td><td>${fmtTs(d.deleted_at)}</td></tr>`)}</tbody></table></div>`}
     ${edit && html`<${DeviceWizard} ...${edit} catalog=${cat} devices=${active} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); reload(); }} />`}
     ${imp && html`<${Smart1Import} dev=${imp} onClose=${() => setImp(null)} onSaved=${() => { setImp(null); reload(); }} />`}
+    ${s1cfg && html`<${Smart1ConfigImport} ...${s1cfg} onClose=${() => setS1cfg(null)} onSaved=${() => { setS1cfg(null); reload(); }} />`}
     ${del && html`<${Dialog} title="Gerät entfernen" onClose=${() => setDel(null)} footer=${html`<button onClick=${() => setDel(null)}>Abbrechen</button><button class="danger" onClick=${remove}>Entfernen</button>`}>
       <p><strong>${del.name}</strong> wird aus der Regelung genommen.</p><p>${del.demo ? "Demo-Gerät: seine Demo-Daten werden ebenfalls gelöscht." : "Die bisher aufgezeichneten Messdaten bleiben im Archiv und in der Gesamtstatistik erhalten."}</p>
       <p class="muted small">Soll ein defektes Gerät getauscht werden, besser „Ersetzen“ verwenden – dann läuft die Statistik nahtlos weiter.</p></${Dialog}>`}`;
@@ -847,6 +851,71 @@ const S1_MAP = [["item_pv", "PV-Leistung", "W"], ["item_import", "Netzbezug", "W
 const S1_POWER = ["w", "kw", "mw"];
 const S1_INFO = { FullVersion: "Firmware", Version: "Firmware (kurz)", VersionReleaseDate: "Firmware-Datum", SerialNumber: "Seriennummer", HardwareRevision: "Hardware", ProductionDate: "Produktionsdatum", SystemStatus: "Systemstatus", SystemStatusCode: "Systemstatus-Code", Watchdog: "Watchdog" };
 const S1_TYPE = { counter: "Zähler", regulation: "Regelung", sensor: "Sensor", onewire: "Temperaturfühler", input: "Eingang", calculation: "Berechnung", virtual: "virtuell" };
+// smart1-Konfiguration (Local API oder Sicherungsdatei) → EMS-Geräte, eigene Profile, PV-Dachflächen, Handwerte
+const S1_COUNT = { battery: "Speicher", riometer: "Messgeräte", remoteio: "Remote-IO-Geräte", remotesensor: "Sensoren", remotecounter: "Zähler",
+  regulation: "Regelungen", calculationcounter: "Rechenzähler", arithmetic: "Rechenwerte", reduction: "Netzreduktion", ezaregulator: "EZA-Regler", batterypool: "Speicher-Cluster" };
+function Smart1ConfigImport({ dev, upload, onClose, onSaved }) {
+  const [res, setRes] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [sel, setSel] = useState({ devices: new Set(), planes: new Set(), regulations: new Set() });
+  const [done, setDone] = useState(null);
+  const [cat] = usePoll(() => api("/api/logic/catalog"), 0);
+  const blockName = (t) => cat?.find(c => c.type === t)?.name || t;
+  const take = (r) => { setRes(r); setSel({ devices: new Set(r.proposals.filter(p => !p.exists).map(p => p.key)), planes: new Set(r.planes.map(p => p.field)),
+    regulations: new Set(r.regulations.filter(x => x.auto).map(x => x.id)) }); };
+  const load = async () => { setBusy(true); setErr(null); try { take(await api(`/api/devices/${dev.id}/smart1/config`)); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  useEffect(() => { if (dev) load(); }, []);
+  const onFile = async (f) => {
+    if (!f) return; setBusy(true); setErr(null);
+    try {
+      const r = await fetch("/api/smart1/config/upload", { method: "POST", headers: { "X-Requested-With": "ems", "Content-Type": "application/octet-stream" }, body: f, credentials: "same-origin" });
+      const j = await r.json(); if (!r.ok) throw new Error(j.detail || `Fehler ${r.status}`); take(j);
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const tog = (k, v) => { const n = new Set(sel[k]); n.has(v) ? n.delete(v) : n.add(v); setSel({ ...sel, [k]: n }); };
+  const apply = async () => {
+    setBusy(true);
+    try { setDone(await api("/api/smart1/config/apply", { method: "POST", body: { devices: [...sel.devices], planes: [...sel.planes], regulations: [...sel.regulations] } })); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const n = sel.devices.size + sel.planes.size + sel.regulations.size;
+  const footer = done ? html`<span style="flex:1"></span><button class="primary" onClick=${onSaved}>Schließen</button>`
+    : res && html`<span class="small muted" style="flex:1">Neue Geräte starten mit „nur lesen“ – Regelung erst nach Prüfung der Werte freigeben.</span>
+      <button onClick=${onClose}>Abbrechen</button><button class="primary" disabled=${busy || !n} onClick=${apply}>${busy ? "Übernehme …" : `${n} Einträge übernehmen`}</button>`;
+  const chk = (k, v, dis) => html`<input type="checkbox" aria-label="übernehmen" disabled=${dis} checked=${sel[k].has(v)} onChange=${() => tog(k, v)} />`;
+  return html`<${Dialog} title=${dev ? `smart1-Konfiguration – ${dev.name}` : "smart1-Konfiguration übernehmen"} onClose=${onClose} footer=${footer}>
+    ${done ? html`<p><strong>Übernommen:</strong> ${done.devices.length} Gerät(e)${done.profiles.length ? `, ${done.profiles.length} eigene(s) Profil(e)` : ""}, ${done.planes} PV-Dachfläche(n), ${done.blocks} Handwert(e) in der Logik.</p>
+      ${done.devices.length > 0 && html`<ul class="small">${done.devices.map(d => html`<li>${d.name}</li>`)}</ul>`}
+      ${done.errors.length > 0 && html`<div class="alert warn small">${done.errors.map(e => html`<div>${e}</div>`)}</div>`}
+      <p class="small muted">Nächste Schritte: unter Geräte die Messwerte prüfen, Unit-IDs bei Bedarf anpassen, dann die Regelung freigeben. PV-Dachflächen stehen unter Regelung → Prognose (Ausrichtung prüfen: 0° = Süd).</p>`
+    : !res ? html`
+      ${upload && html`<p>Im Konfigurationsprogramm des smart1 eine <strong>Sicherung (.s1conf)</strong> speichern und hier auswählen. Die Datei wird nur gelesen; übernommen werden Geräte mit Netzwerkadresse, Speicherdaten, PV-Felder und Handwerte – keine Passwörter oder Lizenzen.</p>
+        <input type="file" accept=".s1conf,.s1c,.conf,.tar,.gz" aria-label="Sicherungsdatei" onChange=${e => onFile(e.target.files[0])} />`}
+      ${busy && html`<p class="muted">Lese Konfiguration …</p>`}
+      ${err && html`<div class="alert warn">${err}</div>${dev && html`<p class="small">Alternativ: Sicherungsdatei (.s1conf) hochladen.</p><input type="file" accept=".s1conf,.s1c,.conf,.tar,.gz" aria-label="Sicherungsdatei" onChange=${e => onFile(e.target.files[0])} />`}`}`
+    : html`
+      <p class="small muted">Konfiguration ${res.version ? `Version ${res.version}` : ""} · ${Object.entries(res.counts).filter(([k]) => S1_COUNT[k]).map(([k, v]) => `${v} ${S1_COUNT[k]}`).join(" · ")}${res.modbus_server_registers ? ` · Modbus-Server mit ${res.modbus_server_registers} Registern (vergleichbar: API → Modbus-Server)` : ""}</p>
+      <h3 class="small">Geräte</h3>
+      ${!res.proposals.length ? html`<p class="muted small">Keine Geräte mit Netzwerkadresse gefunden.</p>` : html`<div class="scroll"><table><thead><tr><th></th><th>Gerät</th><th>EMS-Profil</th><th>Adresse</th><th>Hinweise</th></tr></thead><tbody>
+        ${res.proposals.map(p => html`<tr class=${sel.devices.has(p.key) ? "hl" : ""}><td>${chk("devices", p.key)}</td>
+          <td><strong>${p.name}</strong><br /><span class="small muted">${KIND[p.kind] || p.kind} · ${p.source}</span></td>
+          <td class="small">${p.profile ? html`neues eigenes Profil<br /><code>${p.driver}</code>` : html`<code>${p.driver}</code>`}</td><td class="small">${p.host}</td>
+          <td class="small">${p.exists && html`<div class="warn-t">schon vorhanden als „${p.exists_name}“</div>`}${p.notes.map(x => html`<div>${x}</div>`)}</td></tr>`)}
+      </tbody></table></div>`}
+      ${res.unsupported.length > 0 && html`<details class="small"><summary>${res.unsupported.length} nicht automatisch übernehmbar</summary><ul>${res.unsupported.map(u => html`<li><strong>${u.name}</strong> (${u.type}): ${u.reason}</li>`)}</ul></details>`}
+      ${res.planes.length > 0 && html`<h3 class="small" style="margin-top:12px">PV-Felder → Dachflächen der PV-Prognose</h3><div class="scroll"><table><thead><tr><th></th><th>Feld</th><th class="r">kWp</th><th class="r">Neigung</th><th class="r">Ausrichtung</th><th>Wechselrichter</th></tr></thead><tbody>
+        ${res.planes.map(p => html`<tr><td>${chk("planes", p.field)}</td><td>${p.name}</td><td class="r">${nf2.format(p.kwp)}</td><td class="r">${nf0.format(p.tilt)}°</td><td class="r">${nf0.format(p.azimuth)}°</td><td class="small">${p.inverters.join(", ")}</td></tr>`)}
+      </tbody></table></div>`}
+      ${res.regulations.length > 0 && html`<h3 class="small" style="margin-top:12px">Regelungen des smart1</h3>
+        <p class="small muted">Handwerte werden als Logik-Baustein „Handwert“ angelegt. Andere Regelungen verweisen auf smart1-interne Zähler und werden unter Regelung → Logik & Regeln mit dem genannten Baustein nachgebaut.</p>
+        <div class="scroll"><table><thead><tr><th></th><th>Regelung</th><th>Typ</th><th>EMS-Baustein</th></tr></thead><tbody>
+        ${res.regulations.map(r => html`<tr><td>${r.auto ? chk("regulations", r.id) : ""}</td><td>${r.name}${r.on ? "" : html` <span class="badge">aus</span>`}</td><td class="small">${r.type}</td>
+          <td class="small">${r.auto ? `Handwert (${nf1.format(r.value)})` : r.block ? blockName(r.block) : "–"}</td></tr>`)}
+      </tbody></table></div>`}`}
+  </${Dialog}>`;
+}
+
 function Smart1Import({ dev, onClose, onSaved }) {
   const [inv, setInv] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
   const [opts, setOpts] = useState({}), [sel, setSel] = useState({}), [q, setQ] = useState("");
@@ -1369,10 +1438,32 @@ function ControlPv() {
   return html`<h1>PV-Begrenzung</h1><${ControlTabs} active="control-pv" />
     ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="pv_control" data=${s.pv_control} onSaved=${reload} /></div>`}`;
 }
+// Netzregelpunkt = Ziel-Netzleistung − Regelpunkt (Anlage); negativ = Einspeisung. Gespeichert wird weiter grid_target_w.
+const flowW = (v, plus, minus) => v == null ? "–" : `${W(Math.abs(v))} ${v >= 0 ? plus : minus}`;
+function NetPointField({ d, setD, cp }) {
+  const [st] = usePoll(() => api("/api/status"), 3000);
+  const point = (d.grid_target_w || 0) - cp;
+  const site = st?.site || {}, grid = site.grid_power, batt = site.battery_power;
+  let ex = null;
+  if (grid != null && batt != null) {
+    const dev = grid - point, nb = batt - dev;
+    ex = html`<div><strong>Jetzt:</strong> Netz ${flowW(grid, "Bezug", "Einspeisung")}, Speicher ${batt >= 0 ? "lädt" : "entlädt"} ${W(Math.abs(batt))}.</div>
+      <div>Abweichung zum Regelpunkt: ${W(Math.abs(dev))} ${dev > 0 ? "zu viel Bezug" : "zu viel Einspeisung"}</div>
+      <div>→ der Speicher ${nb >= 0 ? "lädt" : "entlädt"} künftig ca. <strong>${W(Math.abs(nb))}</strong> (innerhalb seiner Leistungs- und SOC-Grenzen).</div>`;
+  }
+  return html`<label class="f"><span>Netzregelpunkt <span class="info" tabindex="0" aria-label="Erklärung mit aktuellen Werten">ⓘ<span class="info-pop" role="tooltip">
+      <div>Auf diese Netzleistung regelt der Speicher. <strong>Negativ = Einspeisung</strong>, positiv = Bezug.</div>
+      <div class="muted">Enthält den Regelpunkt aus Übersicht → Anlage (${nf0.format(cp)} W Einspeisung).</div>
+      <div style="margin-top:6px">${ex || html`<span class="muted">Aktuelle Werte noch nicht verfügbar.</span>`}</div></span></span></span>
+    <input type="number" step="any" value=${point} onInput=${e => e.target.value !== "" && setD({ ...d, grid_target_w: Number(e.target.value) + cp })} />
+    <span class="help">${point < 0 ? `${nf0.format(-point)} W Einspeisung halten` : point > 0 ? `${nf0.format(point)} W Bezug zulassen` : "genau 0 W am Netz"} · Standard −${nf0.format(cp)} W</span></label>`;
+}
 function ControlBattery() {
   const [s, reload] = useSettings();
+  const cp = Math.max(0, s?.site?.control_point_w ?? 20);
   return html`<h1>Speicher</h1><${ControlTabs} active="control-battery" />
-    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="battery_control" data=${s.battery_control} onSaved=${reload} /></div>`}`;
+    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="battery_control" data=${s.battery_control} onSaved=${reload}
+      extra=${(d, setD) => d.mode === "self_consumption" && html`<div class="fields"><${NetPointField} d=${d} setD=${setD} cp=${cp} /></div>`} /></div>`}`;
 }
 function ControlForecast() {
   const [s, reload] = useSettings();
