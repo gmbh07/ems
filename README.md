@@ -322,6 +322,10 @@ auf die Einspeisung.
 Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)
 + abgeregelte PV-Leistung − **Regel-Offset**. Verteilt wird nach Priorität (höher zuerst).
 
+**Wallboxen (Regelung → Wallboxen):** Alle Wallboxen auf einer Seite – Leistung, geplante Leistung, erkanntes Fahrzeug,
+Lademodus per Klick, Einstellungen (Strom, Phasen, Priorität, Start/Stopp-Schwellen und -Verzögerungen), Freigabe der
+Regelung und Lastmanagement.
+
 **Mehrere Wallboxen:** Pflichtanteile kommen immer zuerst (Sofort = Höchststrom, Min+PV = Mindeststrom, nur mit
 angestecktem Fahrzeug). Den restlichen Überschuss bekommt die Wallbox mit der höchsten Priorität bis zu ihrem
 Höchststrom, erst dann die nächste. **Gleiche Priorität = gleichmäßig teilen:** Laden mehrere Fahrzeuge mit gleicher

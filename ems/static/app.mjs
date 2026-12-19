@@ -1406,7 +1406,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 }
 
 // ---------------------------------------------------------------- Regelung: Unterseiten
-const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-loads", "Verbraucher"],
+const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
   ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"]];
 function ControlTabs({ active }) {
   return html`<nav class="ctabs" aria-label="Regelung">${CONTROL_TABS.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
@@ -1429,6 +1429,7 @@ function Control() {
       ${tile("#/control-loads", "PV-Überschuss", W(f.surplus_w), f.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar")}
       ${tile("#/control-pv", "PV-Begrenzung", t.pv_limit_total_w == null ? "keine" : W(t.pv_limit_total_w), (SETTINGS.pv_control.fields[0][3].options.find(o => o[0] === m.pv_mode)?.[1] || m.pv_mode || "").split(" (")[0])}
       ${tile("#/control-battery", "Speicher-Vorgabe", t.battery_total_w == null ? "frei" : W(t.battery_total_w), st?.battery_note || "")}
+      ${tile("#/control-wallbox", "Wallboxen", W(flexDevs.filter(d => d.kind === "wallbox").reduce((a, d) => a + (d.values?.power || 0), 0)), `${flexDevs.filter(d => d.kind === "wallbox" && d.values?.status === 2).length} von ${flexDevs.filter(d => d.kind === "wallbox").length} laden`)}
       ${tile("#/control-loads", "Verbraucher", `${flexDevs.filter(d => d.flex?.mode && d.flex.mode !== "off").length} / ${flexDevs.length}`, "aktiv geregelt")}
       ${tile("#/control-logic", "Logik & Regeln", lg ? `${lg.blocks} Bausteine` : "–", lg ? (lg.enabled ? `${Object.keys(lg.controlled).length} Gerät(e) gesteuert` : "ausgeschaltet") : "")}
     </div>
@@ -1500,6 +1501,79 @@ function ControlLoads() {
             <td class="r">${W(d.values?.power)}</td><td class="r">${fx.planned_w == null ? "–" : W(fx.planned_w)}</td><td class="small muted">${fx.note || ""}</td></tr>`; })}
       </tbody></table></div>`}
       <div class="row" style="margin-top:8px"><a class="btn" href="#/devices">Geräte bearbeiten</a><a class="btn" href="#/control-logic">Eigene Regeln (Logik)</a></div></div>`;
+}
+
+// ---------------------------------------------------------------- Regelung: Wallboxen
+const WB_FIELDS = (phaseSwitch) => [
+  ["loadpoint.min_current", "Mindeststrom", "num", { unit: "A", nullable: false, help: "unter 6 A laden die meisten Fahrzeuge nicht" }],
+  ["loadpoint.max_current", "Höchststrom", "num", { unit: "A", nullable: false, help: "Absicherung der Zuleitung bzw. der Wallbox" }],
+  ["loadpoint.phases", "Angeschlossene Phasen", "sel", { num: true, options: [[3, "3-phasig"], [1, "1-phasig"]] }],
+  ...(phaseSwitch ? [["loadpoint.phase_switching", "Automatische 1p/3p-Umschaltung", "bool", { help: "bei wenig Überschuss einphasig laden (ab ca. 1,4 kW statt 4,1 kW)" }]] : []),
+  ["loadpoint.priority", "Priorität", "num", { digits: 0, nullable: false, help: "höher = bekommt Überschuss zuerst und wird zuletzt gedrosselt; gleiche Priorität = gleichmäßig teilen" }],
+  ["loadpoint.enable_threshold_w", "Zusätzlicher Überschuss zum Starten", "num", { unit: "W", nullable: false, help: "PV-Modus: Start erst, wenn Mindestleistung + dieser Wert übrig ist" }],
+  ["loadpoint.disable_threshold_w", "Erlaubter Netzbezug vor Stopp", "num", { unit: "W", nullable: false, help: "PV-Modus: so viel Bezug wird toleriert, bevor die Ladung stoppt" }],
+  ["loadpoint.enable_delay_s", "Startverzögerung", "num", { unit: "s", nullable: false }],
+  ["loadpoint.disable_delay_s", "Stoppverzögerung", "num", { unit: "s", nullable: false, help: "überbrückt kurze Wolken" }],
+  ["loadpoint.voltage", "Netzspannung", "num", { unit: "V", nullable: false, help: "für die Umrechnung Strom ↔ Leistung" }],
+];
+
+function WallboxControlCard({ dev, live, admin, onSaved }) {
+  const [d, setD] = useState(dev.config);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setD(dev.config), [JSON.stringify(dev.config)]);
+  const dirty = JSON.stringify(d) !== JSON.stringify(dev.config);
+  const lp = d.loadpoint || {};
+  const save = async (cfg = d, msg = "Gespeichert") => { setBusy(true);
+    try { await api(`/api/devices/${dev.id}`, { method: "PUT", body: { config: cfg } }); toast(msg); onSaved(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const v = live?.values || {}, fx = live?.flex || {};
+  const V = lp.voltage || 230, ph = lp.phases || 3;
+  return html`<div class="card">
+    <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h2 style="margin:0">${dev.name || dev.id}</h2>
+      ${live?.online ? html`<span class="badge"><i class="dot good"></i>${WB_STATUS[v.status] ?? "online"}</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
+    <div class="tiles" style="margin:10px 0">
+      <div class="tile"><div class="label">Leistung</div><div class="value">${W(v.power ?? 0)}</div><div class="sub">${v.max_current ? `Vorgabe ${nf1.format(v.max_current)} A` : ""}${v.phases ? ` · ${v.phases}-phasig` : ""}</div></div>
+      <div class="tile"><div class="label">geplant</div><div class="value">${fx.planned_w == null ? "–" : W(fx.planned_w)}</div><div class="sub">Priorität ${fx.priority ?? lp.priority ?? "–"}${fx.vehicle && fx.priority != null && fx.priority !== lp.priority ? " (Fahrzeugprofil)" : ""}</div></div>
+      <div class="tile"><div class="label">Fahrzeug</div><div class="value" style="font-size:1.1rem">${fx.vehicle ? html`<a href="#/vehicles">${fx.vehicle}</a>` : "–"}</div><div class="sub">${v.vehicle_soc != null ? `SOC ${pct(v.vehicle_soc)}` : ""}${v.session_energy_wh != null ? ` · Ladung ${kWh(v.session_energy_wh)}` : ""}</div></div>
+    </div>
+    ${!d.control?.active ? html`<div class="alert warn">Regelung nicht freigegeben – das EMS liest nur.${admin && html` <button class="small" disabled=${busy} onClick=${() => save({ ...d, control: { ...(d.control || {}), active: true } }, "Regelung freigegeben")}>Regelung freigeben</button>`}</div>`
+      : fx.note && html`<p class="muted small">${fx.note}${fx.mode === "logic" ? html` – <a href="#/control-logic">gesteuert durch Logik</a>` : ""}</p>`}
+    <div class="seg" role="group" aria-label="Lademodus" style="margin:6px 0 12px">${MODES.wallbox.map(([m, l]) => html`<button class=${lp.mode === m ? "on" : ""} disabled=${!admin || busy}
+      onClick=${() => save({ ...dev.config, loadpoint: { ...(dev.config.loadpoint || {}), mode: m } }, `Lademodus: ${l}`)}>${l}</button>`)}</div>
+    ${fx.vehicle && fx.mode && fx.mode !== lp.mode && fx.mode !== "logic" && html`<p class="small">Das Fahrzeugprofil lädt gerade mit <strong>${Object.fromEntries(MODES.wallbox)[fx.mode] || fx.mode}</strong>; die Einstellung der Wallbox gilt wieder, wenn kein Fahrzeug erkannt ist.</p>`}
+    <p class="muted small">Ladeleistung ${W(lp.min_current * V * ph)} bis ${W(lp.max_current * V * ph)}${lp.phase_switching ? ` (einphasig ab ${W(lp.min_current * V)})` : ""}.</p>
+    ${admin ? html`<details><summary>Einstellungen</summary>
+      <${Fields} fields=${WB_FIELDS(dev.live?.phase_switch ?? live?.phase_switch)} data=${d} onChange=${(p, val) => setD(set(d, p, val))} />
+      <label class="check"><input type="checkbox" checked=${!!d.control?.active} onChange=${e => setD(set(d, "control.active", e.target.checked))} /><span>EMS darf die Wallbox steuern</span></label>
+      <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${() => save()}>Speichern</button>${dirty && html`<button class="ghost" onClick=${() => setD(dev.config)}>Verwerfen</button>`}</div></details>` : ""}
+  </div>`;
+}
+
+function ControlWallbox({ user }) {
+  const admin = user?.role === "admin";
+  const [devs, reload] = usePoll(() => api("/api/devices"), 0);
+  const [st] = usePoll(() => api("/api/status"), 3000);
+  const wbs = (devs || []).filter(d => d.kind === "wallbox" || d.config?.kind === "wallbox");
+  const live = (id) => (st?.devices || []).find(x => x.id === id);
+  const limits = Object.entries(st?.flex?.limits || {});
+  const total = wbs.reduce((a, d) => a + (live(d.id)?.values?.power || 0), 0);
+  return html`<h1>Wallboxen</h1><${ControlTabs} active="control-wallbox" />
+    ${!devs ? html`<p class="muted">Lade …</p>` : !wbs.length ? html`<div class="card"><p class="muted">Noch keine Wallbox eingerichtet. Unter Geräte → Gerät hinzufügen eine Wallbox anlegen (Modbus, HTTP, MQTT oder OCPP).</p></div>` : html`
+      <div class="tiles">
+        <div class="tile"><div class="label">Wallboxen gesamt</div><div class="value">${W(total)}</div><div class="sub">${wbs.filter(d => live(d.id)?.values?.status === 2).length} von ${wbs.length} laden</div></div>
+        <div class="tile"><div class="label">PV-Überschuss</div><div class="value">${W(st?.flex?.surplus_w)}</div><div class="sub">${st?.flex?.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar"}</div></div>
+        <a class="tile link" href="#/vehicles"><div class="label">Fahrzeuge & Ladekarten</div><div class="value">🚗</div><div class="sub">Profile, Karten, Ladevorgänge</div></a>
+      </div>
+      <div class="grid g2">${wbs.map(d => html`<${WallboxControlCard} key=${d.id} dev=${d} live=${live(d.id)} admin=${admin} onSaved=${reload} />`)}</div>
+      ${limits.length > 0 && html`<div class="card"><h2>Lastmanagement</h2>${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${(st?.devices || []).find(x => x.id === id)} />`)}</div>`}`}
+    <div class="card"><h2>So wird geregelt</h2>
+      <ul class="small" style="margin:0;padding-left:18px;line-height:1.6">
+        <li><strong>Aus</strong> – keine Ladung. <strong>PV</strong> – nur Überschuss, Start nach Startverzögerung, Stopp nach Stoppverzögerung. <strong>Min+PV</strong> – immer Mindeststrom, Überschuss obendrauf. <strong>Sofort</strong> – Höchststrom.</li>
+        <li>Pflichtanteile (Sofort, Min+PV) kommen zuerst, danach bekommt die höchste Priorität den Überschuss bis zu ihrem Höchststrom, dann die nächste.</li>
+        <li>Gleiche Priorität: jedes Fahrzeug bekommt seinen Mindestanteil, der Rest wird gleichmäßig geteilt.</li>
+        <li>Lastmanagement (Grenzen am Zähler, Geräte → Zähler): zuerst wird die niedrigste Priorität bis zum Mindeststrom gedrosselt, dann abgeschaltet.</li>
+        <li>Wird ein Fahrzeug erkannt (Ladekarte, Plug & Charge oder von Hand), gelten Priorität, Modus, Strom und Ziel-SOC aus seinem <a href="#/vehicles">Fahrzeugprofil</a>.</li>
+        <li>Speicher-Vorrang und „Speicher darf Auto stützen“ unter <a href="#/control">Regelung → Übersicht → Anlage</a>.</li>
+      </ul></div>`;
 }
 
 // ---------------------------------------------------------------- Logik-Editor
@@ -3089,7 +3163,7 @@ function Vehicles({ user }) {
 
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
-  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"],
+  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
