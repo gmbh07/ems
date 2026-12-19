@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 USER_AGENT = "ems-pv-prognose/1.0"
 GEOCODE_URL = "https://nominatim.openstreetmap.org/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+HISTORY_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"   # archivierte Prognosen ab 2022
 PAST_DAYS = 14
 FORECAST_DAYS = 3
 TEMP_COEFF = -0.004          # Leistungsänderung je °C Zelltemperatur über 25 °C
@@ -39,6 +40,8 @@ REFRESH_S = 3600
 
 LOG_TABLE = ("CREATE TABLE IF NOT EXISTS forecast_log(kind TEXT NOT NULL, bucket INTEGER NOT NULL, "
              "wh REAL NOT NULL, PRIMARY KEY(kind, bucket)) WITHOUT ROWID")
+WX_TABLE = ("CREATE TABLE IF NOT EXISTS forecast_wx(kind TEXT NOT NULL, bucket INTEGER NOT NULL, orient TEXT NOT NULL, "
+            "gti REAL, temp REAL, PRIMARY KEY(kind, bucket, orient)) WITHOUT ROWID")
 LOG_KEEP_DAYS = 400
 
 
@@ -83,19 +86,56 @@ def plane_power(gti: float | None, temp: float | None, kwp: float, efficiency: f
     return gti * kwp * efficiency * factor
 
 
-def combine(planes: list[dict], series: list[dict], efficiency: float, ac_limit_w: float | None) -> dict[int, float]:
-    """Summe aller Flächen je Stunde. series[i] = {"time": [...], "gti": [...], "temp": [...]} (Open-Meteo).
+def orient_key(tilt: float, azimuth: float) -> str:
+    return f"{round(float(tilt), 1):g}/{round(float(azimuth), 1):g}"
+
+
+def series_to_wx(series: dict) -> dict[int, tuple]:
+    """Open-Meteo-Stundenreihe -> {Stundenbeginn: (GTI, Temperatur)}.
 
     Open-Meteo liefert Strahlungswerte als Mittel der vorangegangenen Stunde: der Wert zum Zeitpunkt T gilt
     für T-1h … T. Schlüssel ist der Stundenbeginn (wie in der Energietabelle).
     """
-    out: dict[int, float] = {}
-    for plane, s in zip(planes, series):
-        for t, g, tmp in zip(s["time"], s["gti"], s["temp"]):
-            b = int(t) - 3600
-            out[b] = out.get(b, 0.0) + plane_power(g, tmp, plane["kwp"], efficiency)
-    if ac_limit_w:
-        out = {k: min(v, ac_limit_w) for k, v in out.items()}
+    return {int(t) - 3600: (g, tmp) for t, g, tmp in zip(series["time"], series["gti"], series["temp"])}
+
+
+def _plane_valid(plane: dict, day: str | None) -> bool:
+    if day is None:
+        return True
+    vf, vt = plane.get("valid_from"), plane.get("valid_to")
+    return (not vf or day >= vf) and (not vt or day <= vt)
+
+
+def bucket_power(planes: list[dict], wx: dict[str, dict[int, tuple]], bucket: int, efficiency: float,
+                 ac_limit_w: float | None, tz: ZoneInfo | None = None) -> float | None:
+    """PV-Leistung einer Stunde aus den Flächen, die an diesem Tag gültig sind. None = Wetterdaten fehlen."""
+    day = datetime.fromtimestamp(bucket, tz).date().isoformat() if tz else None
+    total, missing = 0.0, False
+    for plane in planes:
+        if not _plane_valid(plane, day):
+            continue
+        key = plane.get("_wx") or orient_key(plane["tilt"], plane["azimuth"])
+        w = wx.get(key, {}).get(bucket)
+        if w is None:
+            missing = True
+            continue
+        total += plane_power(w[0], w[1], plane["kwp"], efficiency)
+    if missing and total == 0.0:
+        return None
+    return min(total, ac_limit_w) if ac_limit_w else total
+
+
+def combine(planes: list[dict], series: list[dict], efficiency: float, ac_limit_w: float | None,
+            tz: ZoneInfo | None = None) -> dict[int, float]:
+    """Summe aller Flächen je Stunde. series[i] = {"time": [...], "gti": [...], "temp": [...]} (Open-Meteo),
+    passend zu planes[i]. Mit tz zählen nur Flächen, die am jeweiligen Tag gültig sind."""
+    wx = {f"#{i}": series_to_wx(srs) for i, srs in enumerate(series)}
+    planes = [{**p, "_wx": f"#{i}"} for i, p in enumerate(planes[:len(series)])]
+    buckets = sorted({b for v in wx.values() for b in v})
+    out = {}
+    for b in buckets:
+        v = bucket_power(planes, wx, b, efficiency, ac_limit_w, tz)
+        out[b] = v or 0.0
     return out
 
 
@@ -232,12 +272,16 @@ class ForecastService:
             raise ForecastError("Adresse nicht gefunden")
         return out
 
-    async def _weather(self, client, lat: float, lon: float, tilt: float, azimuth: float) -> dict:
+    async def _weather(self, client, lat: float, lon: float, tilt: float, azimuth: float,
+                       start: str | None = None, end: str | None = None, url: str = FORECAST_URL) -> dict:
         params = {"latitude": lat, "longitude": lon, "hourly": "global_tilted_irradiance,temperature_2m",
-                  "tilt": tilt, "azimuth": azimuth, "timeformat": "unixtime", "timezone": "GMT",
-                  "past_days": PAST_DAYS, "forecast_days": FORECAST_DAYS}
+                  "tilt": tilt, "azimuth": azimuth, "timeformat": "unixtime", "timezone": "GMT"}
+        if start:
+            params.update({"start_date": start, "end_date": end or start})
+        else:
+            params.update({"past_days": PAST_DAYS, "forecast_days": FORECAST_DAYS})
         try:
-            r = await client.get(FORECAST_URL, params=params)
+            r = await client.get(url, params=params)
         except httpx.HTTPError as e:
             raise ForecastError(f"Wetterdienst nicht erreichbar ({type(e).__name__})") from e
         if r.status_code != 200:
@@ -256,19 +300,30 @@ class ForecastService:
         cfg = self.get_cfg()
         if cfg.latitude is None or cfg.longitude is None:
             raise ForecastError("Standort fehlt (Adresse suchen oder Koordinaten eingeben)")
-        planes = [p.model_dump() for p in cfg.planes if p.kwp > 0]
+        tz = ZoneInfo(self.get_tz())
+        today = datetime.now(tz).date()
+        first = (today - timedelta(days=PAST_DAYS + 1)).isoformat()
+        last = (today + timedelta(days=FORECAST_DAYS)).isoformat()
+        planes = [p.model_dump() for p in cfg.planes if p.kwp > 0
+                  and (not p.valid_to or p.valid_to >= first) and (not p.valid_from or p.valid_from <= last)]
         if not planes:
-            raise ForecastError("Keine PV-Fläche mit Leistung (kWp) angelegt")
+            raise ForecastError("Keine PV-Fläche mit Leistung (kWp) angelegt, die aktuell gültig ist")
         try:
+            wx: dict[str, dict[int, tuple]] = {}
             async with self.client_factory() as c:
-                series = [await self._weather(c, cfg.latitude, cfg.longitude, p["tilt"], p["azimuth"])
-                          for p in planes]
+                for p in planes:                  # je Ausrichtung nur eine Abfrage
+                    key = orient_key(p["tilt"], p["azimuth"])
+                    if key not in wx:
+                        wx[key] = series_to_wx(await self._weather(c, cfg.latitude, cfg.longitude,
+                                                                   p["tilt"], p["azimuth"]))
         except ForecastError as e:
             self.error = str(e)
             self._save_cache()
             raise
         ac = cfg.ac_limit_kw * 1000 if cfg.ac_limit_kw else None
-        self.raw = combine(planes, series, cfg.efficiency_pct / 100.0, ac)
+        self.wx = wx
+        buckets = sorted({b for v in wx.values() for b in v})
+        self.raw = {b: bucket_power(planes, wx, b, cfg.efficiency_pct / 100.0, ac, tz) or 0.0 for b in buckets}
         self.fetched = time.time()
         self.error = None
         await self.db.run(self._update_history)
@@ -286,7 +341,9 @@ class ForecastService:
         pv = {r["bucket"]: r["wh"] for r in self.db.query(
             "SELECT bucket, wh FROM energy WHERE key = 'site:pv' AND bucket >= ?", (since,))}
         if cfg.calibrate:
-            self.factor, self.calib_hours = calibration(self.raw, pv, sum(p.kwp for p in cfg.planes))
+            day = datetime.now(tz).date().isoformat()
+            self.factor, self.calib_hours = calibration(self.raw, pv, sum(p.kwp for p in cfg.planes
+                                                                          if p.valid_on(day)))
         else:
             self.factor, self.calib_hours = 1.0, 0
         rows = self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:home' AND bucket >= ? "
@@ -297,6 +354,7 @@ class ForecastService:
     def _ensure_log(self) -> None:
         if not getattr(self, "_log_ready", False):
             self.db.execute(LOG_TABLE)
+            self.db.execute(WX_TABLE)
             self._log_ready = True
 
     def log_forecast(self, now: float | None = None) -> None:
@@ -313,6 +371,9 @@ class ForecastService:
         tz = ZoneInfo(self.get_tz())
         today = datetime.fromtimestamp(now, tz).date()
         hour0 = int(now) // 3600 * 3600
+        # Nach einer Änderung der Anlagenbeschreibung bleiben ältere Modellwerte unverändert
+        # (rückwirkend nur über recalculate, wenn ausdrücklich gewünscht)
+        since = self._config_since(now)
         rows = []
         for b in self.raw:
             w = round(self.power_at(b), 1)
@@ -320,11 +381,20 @@ class ForecastService:
                 rows.append(("latest", b, w))
             if datetime.fromtimestamp(b, tz).date() > today:
                 rows.append(("dayahead", b, w))
-            if b + 3600 <= now:
+            if b + 3600 <= now and b >= since:
                 rows.append(("model", b, w))
         self.db.executemany("INSERT INTO forecast_log(kind,bucket,wh) VALUES(?,?,?) "
                             "ON CONFLICT(kind,bucket) DO UPDATE SET wh = excluded.wh", rows)
+        # Wetter je Ausrichtung dazu, damit die Werte bei geänderter Anlagenbeschreibung nachgerechnet werden können
+        wx_rows = [(kind, b, key, w[0], w[1]) for kind, b, _ in rows
+                   for key, series in (getattr(self, "wx", None) or {}).items()
+                   if (w := series.get(b)) is not None]
+        if wx_rows:
+            self.db.executemany("INSERT INTO forecast_wx(kind,bucket,orient,gti,temp) VALUES(?,?,?,?,?) "
+                                "ON CONFLICT(kind,bucket,orient) DO UPDATE SET gti = excluded.gti, "
+                                "temp = excluded.temp", wx_rows)
         self.db.execute("DELETE FROM forecast_log WHERE bucket < ?", (hour0 - LOG_KEEP_DAYS * 86400,))
+        self.db.execute("DELETE FROM forecast_wx WHERE bucket < ?", (hour0 - LOG_KEEP_DAYS * 86400,))
 
     def accuracy(self, days: int = 30, now: float | None = None) -> dict:
         """Vergleich Prognose – gemessene PV-Erzeugung je Tag (nur abgeschlossene Tage)."""
@@ -361,6 +431,137 @@ class ForecastService:
             out.append(row)
         summary = {k: _accuracy_summary(out, k) for k in ("dayahead", "latest", "model")}
         return {"days": out, "summary": summary, "hint": _accuracy_hint(summary)}
+
+    def _config_sig(self) -> str:
+        cfg = self.get_cfg()
+        return json.dumps([[p.model_dump() for p in cfg.planes], cfg.efficiency_pct, cfg.ac_limit_kw],
+                          sort_keys=True)
+
+    def _config_since(self, now: float) -> int:
+        """Stundenbeginn, ab dem die aktuelle Anlagenbeschreibung gilt (0 = schon immer)."""
+        sig = self._config_sig()
+        try:
+            stored = json.loads(self.db.get_meta("forecast.config") or "{}")
+        except ValueError:
+            stored = {}
+        if stored.get("sig") == sig:
+            return int(stored.get("since", 0))
+        since = int(now) // 3600 * 3600 if stored.get("sig") else 0
+        self.db.set_meta("forecast.config", json.dumps({"sig": sig, "since": since}))
+        return since
+
+    def log_range(self) -> dict:
+        """Zeitraum des Prognose-Protokolls (für die Abfrage beim Speichern)."""
+        self._ensure_log()
+        r = self.db.query("SELECT MIN(bucket) AS a, MAX(bucket) AS b, COUNT(*) AS n FROM forecast_log")[0]
+        if not r["n"]:
+            return {"from": None, "to": None, "rows": 0}
+        tz = ZoneInfo(self.get_tz())
+        return {"from": datetime.fromtimestamp(r["a"], tz).date().isoformat(),
+                "to": datetime.fromtimestamp(r["b"], tz).date().isoformat(), "rows": r["n"]}
+
+    async def recalculate(self, date_from: str, date_to: str, now: float | None = None) -> dict:
+        """Protokollierte Prognosen eines Zeitraums mit der aktuellen Anlagenbeschreibung neu berechnen.
+
+        Verwendet das damals protokollierte Wetter je Ausrichtung; fehlt es (z. B. neue Ausrichtung oder ältere
+        Einträge), werden archivierte Wetterprognosen von Open-Meteo nachgeladen. Je Stunde zählen die Flächen,
+        die an diesem Tag gültig waren. Kalibrierfaktor = aktueller Faktor (vorher neu ermittelt).
+        """
+        from datetime import date as _date
+        try:
+            d0, d1 = _date.fromisoformat(date_from), _date.fromisoformat(date_to)
+        except (TypeError, ValueError):
+            raise ForecastError("Zeitraum im Format JJJJ-MM-TT angeben") from None
+        if d1 < d0:
+            raise ForecastError("„bis“ liegt vor „von“")
+        cfg = self.get_cfg()
+        if cfg.latitude is None or cfg.longitude is None:
+            raise ForecastError("Standort fehlt")
+        tz = ZoneInfo(self.get_tz())
+        now = now or time.time()
+        start = int(datetime.combine(d0, datetime.min.time(), tz).timestamp())
+        end = min(int(datetime.combine(d1 + timedelta(days=1), datetime.min.time(), tz).timestamp()),
+                  int(now) // 3600 * 3600)
+        if cfg.enabled and cfg.planes:
+            try:
+                await self.refresh()                # Kalibrierung mit der neuen Beschreibung
+            except ForecastError as e:
+                log.warning("PV-Prognose vor Neuberechnung: %s", e)
+        planes = [p.model_dump() for p in cfg.planes if p.kwp > 0]
+        eff = cfg.efficiency_pct / 100.0
+        ac = cfg.ac_limit_kw * 1000 if cfg.ac_limit_kw else None
+        factor = self.factor if cfg.calibrate else 1.0
+
+        def load():
+            self._ensure_log()
+            rows = self.db.query("SELECT kind, bucket FROM forecast_log WHERE bucket >= ? AND bucket < ?", (start, end))
+            wx: dict[tuple[str, int], dict[str, tuple]] = {}
+            for r in self.db.query("SELECT kind, bucket, orient, gti, temp FROM forecast_wx "
+                                   "WHERE bucket >= ? AND bucket < ?", (start, end)):
+                wx.setdefault((r["kind"], r["bucket"]), {})[r["orient"]] = (r["gti"], r["temp"])
+            return rows, wx
+        rows, wx = await self.db.run(load)
+        if not rows:
+            return {"rows": 0, "skipped": 0, "fetched": 0, "failed": 0, "from": date_from, "to": date_to}
+
+        # fehlendes Wetter je Ausrichtung ermitteln und nachladen
+        def needed(r) -> set[str]:
+            day = datetime.fromtimestamp(r["bucket"], tz).date().isoformat()
+            have = wx.get((r["kind"], r["bucket"]), {})
+            return {orient_key(p["tilt"], p["azimuth"]) for p in planes if _plane_valid(p, day)} - set(have)
+        missing: dict[str, set[int]] = {}
+        for r in rows:
+            for key in needed(r):
+                missing.setdefault(key, set()).add(r["bucket"])
+        archive: dict[str, dict[int, tuple]] = {}
+        fetched = failed = 0
+        if missing:
+            async with self.client_factory() as c:
+                for key, buckets in missing.items():
+                    tilt, az = (float(x) for x in key.split("/"))
+                    lo = datetime.fromtimestamp(min(buckets), timezone_utc()).date()
+                    hi = datetime.fromtimestamp(max(buckets) + 3600, timezone_utc()).date()
+                    cur = lo
+                    while cur <= hi:                # Abschnitte zu 90 Tagen
+                        stop = min(hi, cur + timedelta(days=89))
+                        data = None
+                        for url in (HISTORY_URL, FORECAST_URL):
+                            try:
+                                data = await self._weather(c, cfg.latitude, cfg.longitude, tilt, az,
+                                                           cur.isoformat(), stop.isoformat(), url)
+                                break
+                            except ForecastError as e:
+                                log.info("Wetterarchiv %s %s–%s: %s", key, cur, stop, e)
+                        if data:
+                            archive.setdefault(key, {}).update(series_to_wx(data))
+                            fetched += 1
+                        else:
+                            failed += 1
+                        cur = stop + timedelta(days=1)
+        out, skipped = [], 0
+        for r in rows:
+            have = dict(wx.get((r["kind"], r["bucket"]), {}))
+            for key, series in archive.items():
+                if key not in have and r["bucket"] in series:
+                    have[key] = series[r["bucket"]]
+            v = bucket_power(planes, {k: {r["bucket"]: w} for k, w in have.items()}, r["bucket"], eff, ac, tz)
+            if v is None:
+                skipped += 1
+                continue
+            out.append((round(v * factor, 1), r["kind"], r["bucket"]))
+
+        def store():
+            self.db.executemany("UPDATE forecast_log SET wh = ? WHERE kind = ? AND bucket = ?", out)
+            arch = [(r["kind"], r["bucket"], key, series[r["bucket"]][0], series[r["bucket"]][1])
+                    for r in rows for key, series in archive.items() if r["bucket"] in series]
+            if arch:
+                self.db.executemany("INSERT OR IGNORE INTO forecast_wx(kind,bucket,orient,gti,temp) "
+                                    "VALUES(?,?,?,?,?)", arch)
+        await self.db.run(store)
+        log.info("PV-Prognose %s–%s neu berechnet: %d Stunden, %d ohne Wetterdaten", date_from, date_to,
+                 len(out), skipped)
+        return {"rows": len(out), "skipped": skipped, "fetched": fetched, "failed": failed,
+                "from": date_from, "to": date_to}
 
     def wake(self) -> None:
         self._wake.set()
@@ -426,6 +627,11 @@ class ForecastService:
             "series": series,
             "attribution": "Wetterdaten: Open-Meteo.com (CC BY 4.0)",
         }
+
+
+def timezone_utc():
+    from datetime import timezone
+    return timezone.utc
 
 
 def soc_from_wh(wh: float, capacity_wh: float) -> float:

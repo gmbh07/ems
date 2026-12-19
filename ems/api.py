@@ -633,6 +633,19 @@ def create_app(ems: EmsApp) -> FastAPI:
         except ForecastError as e:
             raise HTTPException(400, str(e)) from None
 
+    @app.get("/api/forecast/log-range", dependencies=[Depends(admin)])
+    async def forecast_log_range():
+        return await ems.db.run(ems.forecast.log_range)
+
+    @app.post("/api/forecast/recalculate", dependencies=[Depends(admin)])
+    async def forecast_recalculate(body: dict = Body(...)):
+        """Protokollierte Prognosen eines Zeitraums mit der aktuellen Anlagenbeschreibung neu berechnen."""
+        from .forecast import ForecastError
+        try:
+            return await ems.forecast.recalculate(str(body.get("from") or ""), str(body.get("to") or ""))
+        except ForecastError as e:
+            raise HTTPException(400, str(e)) from None
+
     # ------------------------------------------------------------------ Schnittstellen: smart1-Portal
     def _smart1_call(fn):
         from .smart1 import Smart1Error

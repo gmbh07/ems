@@ -452,6 +452,15 @@ Abweichung und den Anteil der Tage innerhalb ±20 %, dazu ein Tagesdiagramm und 
 deutlich ab, liegt es an der Anlagenbeschreibung, an nicht eingebundenen Erzeugern oder an Abregelung – nicht am Wetter.
 API: `GET /api/forecast/accuracy?days=30`.
 
+**Änderungen an den Dachflächen:** Jede Fläche kann „gültig ab“ und „gültig bis“ haben (leer = unbegrenzt). Bei einem
+Modultausch legt „Tausch“ eine neue Zeile ab dem Tauschdatum an und begrenzt die alte bis zum Vortag; die Prognose
+nutzt je Tag nur die Flächen, die an diesem Tag gültig waren. Nach dem Speichern einer geänderten Beschreibung fragt
+das EMS, ob die bisher protokollierten Prognosewerte unverändert bleiben (Standard, die Änderung gilt ab jetzt) oder
+für einen Zeitraum von–bis neu berechnet werden sollen (z. B. nach einem Tippfehler). Neu berechnet wird mit dem damals
+gespeicherten Wetter je Ausrichtung; fehlt es, lädt das EMS archivierte Wetterprognosen von Open-Meteo nach
+(historical-forecast-api.open-meteo.com, ab 2022). Ohne diese Bestätigung werden ältere Werte nie verändert.
+Auch später möglich über „Rückwirkend neu berechnen …“. API: `POST /api/forecast/recalculate {from, to}`.
+
 Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
 API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.
 

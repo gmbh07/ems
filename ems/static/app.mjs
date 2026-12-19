@@ -426,7 +426,7 @@ const SETTINGS = {
   ] },
 };
 
-function SettingsCard({ section, data, onSaved, children, extra, confirmSave }) {
+function SettingsCard({ section, data, onSaved, children, extra, confirmSave, afterSave }) {
   const [d, setD] = useState(data);
   const [busy, setBusy] = useState(false);
   useEffect(() => setD(data), [data]);
@@ -435,7 +435,7 @@ function SettingsCard({ section, data, onSaved, children, extra, confirmSave }) 
     const warn = confirmSave ? confirmSave(data, d) : [];
     if (warn.length && !confirm(`Folgende Tarife werden geändert bzw. gelöscht:\n\n• ${warn.join("\n• ")}\n\nDie Wirtschaftlichkeit wird damit rückwirkend neu berechnet. Wirklich speichern?`)) return;
     setBusy(true);
-    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); onSaved && onSaved(section, r); }
+    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); afterSave && afterSave(data, d); onSaved && onSaved(section, r); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
   return html`<div class="card"><h2>${SETTINGS[section].title}</h2>
@@ -1012,6 +1012,16 @@ function ForecastSetup({ d, setD }) {
   const pick = (h) => { setD({ ...d, address: q, latitude: h.lat, longitude: h.lon }); setHits(null); };
   const planes = d.planes || [];
   const upd = (i, k, v) => setD({ ...d, planes: planes.map((p, j) => j === i ? { ...p, [k]: v } : p) });
+  const swap = (i) => {
+    const p = planes[i];
+    const day = prompt(`Modultausch bei „${p.name}“: ab welchem Tag gilt die neue Belegung? (JJJJ-MM-TT)`, isoToday());
+    if (!day) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || (p.valid_from && day <= p.valid_from)) { toast("Datum ungültig (JJJJ-MM-TT, nach „gültig ab“)", true); return; }
+    const old = { ...p, valid_to: isoAddDays(day, -1) };
+    const neu = { ...p, name: `${p.name} (neu)`, valid_from: day, valid_to: p.valid_to && p.valid_to >= day ? p.valid_to : null };
+    setD({ ...d, planes: [...planes.slice(0, i), old, neu, ...planes.slice(i + 1)] });
+    toast("Neue Zeile angelegt – kWp, Neigung und Ausrichtung der neuen Module eintragen und speichern");
+  };
   if (!d.enabled) return null;
   return html`<h3 class="small" style="margin-top:12px">Standort</h3>
     <div class="row"><input aria-label="Adresse" style="flex:1;min-width:220px" value=${q} placeholder="Straße Hausnummer, PLZ Ort"
@@ -1022,7 +1032,7 @@ function ForecastSetup({ d, setD }) {
       <label class="f"><span>Längengrad</span><${DecimalInput} aria-label="Längengrad" value=${d.longitude} onValue=${v => setD({ ...d, longitude: v })} /></label></div>
     <p class="muted small">Die Adresse wird nur zur Suche an OpenStreetMap (Nominatim) gesendet; gespeichert werden die Koordinaten. ${d.latitude != null && html`<a href=${`https://www.openstreetmap.org/?mlat=${d.latitude}&mlon=${d.longitude}#map=17/${d.latitude}/${d.longitude}`} target="_blank" rel="noopener">Auf der Karte prüfen</a>`}</p>
     <h3 class="small" style="margin-top:12px">Dachflächen</h3>
-    <div class="scroll"><table><thead><tr><th>Bezeichnung</th><th class="r">kWp</th><th class="r">Neigung °</th><th>Ausrichtung</th><th></th></tr></thead><tbody>
+    <div class="scroll"><table><thead><tr><th>Bezeichnung</th><th class="r">kWp</th><th class="r">Neigung °</th><th>Ausrichtung</th><th>gültig ab</th><th>gültig bis</th><th></th></tr></thead><tbody>
       ${planes.map((p, i) => html`<tr>
         <td><input aria-label="Bezeichnung" value=${p.name} onInput=${e => upd(i, "name", e.target.value)} /></td>
         <td class="r"><${DecimalInput} aria-label="kWp" style="width:6em;text-align:right" digits=${2} nullable=${false} value=${p.kwp} onValue=${v => upd(i, "kwp", Math.max(0, v))} /></td>
@@ -1030,10 +1040,13 @@ function ForecastSetup({ d, setD }) {
         <td><select aria-label="Ausrichtung" value=${AZ.some(a => a[0] === p.azimuth) ? p.azimuth : "x"} onChange=${e => e.target.value !== "x" && upd(i, "azimuth", Number(e.target.value))}>
             ${AZ.map(([v, l]) => html`<option value=${v}>${l} (${v}°)</option>`)}${!AZ.some(a => a[0] === p.azimuth) && html`<option value="x">${p.azimuth}°</option>`}</select>
           <${DecimalInput} aria-label="Azimut" style="width:5em;margin-left:4px" value=${p.azimuth} nullable=${false} title="0 = Süd, -90 = Ost, 90 = West" onValue=${v => upd(i, "azimuth", Math.max(-180, Math.min(180, v)))} /></td>
-        <td class="r"><button class="ghost small" title="Fläche löschen" onClick=${() => confirm(`Fläche „${p.name}“ löschen?`) && setD({ ...d, planes: planes.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
+        <td><input type="date" aria-label="gültig ab" value=${p.valid_from || ""} max=${p.valid_to || undefined} onInput=${e => upd(i, "valid_from", e.target.value || null)} /></td>
+        <td><input type="date" aria-label="gültig bis" value=${p.valid_to || ""} min=${p.valid_from || undefined} onInput=${e => upd(i, "valid_to", e.target.value || null)} /></td>
+        <td class="r" style="white-space:nowrap"><button class="ghost small" title="Module getauscht: alte Fläche bis zum Vortag, neue Zeile ab dem Tauschdatum" onClick=${() => swap(i)}>Tausch</button>
+          <button class="ghost small" title="Fläche löschen" onClick=${() => confirm(`Fläche „${p.name}“ löschen? Für frühere Tage besser „gültig bis“ setzen.`) && setD({ ...d, planes: planes.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
     </tbody></table></div>
     <div class="row" style="margin:8px 0"><button onClick=${() => setD({ ...d, planes: [...planes, { name: planes.length ? `Fläche ${planes.length + 1}` : "Dach", kwp: 0, tilt: 30, azimuth: 0 }] })}>+ Dachfläche</button>
-      <span class="muted small">Ausrichtung: 0° = Süd, −90° = Ost, 90° = West. Ost/West-Dächer als zwei Flächen anlegen.</span></div>`;
+      <span class="muted small">Ausrichtung: 0° = Süd, −90° = Ost, 90° = West. Ost/West-Dächer als zwei Flächen anlegen. „gültig ab/bis“ leer = unbegrenzt; bei Modultausch „Tausch“ verwenden, damit ältere Tage unverändert bleiben.</span></div>`;
 }
 
 const FC_KIND = { dayahead: "Vortagsprognose", latest: "Kurzfristprognose", model: "Modell mit eingetretenem Wetter" };
@@ -1087,16 +1100,58 @@ function ForecastCard({ admin }) {
       <span class="muted small">${f.fetched ? `Stand ${new Date(f.fetched * 1000).toLocaleString("de-DE")} · ` : ""}${f.attribution}</span></div></div>`;
 }
 
+const isoToday = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const isoAddDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+// Nach Änderung der Dachflächen: bisherige Prognosewerte behalten oder für einen Zeitraum neu berechnen
+function ForecastRecalcDialog({ changed, onClose }) {
+  const [range] = usePoll(() => api("/api/forecast/log-range"), 0);
+  const [mode, setMode] = useState(changed ? "keep" : "recalc");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState(isoToday());
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  useEffect(() => { if (range?.from && !from) setFrom(range.from); }, [range]);
+  const run = async () => {
+    if (mode === "keep") { toast("Bisherige Prognosewerte bleiben unverändert – die Änderung gilt ab jetzt"); onClose(); return; }
+    setBusy(true);
+    try { setRes(await api("/api/forecast/recalculate", { method: "POST", body: { from, to } })); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const footer = res ? html`<span style="flex:1"></span><button class="primary" onClick=${onClose}>Schließen</button>`
+    : html`<span style="flex:1"></span><button onClick=${onClose} disabled=${busy}>Abbrechen</button>
+      <button class="primary" onClick=${run} disabled=${busy || (mode === "recalc" && (!from || !to || to < from))}>${busy ? "Berechne …" : mode === "keep" ? "Übernehmen" : "Neu berechnen"}</button>`;
+  return html`<${Dialog} title=${changed ? "Anlagenbeschreibung geändert" : "Prognose rückwirkend neu berechnen"} onClose=${onClose} footer=${footer}>
+    ${!range ? html`<p class="muted">Lade …</p>` : !range.rows ? html`<p>Es gibt noch keine protokollierten Prognosewerte – die Änderung gilt ab jetzt.</p>` : res ? html`
+      <p><strong>${nf0.format(res.rows)} Stunden</strong> von ${fmtDate(res.from)} bis ${fmtDate(res.to)} mit der aktuellen Anlagenbeschreibung neu berechnet.</p>
+      ${res.fetched > 0 && html`<p class="small muted">Für neue Ausrichtungen wurden archivierte Wetterdaten nachgeladen (${res.fetched} Abfrage${res.fetched > 1 ? "n" : ""}).</p>`}
+      ${res.skipped > 0 && html`<div class="alert">${nf0.format(res.skipped)} Stunden ohne Wetterdaten wurden nicht verändert.${res.failed > 0 ? " Das Wetterarchiv (Open-Meteo) war nicht erreichbar – später erneut versuchen." : ""}</div>`}` : html`
+      ${changed && html`<p>Sollen die bisher protokollierten Prognosewerte (Plausibilität, Vergleich mit der Messung) an die neue Beschreibung angepasst werden?</p>`}
+      <label class="check" style="align-items:flex-start"><input type="radio" name="rc" style="width:auto;flex:none;margin-top:3px" checked=${mode === "keep"} onChange=${() => setMode("keep")} />
+        <span><strong>Nein, bisherige Werte behalten</strong><br /><span class="small muted">z. B. bei Modultausch oder Erweiterung – die Änderung gilt ab jetzt. Tipp: Bei Tausch die alte Fläche mit „gültig bis“ und die neue mit „gültig ab“ eintragen.</span></span></label>
+      <label class="check" style="align-items:flex-start"><input type="radio" name="rc" style="width:auto;flex:none;margin-top:3px" checked=${mode === "recalc"} onChange=${() => setMode("recalc")} />
+        <span><strong>Ja, für einen Zeitraum neu berechnen</strong><br /><span class="small muted">z. B. bei einem Tippfehler in kWp, Neigung oder Ausrichtung. Flächen mit Gültigkeitszeitraum zählen nur an ihren Tagen.</span></span></label>
+      ${mode === "recalc" && html`<div class="fields">
+        <label class="f"><span>von</span><input type="date" min=${range.from} max=${to || range.to} value=${from} onInput=${e => setFrom(e.target.value)} /></label>
+        <label class="f"><span>bis</span><input type="date" min=${from || range.from} value=${to} onInput=${e => setTo(e.target.value)} /></label></div>
+        <p class="small muted">Protokoll vorhanden vom ${fmtDate(range.from)} bis ${fmtDate(range.to)}. Neu berechnet werden Vortags-, Kurzfrist- und Modellwerte mit dem damals gespeicherten Wetter; fehlt es, werden archivierte Wetterdaten von Open-Meteo geladen. Der Kalibrierfaktor wird vorher mit der neuen Beschreibung ermittelt.</p>`}`}
+  </${Dialog}>`;
+}
+
 function Control() {
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
+  const [recalc, setRecalc] = useState(null);
   if (!s) return html`<p class="muted">Lade …</p>`;
   return html`<h1>Regelung</h1>
     <p class="muted">Wallboxen, Heizstäbe und Schalter werden im jeweiligen Gerät eingestellt (Geräte → Bearbeiten). Lastgrenzen legt man am Zähler fest.</p>
     <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>
-    <div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`} /><${ForecastCard} admin=${true} /></div>
+    <div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`}
+      afterSave=${(a, b) => { const sig = (x) => JSON.stringify([x.planes, x.efficiency_pct, x.ac_limit_kw]); if (sig(a) !== sig(b)) setRecalc({ changed: true }); }}>
+      <button class="ghost" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>
     <div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload}
       extra=${(d, setD) => Object.keys(PRICE_NAME).filter(k => d[k]?.source === "url").map(k => html`<${PricePicker} key=${k} name=${PRICE_NAME[k]} src=${d[k]}
-        onPick=${c => setD({ ...d, [k]: { ...d[k], pick_heading: c?.heading ?? null, pick_context: c?.context ?? null, pick_index: c?.index ?? null, ...(c ? { pattern: null, anchor: null } : {}) } })} />`)} /><${PriceCard} /></div>`;
+        onPick=${c => setD({ ...d, [k]: { ...d[k], pick_heading: c?.heading ?? null, pick_context: c?.context ?? null, pick_index: c?.index ?? null, ...(c ? { pattern: null, anchor: null } : {}) } })} />`)} /><${PriceCard} /></div>
+    ${recalc && html`<${ForecastRecalcDialog} changed=${recalc.changed} onClose=${() => setRecalc(null)} />`}`;
 }
 
 const PRICE_NAME = { grid_import: "Bezug", grid_export: "Einspeisung" };

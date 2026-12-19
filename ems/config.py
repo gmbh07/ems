@@ -200,6 +200,24 @@ class PvPlane(BaseModel):
     kwp: float = Field(default=0.0, ge=0, le=10000)
     tilt: float = Field(default=30.0, ge=0, le=90)          # Neigung (0 = flach, 90 = senkrecht)
     azimuth: float = Field(default=0.0, ge=-180, le=180)    # Ausrichtung: 0 = Süd, -90 = Ost, 90 = West
+    # Gültigkeit (JJJJ-MM-TT, jeweils einschließlich; leer = unbegrenzt), z. B. bei Modultausch
+    valid_from: str | None = None
+    valid_to: str | None = None
+
+    @field_validator("valid_from", "valid_to")
+    @classmethod
+    def _valid_date(cls, v):
+        return None if v in (None, "") else _iso(v)
+
+    @model_validator(mode="after")
+    def _valid_range(self):
+        if self.valid_from and self.valid_to and self.valid_to < self.valid_from:
+            raise ValueError(f"Dachfläche „{self.name}“: „gültig bis“ liegt vor „gültig ab“")
+        return self
+
+    def valid_on(self, day: str) -> bool:
+        """day = JJJJ-MM-TT (lokales Datum)."""
+        return (not self.valid_from or day >= self.valid_from) and (not self.valid_to or day <= self.valid_to)
 
 
 class ForecastConfig(BaseModel):

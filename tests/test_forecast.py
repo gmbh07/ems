@@ -1,7 +1,7 @@
 """PV-Prognose: Leistungsmodell, Kalibrierung, Verbrauchsprofil, Speicherplanung und Regelung."""
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -171,3 +171,65 @@ def test_forecast_log_and_accuracy(tmp_path):
     assert acc["summary"]["model"]["bias_pct"] == pytest.approx(25)
     assert "über der Messung" in acc["hint"]
     assert ForecastService(db, lambda: cfg, lambda: "UTC").accuracy(days=1, now=day0)["days"] == []
+
+
+def _meteo_range(request):
+    """Wie open_meteo, aber auch für start_date/end_date (Wetterarchiv)."""
+    q = request.url.params
+    if "start_date" not in q:
+        return open_meteo(request)
+    d0 = datetime.fromisoformat(q["start_date"]).replace(tzinfo=UTC)
+    d1 = datetime.fromisoformat(q["end_date"]).replace(tzinfo=UTC)
+    times = list(range(int(d0.timestamp()) + H, int(d1.timestamp()) + 25 * H, H))
+    gti = 600 if float(q["azimuth"]) == 0 else 300
+    return httpx.Response(200, json={"hourly": {"time": times,
+                                                "global_tilted_irradiance": [gti if 8 <= (t // H) % 24 <= 16 else 0
+                                                                             for t in times],
+                                                "temperature_2m": [15] * len(times)}})
+
+
+def test_plane_validity_and_recalculate(tmp_path):
+    from ems.config import PvPlane
+    with pytest.raises(ValueError):
+        PvPlane(kwp=1, valid_from="2026-05-02", valid_to="2026-05-01")
+    assert PvPlane(kwp=1, valid_from="2026-05-02").valid_on("2026-05-01") is False
+
+    db = Database(tmp_path / "r.db")
+    cfg = ForecastConfig(enabled=True, latitude=47.1, longitude=15.2, calibrate=False,
+                         planes=[{"name": "Süd", "kwp": 5, "tilt": 30, "azimuth": 0}])
+    svc = ForecastService(db, lambda: cfg, lambda: "UTC")
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(_meteo_range))
+    t0 = int(datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    today = datetime.fromtimestamp(t0, UTC).date()
+    asyncio.run(svc.refresh())
+    later = t0 + 48 * H
+    svc.log_forecast(now=later)
+
+    def model(day_offset):
+        a = t0 + day_offset * 86400
+        return db.query("SELECT SUM(wh) AS s FROM forecast_log WHERE kind='model' AND bucket >= ? AND bucket < ?",
+                        (a, a + 86400))[0]["s"] or 0.0
+    before = model(0)
+    assert before > 8000 and db.query("SELECT COUNT(*) AS n FROM forecast_wx")[0]["n"] > 0
+
+    # Tippfehler korrigiert (5 → 10 kWp): ohne Neuberechnung bleiben alte Modellwerte unverändert
+    cfg.planes = [PvPlane(name="Süd", kwp=10, tilt=30, azimuth=0)]
+    svc.raw = {b: v * 2 for b, v in svc.raw.items()}
+    svc.log_forecast(now=later)
+    assert model(0) == pytest.approx(before)
+    # ausdrücklich neu berechnen
+    res = asyncio.run(svc.recalculate(today.isoformat(), today.isoformat(), now=later))
+    assert res["rows"] > 0 and res["skipped"] == 0
+    assert model(0) == pytest.approx(2 * before, rel=0.01)
+
+    # Modultausch: Westfläche erst ab morgen gültig; heute bleibt, morgen kommt die Westfläche dazu
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    cfg.planes = [PvPlane(name="Süd", kwp=10, tilt=30, azimuth=0),
+                  PvPlane(name="West", kwp=4, tilt=30, azimuth=90, valid_from=tomorrow)]
+    m1_before = model(1)
+    res = asyncio.run(svc.recalculate(today.isoformat(), tomorrow, now=later))
+    assert res["fetched"] >= 1 and res["skipped"] == 0
+    assert model(0) == pytest.approx(2 * before, rel=0.01)
+    assert model(1) > m1_before * 1.1
+    with pytest.raises(ForecastError):
+        asyncio.run(svc.recalculate(tomorrow, today.isoformat()))
