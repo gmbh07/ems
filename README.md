@@ -233,7 +233,11 @@ beim ersten Start in der Datenbank.
 ## Update
 
 **In der Oberfläche:** **System → Update**: „Nach Updates suchen“ zeigt den neuesten Stand im Repository,
-„Jetzt aktualisieren“ installiert ihn. Das EMS ist dabei 1–3 Minuten nicht erreichbar (die Geräte regeln währenddessen
+„Jetzt aktualisieren“ öffnet ein Fenster mit allen Änderungen, die installiert werden, und startet das Update.
+Das Fenster zeigt den Fortschritt und danach das Ergebnis mit der Liste der Änderungen (bei einer Rückkehr: welche
+Änderungen entfallen). Es bleibt auch über den Neustart des EMS offen, bis es geschlossen wird – so lässt sich das
+Update in Ruhe prüfen. Wurde das Update aus einer älteren Oberfläche gestartet, erscheint das Ergebnis beim nächsten
+Aufruf (innerhalb einer Stunde). Das EMS ist dabei 1–3 Minuten nicht erreichbar (die Geräte regeln währenddessen
 selbst), das Protokoll erscheint direkt auf der Seite, danach lädt die Seite neu. Einstellungen, Geräte und Statistik
 bleiben erhalten.
 

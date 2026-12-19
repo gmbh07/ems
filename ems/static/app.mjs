@@ -1968,6 +1968,105 @@ function RollbackSection({ installed, busy, onStart }) {
   </details>`;
 }
 
+// ====================================================================== Update-Fenster (bleibt offen, bis es geschlossen wird)
+const UPD_KEY = "ems.updatePopup", UPD_SEEN = "ems.updateSeen";
+const readUpdatePopup = () => { try { return JSON.parse(localStorage.getItem(UPD_KEY) || "null"); } catch { return null; } };
+const openUpdatePopup = (state) => { localStorage.setItem(UPD_KEY, JSON.stringify(state)); dispatchEvent(new Event("ems-update-popup")); };
+
+// Commit-Nachricht: Zeilen mit „- “ sind Punkte, eingerückte Folgezeilen gehören zum vorigen Punkt
+function commitItems(body) {
+  const out = [];
+  for (const ln of body || []) {
+    const t = ln.trim();
+    if (/^[-*•] /.test(t)) out.push(t.slice(2));
+    else if (out.length) out[out.length - 1] += " " + t;
+    else out.push(t);
+  }
+  return out;
+}
+
+function ChangeList({ ch }) {
+  if (!ch) return html`<p class="muted">Lade Änderungen …</p>`;
+  if (ch.error) return html`<p class="muted small">${ch.error}</p>`;
+  if (!ch.commits.length) return html`<p class="muted small">${ch.direction === "identical" ? "Keine Änderungen – gleicher Stand." : "Keine Änderungsliste verfügbar."}</p>`;
+  const fmt = (d) => d ? new Date(d).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "";
+  return html`<ol class="changes" style="padding-left:1.2em;margin:6px 0">${ch.commits.map(c => html`<li style="margin-bottom:10px">
+      <strong>${c.subject}</strong> <span class="muted small">· ${fmt(c.date)} · <code>${(c.commit || "").slice(0, 7)}</code></span>
+      ${commitItems(c.body).length > 0 && html`<ul class="small" style="margin:4px 0 0;padding-left:1.1em">${commitItems(c.body).map(t => html`<li>${t}</li>`)}</ul>`}</li>`)}</ol>
+    ${ch.total > ch.commits.length && html`<p class="muted small">… und ${ch.total - ch.commits.length} ältere Änderungen</p>`}`;
+}
+
+function UpdatePopup() {
+  const [p, setP] = useState(readUpdatePopup);
+  const [st, setSt] = useState(null), [ch, setCh] = useState(null), [down, setDown] = useState(false), [busy, setBusy] = useState(false);
+  const logRef = useRef();
+  const save = (n) => { if (n) localStorage.setItem(UPD_KEY, JSON.stringify(n)); else localStorage.removeItem(UPD_KEY); setP(n); };
+  useEffect(() => { const h = () => setP(readUpdatePopup()); addEventListener("ems-update-popup", h); return () => removeEventListener("ems-update-popup", h); }, []);
+  // Nach einem Update (auch aus einer älteren Oberfläche gestartet): Ergebnis einmal anzeigen
+  useEffect(() => {
+    if (p) return;
+    api("/api/system/update").then(s => { const u = s.update, seen = Number(localStorage.getItem(UPD_SEEN) || 0);
+      if (["ok", "failed"].includes(u.state) && u.time > seen && Date.now() / 1000 - u.time < 3600)
+        save({ phase: u.state === "ok" ? "done" : "failed", action: u.action || "update", started: u.time - 1 }); }).catch(() => {});
+  }, []);
+  // Vorschau bzw. Ergebnis: Änderungsliste laden
+  useEffect(() => {
+    if (!p) return;
+    setCh(null);
+    if (p.phase === "confirm") api("/api/system/update/changes").then(setCh).catch(e => setCh({ error: e.message, commits: [] }));
+    if (p.phase === "done") api(`/api/system/update/changes${p.from ? `?base=${p.from}` : ""}`).then(setCh).catch(e => setCh({ error: e.message, commits: [] }));
+    if (p.phase !== "running") api("/api/system/update").then(setSt).catch(() => {});
+  }, [p?.phase]);
+  // Fortschritt verfolgen
+  useEffect(() => {
+    if (p?.phase !== "running") return;
+    const t = setInterval(async () => {
+      try {
+        const s = await api("/api/system/update"); setSt(s); setDown(false);
+        const u = s.update;
+        if (["ok", "failed"].includes(u.state) && u.time >= (p.started || 0)) {
+          save({ ...p, phase: u.state === "ok" ? "done" : "failed" });
+          if (u.state === "ok") setTimeout(() => location.reload(), 1500);    // neue Oberfläche laden – das Fenster bleibt
+        }
+      } catch { setDown(true); }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [p?.phase]);
+  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [st?.log]);
+  if (!p) return null;
+  const close = () => { if (st?.update?.time) localStorage.setItem(UPD_SEEN, String(st.update.time)); save(null); };
+  const install = async () => {
+    setBusy(true);
+    try { const started = Date.now() / 1000 - 5; const s = await api("/api/system/update", { method: "POST" }); setSt(s);
+      save({ phase: "running", action: "update", from: s.installed?.commit || null, started }); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const inst = st?.installed || {}, rem = st?.remote, u = st?.update || {};
+  const rollback = p.action === "rollback";
+  const title = { confirm: "Update installieren", running: rollback ? "Frühere Version wird installiert" : "Update läuft",
+    done: rollback ? "Frühere Version installiert" : "Update abgeschlossen", failed: "Update fehlgeschlagen" }[p.phase];
+  const log = st?.log && html`<details open=${p.phase !== "done"} style="margin-top:12px"><summary class="muted small">Protokoll</summary><pre class="log" ref=${logRef}>${st.log}</pre></details>`;
+  return html`<${Dialog} title=${title} onClose=${p.phase === "running" ? () => {} : close} footer=${
+    p.phase === "confirm" ? html`<span style="flex:1"></span><button onClick=${close}>Abbrechen</button><button class="primary" disabled=${busy || !rem?.available} onClick=${install}>Jetzt installieren</button>`
+    : p.phase === "running" ? html`<span class="muted small">Bitte warten – das Fenster aktualisiert sich selbst.</span>`
+    : html`<span style="flex:1"></span><button class="primary" onClick=${close}>Schließen</button>`}>
+    ${p.phase === "confirm" && html`
+      <p>Installiert: <strong>Version ${inst.version || "–"}</strong>${inst.commit ? html` · <code>${inst.commit.slice(0, 7)}</code>` : ""}${rem?.available ? html` → neu: <code>${(rem.commit || "").slice(0, 7)}</code>${rem.version && rem.version !== inst.version ? ` (Version ${rem.version})` : ""}` : ""}</p>
+      <p class="muted small">Das EMS ist während des Updates 1–3 Minuten nicht erreichbar, die Geräte regeln in dieser Zeit selbst. Vorher wird die Datenbank gesichert; über „Frühere Version wiederherstellen“ geht es jederzeit zurück.</p>
+      <h3 style="margin-bottom:4px">Diese Änderungen werden installiert${ch?.total ? ` (${ch.total})` : ""}</h3><${ChangeList} ch=${ch} />`}
+    ${p.phase === "running" && html`
+      <div class="alert warn">${down ? "EMS startet neu …" : u.state === "running" ? "Update wird installiert …" : "Update angefordert …"} Bitte diese Seite offen lassen.</div>${log}`}
+    ${p.phase === "done" && html`
+      <div class="alert">✓ ${u.message || title} – jetzt läuft <strong>Version ${inst.version || "–"}</strong>${inst.commit ? html` · <code>${inst.commit.slice(0, 7)}</code>` : ""}</div>
+      <p class="muted small">Bitte die Änderungen kurz prüfen (z. B. Übersicht, Geräte, Regelung). Macht etwas Probleme: System → Update → „Frühere Version wiederherstellen“.</p>
+      <h3 style="margin-bottom:4px">${ch?.direction === "behind" ? "Diese Änderungen sind nicht mehr enthalten" : "Neu in diesem Update"}${ch?.total ? ` (${ch.total})` : ""}</h3>
+      <${ChangeList} ch=${ch} />${log}`}
+    ${p.phase === "failed" && html`
+      <div class="alert err">${u.message || "Das Update ist fehlgeschlagen."}</div>
+      <p class="small">Das EMS läuft weiter mit dem bisherigen Stand (Version ${inst.version || "–"}). Details stehen im Protokoll; ein erneuter Versuch ist unter System → Update möglich.</p>${log}`}
+  </${Dialog}>`;
+}
+
 function UpdateCard() {
   const [st, setSt] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -1985,11 +2084,7 @@ function UpdateCard() {
       try {
         const s = await load();
         const u = s.update;
-        if (["ok", "failed"].includes(u.state) && u.time >= watch) {
-          setWatch(null);
-          if (u.state === "ok") { toast(`${u.message || "Update abgeschlossen"} – Seite wird neu geladen`); setTimeout(() => location.reload(), 2000); }
-          else toast(u.message || "Update fehlgeschlagen", true);
-        }
+        if (["ok", "failed"].includes(u.state) && u.time >= watch) setWatch(null);   // Ergebnis zeigt das Update-Fenster
       } catch (e) { setDown(true); }
     }, 2000);
     return () => clearInterval(t);
@@ -2000,25 +2095,23 @@ function UpdateCard() {
   const short = (c) => (c || "").slice(0, 7);
   const fmtDate = (d) => d ? new Date(d).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "";
   const check = async () => { setBusy(true); try { const s = await api("/api/system/update/check", { method: "POST" }); setSt(s); if (!s.remote?.available) toast("Das EMS ist aktuell"); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
-  const start = async () => {
-    if (!confirm("Update jetzt installieren? Das EMS ist dabei für 1–3 Minuten nicht erreichbar; die Geräte regeln in dieser Zeit selbst.")) return;
-    setBusy(true);
-    try { setSt(await api("/api/system/update", { method: "POST" })); setWatch(Date.now() / 1000 - 5); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
-  };
+  const start = () => openUpdatePopup({ phase: "confirm" });
   const running = !!watch;
   return html`<div class="card"><h2>Update</h2>
     <dl class="kv"><dt>Installiert</dt><dd>Version ${inst.version}${inst.commit ? html` · <code>${short(inst.commit)}</code>` : ""}</dd>
       ${inst.subject && html`<dt>Stand</dt><dd>${inst.subject}<div class="muted small">${fmtDate(inst.date)}</div></dd>`}
       ${rem && html`<dt>Verfügbar</dt><dd>${rem.available ? html`<strong>${rem.version && rem.version !== inst.version ? `Neue Version ${rem.version}` : "Neuer Stand"}</strong> · <code>${short(rem.commit)}</code><div class="small">${rem.subject}</div><div class="muted small">${fmtDate(rem.date)}</div>` : "✓ aktuell"}</dd>`}</dl>
     ${!st.supported && html`<p class="muted small">${st.reason}</p>`}
-    ${running && html`<div class="alert warn" style="margin-top:10px">${down ? "EMS startet neu …" : "Update läuft …"} Bitte diese Seite offen lassen.</div>`}
+    ${running && html`<div class="alert warn" style="margin-top:10px">${down ? "EMS startet neu …" : "Update läuft …"} <button class="small" onClick=${() => openUpdatePopup({ ...(readUpdatePopup() || {}), phase: "running", started: watch })}>Fortschritt anzeigen</button></div>`}
     ${!running && u.state === "failed" && html`<div class="alert err" style="margin-top:10px">${u.message}</div>`}
     <div class="row" style="margin-top:12px">
       <button disabled=${busy || running} onClick=${check}>Nach Updates suchen</button>
       <button class="primary" disabled=${busy || running || !st.supported || !(rem && rem.available)} onClick=${start}>Jetzt aktualisieren</button></div>
     ${!running && st.supported && html`<${RollbackSection} installed=${inst} busy=${busy} onStart=${async (body) => {
       setBusy(true);
-      try { setSt(await api("/api/system/update", { method: "POST", body })); setWatch(Date.now() / 1000 - 5); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+      try { const started = Date.now() / 1000 - 5; setSt(await api("/api/system/update", { method: "POST", body })); setWatch(started);
+        openUpdatePopup({ phase: "running", action: "rollback", from: inst.commit || null, to: body.commit, started }); }
+      catch (e) { toast(e.message, true); } finally { setBusy(false); }
     }} />`}
     ${(running || (st.log && u.state === "failed")) && html`<details open style="margin-top:10px"><summary>Protokoll</summary><pre class="log" ref=${logRef}>${st.log || "…"}</pre></details>`}
     ${!running && st.log && u.state !== "failed" && html`<details style="margin-top:10px"><summary class="muted small">Protokoll des letzten Updates</summary><pre class="log" ref=${logRef}>${st.log}</pre></details>`}
@@ -2509,7 +2602,7 @@ function App() {
         ${auth.demo && html`<span class="badge"><i class="dot warn"></i>Demo-Modus – simulierte Werte</span>`}
         ${!admin && html`<span class="badge">Nur Ansicht</span>`}</div>
       <${page[3]} user=${user} onDemo=${loadAuth} />
-    </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${T}`;
+    </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${admin && html`<${UpdatePopup} />`}${T}`;
 }
 
 render(html`<${App} />`, document.getElementById("app"));

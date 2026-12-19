@@ -108,3 +108,37 @@ def test_update_script_syntax():
     from pathlib import Path
     script = Path(__file__).resolve().parent.parent / "deploy" / "update.sh"
     assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+
+async def test_changes_between_versions(env, monkeypatch):
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    calls = []
+
+    def commit(sha, msg):
+        return {"sha": sha, "commit": {"message": msg, "committer": {"date": "2026-12-19T10:00:00Z"}}}
+
+    def handler(req: httpx.Request):
+        calls.append(req.url.path)
+        if req.url.path == f"/repos/gmbh07/ems/compare/{a}...{c}":
+            return httpx.Response(200, json={"status": "ahead", "total_commits": 2, "commits": [
+                commit(b, "Erste Änderung\n\n- Punkt eins\n  mit Folgezeile\n\nCo-Authored-By: X <x@y>"),
+                commit(c, "Zweite Änderung")]})
+        if req.url.path == f"/repos/gmbh07/ems/compare/{c}...{a}":
+            return httpx.Response(200, json={"status": "behind", "commits": []})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(updater.httpx, "AsyncClient",
+                        lambda **kw: REAL_CLIENT(transport=httpx.MockTransport(handler), **kw))
+    up = updater.Updater()
+    ch = await up.changes(a, c)
+    assert ch["direction"] == "ahead" and ch["total"] == 2
+    assert [x["subject"] for x in ch["commits"]] == ["Zweite Änderung", "Erste Änderung"]      # neueste zuerst
+    assert ch["commits"][1]["body"] == ["- Punkt eins", "  mit Folgezeile"]                    # ohne Trailer
+    # Rückkehr: Änderungen, die entfallen
+    back = await up.changes(c, a)
+    assert back["direction"] == "behind" and len(back["commits"]) == 2
+    n = len(calls)
+    await up.changes(a, c)
+    assert len(calls) == n                                                                    # zwischengespeichert
+    with pytest.raises(ValueError):
+        await up.changes("main; rm", c)

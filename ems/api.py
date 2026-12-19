@@ -1016,6 +1016,31 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"installed": ems.updater.installed(), "history": ems.updater.history(),
                 "backups": ems.updater.backups(), "commits": commits, "error": err}
 
+    @app.get("/api/system/update/changes", dependencies=[Depends(admin)])
+    async def update_changes(base: str = "", head: str = ""):
+        """Änderungen zwischen zwei Ständen. Ohne Angabe: base = zuvor installierter Stand (nach einem Update)
+        bzw. installierter Stand (Vorschau, wenn head fehlt: neuester Stand auf GitHub)."""
+        up = ems.updater
+        inst = up.installed().get("commit") or ""
+        if not head:
+            if base:
+                head = inst
+            else:                                      # Vorschau: installiert → neuester Stand
+                rem = up._remote or {}
+                base, head = inst, rem.get("commit") or ""
+        if not base:
+            hist = up.history()
+            base = hist[0]["commit"] if hist else ""
+        if not base or not head:
+            return {"base": base or None, "head": head or None, "direction": "unknown", "commits": [], "total": 0}
+        try:
+            return await up.changes(base, head)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception as exc:                       # noqa: BLE001 – GitHub nicht erreichbar
+            return {"base": base, "head": head, "direction": "unknown", "commits": [], "total": 0,
+                    "error": f"Änderungsliste nicht abrufbar: {str(exc)[:120]}"}
+
     @app.post("/api/system/api_key", dependencies=[Depends(admin)])
     async def new_api_key():
         data = ems.cfg.system.model_dump()

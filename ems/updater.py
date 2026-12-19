@@ -143,6 +143,47 @@ class Updater:
         self._commits_at = time.time()
         return self._commits
 
+    async def changes(self, base: str, head: str) -> dict:
+        """Änderungen zwischen zwei Ständen (Commit-Nachrichten) über die GitHub-Vergleichsfunktion.
+
+        direction: "ahead" (head ist neuer: neue Änderungen), "behind" (Rückkehr: diese Änderungen entfallen),
+        "identical" oder "diverged"."""
+        for c in (base, head):
+            if not re.fullmatch(r"[0-9a-f]{7,40}", c or ""):
+                raise ValueError("Ungültiger Stand")
+        key = f"{base}...{head}"
+        cache = getattr(self, "_changes", {})
+        if key in cache:
+            return cache[key]
+        inst = self.installed()
+        m = re.search(r"github\.com[/:]([^/]+)/([^/.]+?)(?:\.git)?/?$", inst.get("repo") or "https://github.com/gmbh07/ems.git")
+        if not m:
+            raise ValueError("Änderungsliste nur für GitHub-Repositories")
+        owner, name = m.groups()
+        async with httpx.AsyncClient(timeout=15, headers={"Accept": "application/vnd.github+json",
+                                                          "User-Agent": "ems-update-check"}) as http:
+            r = await http.get(f"https://api.github.com/repos/{owner}/{name}/compare/{base}...{head}")
+            r.raise_for_status()
+            data = r.json()
+            direction = data.get("status") or "identical"
+            if direction == "behind":            # Rückkehr: Änderungen von head bis base entfallen
+                r = await http.get(f"https://api.github.com/repos/{owner}/{name}/compare/{head}...{base}")
+                r.raise_for_status()
+                data = r.json()
+        commits = []
+        for c in reversed(data.get("commits") or []):          # neueste zuerst
+            msg = ((c.get("commit") or {}).get("message") or "").strip()
+            lines = msg.split("\n")
+            body = [ln.rstrip() for ln in lines[1:]
+                    if ln.strip() and not re.match(r"(?i)^(co-authored-by|claude-session|signed-off-by):", ln.strip())]
+            commits.append({"commit": c.get("sha"), "subject": lines[0][:200], "body": body[:40],
+                            "date": ((c.get("commit") or {}).get("committer") or {}).get("date")})
+        out = {"base": base, "head": head, "direction": direction, "commits": commits,
+               "total": data.get("total_commits", len(commits))}
+        cache[key] = out
+        self._changes = cache
+        return out
+
     # ------------------------------------------------------------------ Update / Rückkehr anfordern
     def request(self, action: str = "update", commit: str | None = None, restore_db: str | None = None) -> None:
         ok, reason = self.supported()
