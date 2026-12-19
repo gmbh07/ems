@@ -48,7 +48,7 @@ def test_catalog_offers_all_connection_variants():
     c = {e["id"]: e for e in catalog()}
     assert set(c["goe_http"]["alternatives"]) == {"goe_mqtt", "goe_modbus", "ocpp@go_e"}
     assert {c[i]["protocol_label"] for i in ("goe_http", "goe_mqtt", "goe_modbus", "ocpp@go_e")} == {
-        "HTTP (lokale API)", "MQTT", "Modbus TCP", "OCPP 1.6J"}
+        "HTTP (lokale API)", "MQTT", "Modbus TCP", "OCPP 1.6J / 2.0.1"}
     assert "ocpp@keba" in c["keba_p30"]["alternatives"]
     assert "sunspec@sma" in c["sma"]["alternatives"] and c["sunspec@sma"]["unit_id"] == 126
     assert c["opendtu_sunspec"]["alternatives"] == ["opendtu_http"]

@@ -544,6 +544,69 @@ def create_app(ems: EmsApp) -> FastAPI:
         return Response(content=content.encode("utf-8"), media_type=media,
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
+    # ------------------------------------------------------------------ Fahrzeuge, Ladekarten, Ladevorgänge
+    def _wallbox_view() -> list[dict]:
+        out = []
+        vm = ems.vehicles
+        for d in ems.devices:
+            if d.kind != "wallbox":
+                continue
+            v, src = vm.assigned(d.id)
+            cp = getattr(d.driver, "cp", None)
+            out.append({"id": d.id, "name": d.name, "online": d.state.online, "status": d.v("status"),
+                        "power": d.load_power, "soc": d.v("vehicle_soc"), "token": vm.tokens.get(d.id),
+                        "vehicle_id": v and v["id"], "vehicle_name": v and v["name"], "source": src,
+                        "ocpp": cp.version if cp is not None else None, "note": (d.flex or {}).get("vehicle"),
+                        "ev": dict(cp.ev) if cp is not None and cp.ev else None})
+        return out
+
+    @app.get("/api/vehicles", dependencies=[Depends(viewer)])
+    def vehicles_get():
+        return {**ems.vehicles.config(), "wallboxes": _wallbox_view()}
+
+    @app.put("/api/vehicles", dependencies=[Depends(admin)])
+    async def vehicles_put(body: dict):
+        try:
+            ems.vehicles.save(body)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc))
+        return {**ems.vehicles.config(), "wallboxes": _wallbox_view()}
+
+    @app.delete("/api/vehicles/seen/{token}", dependencies=[Depends(admin)])
+    def vehicles_seen_delete(token: str):
+        from .vehicles import SEEN_META, norm_token
+        vm = ems.vehicles
+        vm.seen = [x for x in vm.seen if x["token"] != norm_token(token)]
+        ems.db.set_meta(SEEN_META, json.dumps(vm.seen))
+        return {"seen": vm.seen}
+
+    @app.put("/api/devices/{dev_id}/vehicle", dependencies=[Depends(admin)])
+    async def device_vehicle(dev_id: str, body: dict):
+        if not any(d.id == dev_id and d.kind == "wallbox" for d in ems.devices):
+            raise HTTPException(404, "Wallbox nicht gefunden")
+        try:
+            ems.vehicles.set_manual(dev_id, body.get("vehicle_id") or None)
+        except KeyError:
+            raise HTTPException(404, "Fahrzeug nicht gefunden")
+        return {"wallboxes": _wallbox_view()}
+
+    @app.get("/api/charge-sessions", dependencies=[Depends(viewer)])
+    def charge_sessions(start: str | None = None, end: str | None = None, vehicle: str | None = None,
+                        token: str | None = None, format: str = "json"):
+        def ts(x, add=0):
+            if not x:
+                return None
+            try:
+                return datetime.fromisoformat(x).timestamp() + add
+            except ValueError:
+                raise HTTPException(400, "Datum als JJJJ-MM-TT")
+        rows = ems.vehicles.sessions(ts(start), ts(end, 86400), vehicle, token, 5000)
+        if format == "csv":
+            name = f"ladevorgaenge-{start or 'alle'}.csv"
+            return Response(ems.vehicles.sessions_csv(rows), media_type="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+        return {"sessions": rows, **ems.vehicles.summary(rows)}
+
     # ------------------------------------------------------------------ Logik (frei verknüpfbare Bausteine)
     def _logic_view() -> dict:
         lg = ems.logic
@@ -601,7 +664,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             b = cp.boot or {}
             name = " ".join(x for x in (b.get("chargePointVendor"), b.get("chargePointModel")) if x) or "OCPP-Wallbox"
             out.append({"host": cp.cp_id, "port": None, "unit_id": None, "driver": "ocpp", "name": name,
-                        "kind": "wallbox", "detail": f"OCPP 1.6J, Ladepunkt-ID {cp.cp_id}", "protocol": "ocpp"})
+                        "kind": "wallbox", "detail": f"OCPP {cp.version}, Ladepunkt-ID {cp.cp_id}", "protocol": "ocpp"})
         return out
 
     @app.get("/api/discovery", dependencies=[Depends(admin)])
@@ -616,8 +679,9 @@ def create_app(ems: EmsApp) -> FastAPI:
             await ws.close(code=1008)
             return
         protos = [p.strip() for p in (ws.headers.get("sec-websocket-protocol") or "").split(",") if p.strip()]
-        await ws.accept(subprotocol="ocpp1.6" if "ocpp1.6" in protos else None)
-        await OCPP.serve(ws, cp_id)
+        version = OCPP.negotiate(protos)
+        await ws.accept(subprotocol=version)
+        await OCPP.serve(ws, cp_id, version)
 
     # async: die Suche wird als Task im Event-Loop gestartet (nicht im Thread-Pool)
     @app.post("/api/discovery", dependencies=[Depends(admin)])

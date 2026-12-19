@@ -14,7 +14,7 @@ HTTP_DRIVERS["goe_mqtt"]["cls"] = GoeMqtt
 # Anzeigenamen der Verbindungsarten
 PROTOCOL_LABELS = {
     "modbus": "Modbus TCP", "sunspec": "SunSpec (Modbus TCP)", "http": "HTTP (lokale API)",
-    "mqtt": "MQTT", "ocpp": "OCPP 1.6J",
+    "mqtt": "MQTT", "ocpp": "OCPP 1.6J / 2.0.1",
 }
 
 # Wallboxen, die als OCPP-1.6J-Ladepunkt an das EMS angebunden werden können (Hersteller, Modellbezeichnung)
@@ -177,7 +177,7 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
         })
     out.append(_ocpp_entry("ocpp", "OCPP", "OCPP-1.6J-Wallbox (alle Hersteller)"))
     for vendor, model in OCPP_WALLBOXES:
-        out.append(_ocpp_entry(f"ocpp@{_slug(vendor)}", vendor, f"{model} (OCPP 1.6J)"))
+        out.append(_ocpp_entry(f"ocpp@{_slug(vendor)}", vendor, f"{model} (OCPP)"))
 
     def kind_class(e):
         return "inverter" if e["kind"] in ("inverter", "hybrid") else e["kind"]
@@ -203,7 +203,7 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
 def _ocpp_entry(id_: str, vendor: str, name: str) -> dict:
     return {
         "id": id_, "name": name, "vendor": vendor, "kind": "wallbox", "protocol": "ocpp", "port": None,
-        "unit_id": None, "verified": False, "source": "OCPP 1.6J (Open Charge Alliance)", "group": None,
+        "unit_id": None, "verified": False, "source": "OCPP 1.6J / 2.0.1 (Open Charge Alliance)", "group": None,
         "phase_switch": False, "controls": ["charge"],
         "params": {
             "phase_switch": {"label": "Phasenumschaltung über Ladeprofil (numberOfPhases)", "type": "bool",
@@ -213,7 +213,7 @@ def _ocpp_entry(id_: str, vendor: str, name: str) -> dict:
             "remote_start": {"label": "Ladevorgang per RemoteStart freigeben", "type": "bool", "default": True},
         },
         "hint": "Die Wallbox verbindet sich selbst mit dem EMS: in ihrer Weboberfläche/App als OCPP-Server "
-                "(Backend, Central System) ws://<EMS-Adresse>:<Port>/ocpp/<Ladepunkt-ID> eintragen, OCPP 1.6J. "
+                "(Backend, Central System) ws://<EMS-Adresse>:<Port>/ocpp/<Ladepunkt-ID> eintragen, OCPP 1.6J oder 2.0.1. "
                 "Eine Wallbox kann nur mit einem OCPP-Backend verbunden sein – ein Cloud-Backend ist dann nicht "
                 "mehr aktiv. Nach dem Verbinden erscheint die Wallbox auch in der Gerätesuche.",
     }

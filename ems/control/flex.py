@@ -102,6 +102,9 @@ class FlexController:
         self.state: dict[str, _LpState] = {}
         self.meters: dict[str, _MeterState] = {}
         self.battery_first: bool | None = None     # None = noch nicht entschieden (Start)
+        self.overrides = None                      # Fahrzeugprofile: f(device) -> (Änderungen, Hinweis)
+        self._lps: dict = {}
+        self._lp_notes: dict[str, str] = {}
 
     def _update_phase(self, soc: float | None, site_cfg) -> bool:
         """Phase 1 (Speicher zuerst) bis priority_soc, mit Hysterese beim Zurückfallen."""
@@ -144,6 +147,19 @@ class FlexController:
         exclude = exclude or set()
         flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.cfg.control.active
                 and d.can(CONTROL_OF[d.kind]) and d.id not in exclude]
+        self._lps, self._lp_notes = {}, {}
+        if self.overrides is not None:
+            for d in flex:
+                if d.kind != "wallbox":
+                    continue
+                try:
+                    upd, note = self.overrides(d)
+                except Exception:                  # noqa: BLE001 – ein Profilfehler darf die Regelung nicht stoppen
+                    upd, note = {}, None
+                if upd:
+                    self._lps[d.id] = d.cfg.loadpoint.model_copy(update=upd)
+                if note:
+                    self._lp_notes[d.id] = note
 
         grid = site.get("grid_power")
         soc = site.get("battery_soc")
@@ -212,6 +228,8 @@ class FlexController:
         for p in res.plans:
             p.device.flex = {"mode": self._mode(p.device), "planned_w": round(p.planned_w),
                              "note": p.note, "priority": p.priority}
+            if p.device.id in self._lp_notes:
+                p.device.flex["vehicle"] = self._lp_notes[p.device.id]
             if p.params is not None or p.planned_w != p.current_w:
                 res.delta_w += p.planned_w - p.current_w
             res.reserve_w += p.reserve_w
@@ -221,18 +239,20 @@ class FlexController:
         return res
 
     # ------------------------------------------------------------------ Hilfen
-    @staticmethod
-    def _mode(d: Device) -> str:
-        return {"wallbox": d.cfg.loadpoint.mode, "heater": d.cfg.heater.mode, "switch": d.cfg.switch.mode,
+    def _lp(self, d: Device):
+        """Wallbox-Einstellungen, ggf. mit dem Profil des erkannten Fahrzeugs."""
+        return self._lps.get(d.id) or d.cfg.loadpoint
+
+    def _mode(self, d: Device) -> str:
+        return {"wallbox": self._lp(d).mode, "heater": d.cfg.heater.mode, "switch": d.cfg.switch.mode,
                 "heatpump": d.cfg.heatpump.mode}[d.kind]
 
-    @staticmethod
-    def _priority(d: Device) -> int:
-        return {"wallbox": d.cfg.loadpoint.priority, "heater": d.cfg.heater.priority,
+    def _priority(self, d: Device) -> int:
+        return {"wallbox": self._lp(d).priority, "heater": d.cfg.heater.priority,
                 "switch": d.cfg.switch.priority, "heatpump": d.cfg.heatpump.priority}[d.kind]
 
     def _phases(self, d: Device) -> int:
-        lp = d.cfg.loadpoint
+        lp = self._lp(d)
         if lp.phases == 1:
             return 1
         s = self.st(d.id, lp.phases)
@@ -240,7 +260,7 @@ class FlexController:
 
     def _mandatory(self, d: Device) -> float:
         if d.kind == "wallbox":
-            lp = d.cfg.loadpoint
+            lp = self._lp(d)
             if not self._connected(d):
                 return 0.0
             ph = 3 if (lp.mode == "now" and lp.phases == 3) else self._phases(d)
@@ -264,7 +284,7 @@ class FlexController:
 
     # ------------------------------------------------------------------ gleichmäßige Aufteilung
     def _sharing(self, d: Device) -> bool:
-        return (d.kind == "wallbox" and d.cfg.loadpoint.mode in ("pv", "minpv") and self._connected(d))
+        return (d.kind == "wallbox" and self._lp(d).mode in ("pv", "minpv") and self._connected(d))
 
     def _share_groups_for(self, flex: list[Device]) -> dict[str, list[Device]]:
         """Gruppen gleicher Priorität mit mindestens zwei ladebereiten Wallboxen (PV / Min+PV)."""
@@ -276,7 +296,7 @@ class FlexController:
 
     def _need(self, d: Device) -> float:
         """Mindestanteil, mit dem eine Wallbox im PV-Modus laden (bzw. starten) kann; Min+PV: 0 (Basis ist Pflicht)."""
-        lp = d.cfg.loadpoint
+        lp = self._lp(d)
         if lp.mode == "minpv":
             return 0.0
         s = self.st(d.id, lp.phases)
@@ -285,7 +305,7 @@ class FlexController:
         return pmin if s.enabled else pmin + lp.enable_threshold_w
 
     def _share_cap(self, d: Device) -> float:
-        lp = d.cfg.loadpoint
+        lp = self._lp(d)
         ph = self._phases(d) if lp.mode == "minpv" else lp.phases
         full = lp.max_current * lp.voltage * ph
         return full - lp.min_current * lp.voltage * ph if lp.mode == "minpv" else full
@@ -315,7 +335,7 @@ class FlexController:
 
     # ------------------------------------------------------------------ Wallbox
     def _wallbox(self, d: Device, budget: float | None, now: float) -> tuple[Plan, float]:
-        lp = d.cfg.loadpoint
+        lp = self._lp(d)
         s = self.st(d.id, lp.phases)
         cur = d.load_power
         V = lp.voltage
@@ -633,7 +653,7 @@ class FlexController:
     def _cap(self, p: Plan, watts: float) -> None:
         d = p.device
         if p.control == "charge":
-            lp = d.cfg.loadpoint
+            lp = self._lp(d)
             ph = p.params.get("phases") or self._phases(d)
             amps = math.floor(watts / (lp.voltage * ph)) if ph else 0
             if amps < lp.min_current:

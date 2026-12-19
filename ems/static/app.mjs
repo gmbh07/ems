@@ -530,7 +530,8 @@ function LoadCard({ d, admin }) {
     <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>${d.online ? html`<span class="badge"><i class="dot good"></i>${KIND[d.kind]}</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
     <div style="font-size:1.6rem;font-weight:600;margin:6px 0">${W(v.power ?? 0)}</div>
     <div class="muted small" style="min-height:2.6em">
-      ${d.kind === "wallbox" && html`${WB_STATUS[v.status] ?? "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}${v.max_current ? ` · ${nf1.format(v.max_current)} A` : ""}<br/>`}
+      ${d.kind === "wallbox" && html`${WB_STATUS[v.status] ?? "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}${v.max_current ? ` · ${nf1.format(v.max_current)} A` : ""}${v.vehicle_soc != null ? ` · SOC ${pct(v.vehicle_soc)}` : ""}<br/>`}
+      ${d.flex?.vehicle && html`<a href="#/vehicles">🚗 ${d.flex.vehicle}</a><br/>`}
       ${d.kind === "heater" && v.temperature != null && html`Temperatur ${nf1.format(v.temperature)} °C<br/>`}
       ${d.kind === "heatpump" && v.sg_state != null && html`SG-Ready Zustand ${v.sg_state} – ${SG_NAMES[v.sg_state] || "?"}<br/>`}
       ${d.controllable && !d.control_active ? html`<span style="color:var(--warning)">Regelung nicht freigegeben (Geräte → Regelung freigeben)</span>` : d.flex?.note || ""}</div>
@@ -707,7 +708,7 @@ function Devices({ user }) {
 }
 
 const ocppUrl = (id) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ocpp/${encodeURIComponent((id || "").trim()) || "<Ladepunkt-ID>"}`;
-const protoText = (c) => c.protocol === "ocpp" ? "OCPP 1.6J" : c.protocol_label ? `${c.protocol_label}${c.port ? `, Port ${c.port}` : ""}` : c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`;
+const protoText = (c) => c.protocol === "ocpp" ? "OCPP 1.6J / 2.0.1" : c.protocol_label ? `${c.protocol_label}${c.port ? `, Port ${c.port}` : ""}` : c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`;
 // Andere Verbindungsarten für dasselbe Gerät (aus dem Katalog)
 const variants = (entry, catalog) => entry ? [entry, ...(entry.alternatives || []).map(id => catalog.find(c => c.id === id)).filter(Boolean)] : [];
 
@@ -2964,9 +2965,131 @@ function ProfileEditor({ prof, setProf, regsAt, hasScan, onSaved, onDevice }) {
     </div>`;
 }
 
+// ====================================================================== Fahrzeuge & Ladekarten
+const VEH_FIELDS = (cfg) => [
+  ["name", "Name", "text", { placeholder: "z. B. Familienauto" }],
+  ["plate", "Kennzeichen", "text", { placeholder: "optional" }],
+  ["capacity_kwh", "Akkukapazität", "num", { unit: "kWh", help: "für die Anzeige der Reichweite/Restladung" }],
+  ["mode", "Lademodus an der Wallbox", "sel", { nullable: true, options: MODES.wallbox, help: "leer = Einstellung der Wallbox bleibt" }],
+  ["priority", "Priorität", "num", { digits: 0, help: "höher = bekommt Überschuss zuerst; gleiche Priorität = Leistung wird gleichmäßig geteilt. Leer = Priorität der Wallbox" }],
+  ["min_current", "Mindeststrom", "num", { unit: "A", help: "manche Fahrzeuge laden erst ab 8 A zuverlässig" }],
+  ["max_current", "Höchststrom", "num", { unit: "A", help: "z. B. Ladegerät des Fahrzeugs nur 16 A" }],
+  ["phases", "Phasen", "sel", { nullable: true, num: true, options: [[1, "1-phasig"], [3, "3-phasig"]], help: "wie das Fahrzeug lädt" }],
+  ["min_soc", "Mindest-SOC (sofort laden bis)", "num", { unit: "%", help: "darunter lädt die Wallbox sofort mit voller Leistung – braucht eine Wallbox/ein Fahrzeug, das den SOC meldet (ISO 15118, OCPP SoC)" }],
+  ["target_soc", "Ziel-SOC (Laden beenden bei)", "num", { unit: "%", help: "danach wird die Ladung gestoppt" }],
+];
+const CARD_FIELDS = (vehicles, types) => [
+  ["token", "Kennung", "text", { placeholder: "z. B. 04A1B2C3 (RFID-UID), VID:… oder eMAID", help: "Groß-/Kleinschreibung und Leerzeichen egal" }],
+  ["type", "Art", "sel", { options: Object.entries(types) }],
+  ["label", "Bezeichnung", "text", { placeholder: "z. B. Karte Partner" }],
+  ["vehicle_id", "Fahrzeug", "sel", { nullable: true, options: vehicles.map(v => [v.id, v.name]), help: "Wird mit dieser Kennung geladen, gilt das Fahrzeugprofil" }],
+  ["valid_to", "Gültig bis", "text", { placeholder: "JJJJ-MM-TT, leer = unbegrenzt" }],
+  ["allowed", "Laden erlaubt", "bool", { help: "aus = Karte gesperrt" }],
+];
+
+const EV_TRANSFER = { AC_single_phase: "AC 1-phasig", AC_two_phase: "AC 2-phasig", AC_three_phase: "AC 3-phasig", DC: "DC", AC_BPT: "AC bidirektional", DC_BPT: "DC bidirektional", AC_BPT_DER: "AC bidirektional (Netz)", AC_DER: "AC (Netz)", DC_BPT_DER: "DC bidirektional (Netz)", DC_ACDP: "DC (Pantograf)", DC_ACDP_BPT: "DC bidirektional (Pantograf)", WPT: "induktiv" };
+
+function Vehicles({ user }) {
+  const admin = user.role === "admin";
+  const [d, reload] = usePoll(() => api("/api/vehicles"), 5000);
+  const [form, setForm] = useState(null);           // {what: "vehicle"|"card", idx, data}
+  const [range, setRange] = useState({ start: new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), end: "", vehicle: "" });
+  const qs = `start=${range.start || ""}&end=${range.end || ""}&vehicle=${range.vehicle || ""}`;
+  const [ses, reloadS] = usePoll(() => api(`/api/charge-sessions?${qs}`), 30000, [qs]);
+  if (!d) return html`<p class="muted">Lade …</p>`;
+  const vname = (id) => d.vehicles.find(v => v.id === id)?.name;
+  const save = async (next, msg = "Gespeichert") => {
+    try { await api("/api/vehicles", { method: "PUT", body: next }); toast(msg); setForm(null); reload(); return true; } catch (e) { toast(e.message, true); return false; } };
+  const cfg = { settings: d.settings, vehicles: d.vehicles, cards: d.cards };
+  const submit = () => {
+    const list = [...cfg[form.what === "vehicle" ? "vehicles" : "cards"]];
+    if (form.idx == null) list.push(form.data); else list[form.idx] = form.data;
+    save({ ...cfg, [form.what === "vehicle" ? "vehicles" : "cards"]: list });
+  };
+  const remove = (what, idx, name) => {
+    if (!confirm(`${what === "vehicle" ? "Fahrzeug" : "Kennung"} „${name}“ löschen?${what === "vehicle" ? " Zugeordnete Karten bleiben, ohne Fahrzeug." : ""}`)) return;
+    const key = what === "vehicle" ? "vehicles" : "cards";
+    save({ ...cfg, [key]: cfg[key].filter((_, i) => i !== idx) }, "Gelöscht");
+  };
+  const newVehicle = () => { let n = d.vehicles.length + 1; while (d.vehicles.some(v => v.id === `ev${n}`)) n++;
+    setForm({ what: "vehicle", data: { id: `ev${n}`, name: "", mode: null, priority: null, min_current: null, max_current: null, phases: null, capacity_kwh: null, target_soc: null, min_soc: null } }); };
+  const newCard = (token = "", type = "rfid") => setForm({ what: "card", data: { token, type, label: "", vehicle_id: null, allowed: true, valid_to: null } });
+  const assign = async (wb, vid) => { try { await api(`/api/devices/${wb.id}/vehicle`, { method: "PUT", body: { vehicle_id: vid || null } }); reload(); } catch (e) { toast(e.message, true); } };
+  const sumE = (ses?.sessions || []).reduce((a, r) => a + (r.energy_wh || 0), 0), sumPv = (ses?.sessions || []).reduce((a, r) => a + (r.pv_wh || 0), 0);
+  const dur = (r) => { const s = ((r.stop_ts || Date.now() / 1000) - r.start_ts) / 60; return s >= 60 ? `${Math.floor(s / 60)} h ${pad(Math.round(s % 60))} min` : `${Math.round(s)} min`; };
+  return html`<div class="topbar"><h1 style="margin:0">Fahrzeuge & Ladekarten</h1><span class="spacer"></span>
+      ${admin && html`<button onClick=${() => newCard()}>+ Ladekarte</button><button class="primary" onClick=${newVehicle}>+ Fahrzeug</button>`}</div>
+
+    <div class="card"><h2>Wallboxen</h2>
+      ${!d.wallboxes.length ? html`<p class="muted">Noch keine Wallbox angelegt.</p>` : html`<div class="scroll"><table><thead><tr><th>Wallbox</th><th>Status</th><th>Kennung</th><th>Fahrzeug</th><th class="r">Leistung</th><th class="r">SOC</th></tr></thead><tbody>
+        ${d.wallboxes.map(wb => html`<tr><td>${wb.name}${wb.ocpp && html`<div class="muted small">OCPP ${wb.ocpp}</div>`}</td>
+          <td>${!wb.online ? html`<span class="badge"><i class="dot bad"></i>offline</span>` : WB_STATUS[wb.status] ?? "–"}</td>
+          <td class="small">${wb.token || "–"}${wb.token && !d.cards.some(c => c.token === wb.token) && admin ? html` <button class="ghost small" onClick=${() => newCard(wb.token)}>übernehmen</button>` : ""}</td>
+          <td>${admin ? html`<select style="min-width:160px" value=${wb.source === "manual" ? wb.vehicle_id : ""} onChange=${e => assign(wb, e.target.value)} aria-label="Fahrzeug zuweisen">
+              <option value="">${wb.source === "card" ? `${wb.vehicle_name} (Karte)` : "– automatisch (Karte) –"}</option>
+              ${d.vehicles.map(v => html`<option value=${v.id}>${v.name} (von Hand)</option>`)}</select>` : wb.vehicle_name || "–"}
+            ${wb.note && wb.note !== wb.vehicle_name && html`<div class="muted small">${wb.note}</div>`}</td>
+          <td class="r num">${W(wb.power)}</td><td class="r num">${pct(wb.soc)}</td></tr>
+          ${wb.ev && html`<tr><td colspan="6" class="small muted">ISO 15118 – Fahrzeug meldet: ${[
+            wb.ev.ev_energy_request_wh != null && `Energiebedarf ${kWh(wb.ev.ev_energy_request_wh)}`,
+            wb.ev.ev_capacity_wh != null && `Akku ${kWh(wb.ev.ev_capacity_wh)}`,
+            wb.ev.ev_min_current != null && `${nf1.format(wb.ev.ev_min_current)}–${nf1.format(wb.ev.ev_max_current ?? 0)} A`,
+            wb.ev.ev_max_power != null && `max. ${W(wb.ev.ev_max_power)}`,
+            wb.ev.departure && `Abfahrt ${new Date(wb.ev.departure).toLocaleString("de-DE")}`,
+            wb.ev.requested && (EV_TRANSFER[wb.ev.requested] || wb.ev.requested)].filter(Boolean).join(" · ") || "–"}</td></tr>`}`)}</tbody></table></div>
+        <p class="muted small">Das Fahrzeug wird über die Kennung erkannt, mit der an der Wallbox gestartet wurde (Ladekarte, Autocharge, Plug & Charge), oder hier von Hand zugewiesen. Die Zuweisung von Hand gilt, bis das Fahrzeug abgesteckt wird.</p>`}</div>
+
+    <div class="card"><h2>Fahrzeuge</h2>
+      ${!d.vehicles.length ? html`<p class="muted">Noch keine Fahrzeuge. Ein Fahrzeugprofil legt fest, wie geladen wird, sobald das Fahrzeug an einer Wallbox erkannt wird (Priorität, Lademodus, Strom, Ziel-SOC).</p>` : html`<div class="scroll"><table><thead><tr><th>Fahrzeug</th><th>Lademodus</th><th class="r">Priorität</th><th>Strom</th><th>SOC</th><th>Kennungen</th><th></th></tr></thead><tbody>
+        ${d.vehicles.map((v, i) => html`<tr><td><strong>${v.name}</strong>${v.plate && html`<div class="muted small">${v.plate}</div>`}</td>
+          <td>${v.mode ? Object.fromEntries(MODES.wallbox)[v.mode] : html`<span class="muted">wie Wallbox</span>`}</td>
+          <td class="r">${v.priority ?? html`<span class="muted">–</span>`}</td>
+          <td class="small">${v.min_current || v.max_current ? `${v.min_current ? nf1.format(v.min_current) : "…"}–${v.max_current ? nf1.format(v.max_current) : "…"} A` : "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}</td>
+          <td class="small">${[v.min_soc != null && `sofort bis ${v.min_soc} %`, v.target_soc != null && `Stopp bei ${v.target_soc} %`].filter(Boolean).join(" · ") || "–"}</td>
+          <td class="small">${d.cards.filter(c => c.vehicle_id === v.id).map(c => c.label || c.token).join(", ") || "–"}</td>
+          <td class="r">${admin && html`<button class="ghost" onClick=${() => setForm({ what: "vehicle", idx: i, data: { ...v } })}>Bearbeiten</button><button class="ghost" onClick=${() => remove("vehicle", i, v.name)}>Löschen</button>`}</td></tr>`)}</tbody></table></div>`}</div>
+
+    <div class="card"><h2>Ladekarten & Kennungen</h2>
+      ${!d.cards.length ? html`<p class="muted">Noch keine Kennungen. Neue Karten erscheinen nach dem ersten Vorhalten unter „Unbekannte Kennungen“ und lassen sich mit einem Klick übernehmen.</p>` : html`<div class="scroll"><table><thead><tr><th>Kennung</th><th>Art</th><th>Bezeichnung</th><th>Fahrzeug</th><th>Zustand</th><th></th></tr></thead><tbody>
+        ${d.cards.map((c, i) => { const exp = c.valid_to && c.valid_to < new Date().toISOString().slice(0, 10);
+          return html`<tr><td class="num">${c.token}</td><td class="small">${d.token_types[c.type] || c.type}</td><td>${c.label || "–"}</td><td>${vname(c.vehicle_id) || "–"}</td>
+          <td>${!c.allowed ? html`<span class="badge"><i class="dot bad"></i>gesperrt</span>` : exp ? html`<span class="badge"><i class="dot warn"></i>abgelaufen</span>` : html`<span class="badge"><i class="dot good"></i>erlaubt</span>`}${c.valid_to && html`<div class="muted small">bis ${fmtDate(c.valid_to)}</div>`}</td>
+          <td class="r">${admin && html`<button class="ghost" onClick=${() => setForm({ what: "card", idx: i, data: { ...c } })}>Bearbeiten</button><button class="ghost" onClick=${() => remove("card", i, c.label || c.token)}>Löschen</button>`}</td></tr>`; })}</tbody></table></div>`}
+      ${d.seen.length > 0 && html`<h3>Unbekannte Kennungen</h3><div class="scroll"><table><thead><tr><th>Kennung</th><th>Art</th><th>Zuletzt</th><th>Wo</th><th class="r">Anzahl</th><th></th></tr></thead><tbody>
+        ${d.seen.map(s => html`<tr><td class="num">${s.token}</td><td class="small">${d.token_types[s.type] || s.type}</td><td class="small">${fmtTs(s.last)}</td><td class="small">${s.where || "–"}${s.status !== "Accepted" ? html` <span class="badge"><i class="dot bad"></i>abgewiesen</span>` : ""}</td><td class="r">${s.count}</td>
+          <td class="r">${admin && html`<button class="ghost" onClick=${() => newCard(s.token, s.type)}>Übernehmen</button><button class="ghost" onClick=${async () => { await api(`/api/vehicles/seen/${encodeURIComponent(s.token)}`, { method: "DELETE" }); reload(); }}>Verwerfen</button>`}</td></tr>`)}</tbody></table></div>`}
+      ${admin && html`<h3>Freigabe</h3>
+        <div class="seg" role="group" aria-label="Freigabe">${[["open", "Jede Karte darf laden"], ["list", "Nur bekannte Karten"]].map(([m, l]) => html`<button class=${d.settings.auth_mode === m ? "on" : ""} onClick=${() => (m !== "list" || d.cards.some(c => c.allowed) || confirm("Es ist noch keine erlaubte Karte eingetragen – dann kann an OCPP-Wallboxen niemand laden. Trotzdem umstellen?")) && save({ ...cfg, settings: { ...d.settings, auth_mode: m } })}>${l}</button>`)}</div>
+        <label class="check" style="margin-top:8px"><input type="checkbox" checked=${d.settings.learn} onChange=${e => save({ ...cfg, settings: { ...d.settings, learn: e.target.checked } })} /><span>Unbekannte Kennungen merken (zum Übernehmen)</span></label>
+        <p class="muted small">Gilt für Wallboxen, die über OCPP mit dem EMS verbunden sind: die Wallbox fragt bei jeder Karte beim EMS nach. „Nur bekannte Karten“ schaltet auch den automatischen Fernstart durch das EMS ab – geladen wird erst nach dem Vorhalten einer erlaubten Karte. Plug & Charge (ISO 15118): die Vertrags-ID (eMAID) des Fahrzeugs wird wie eine Karte geprüft; die Zertifikate dafür stellt das EMS nicht aus.</p>`}</div>
+
+    <div class="card"><h2>Ladevorgänge</h2>
+      <div class="row" style="flex-wrap:wrap;gap:8px;align-items:end">
+        <label class="f"><span>Von</span><input type="date" value=${range.start} onChange=${e => setRange({ ...range, start: e.target.value })} /></label>
+        <label class="f"><span>Bis</span><input type="date" value=${range.end} onChange=${e => setRange({ ...range, end: e.target.value })} /></label>
+        <label class="f"><span>Fahrzeug</span><select value=${range.vehicle} onChange=${e => setRange({ ...range, vehicle: e.target.value })}><option value="">alle</option>${d.vehicles.map(v => html`<option value=${v.id}>${v.name}</option>`)}</select></label>
+        <a class="btn" href=${`/api/charge-sessions?${qs}&format=csv`} download>CSV exportieren</a>
+        <button class="ghost" onClick=${reloadS}>Aktualisieren</button></div>
+      ${ses?.by_vehicle?.length > 0 && html`<div class="tiles" style="margin-top:10px">${ses.by_vehicle.map(b => html`<div class="tile"><div class="label">${b.name}</div><div class="value">${kWh(b.energy_wh)}</div>
+        <div class="sub">${b.sessions} Ladevorgänge · ${b.energy_wh ? pct(100 * b.pv_wh / b.energy_wh) : "–"} PV · ${money(b.cost)}</div></div>`)}</div>`}
+      ${!ses ? html`<p class="muted">Lade …</p>` : !ses.sessions.length ? html`<p class="muted">Keine Ladevorgänge im Zeitraum.</p>` : html`<div class="scroll"><table><thead><tr><th>Beginn</th><th>Dauer</th><th>Wallbox</th><th>Fahrzeug / Karte</th><th class="r">Energie</th><th class="r">PV-Anteil</th><th class="r">Kosten</th><th>SOC</th><th>Ende</th></tr></thead><tbody>
+        ${ses.sessions.map(r => html`<tr><td class="small num" style="white-space:nowrap">${fmtTs(r.start_ts)}</td><td class="small">${dur(r)}${r.open ? html` <span class="badge"><i class="dot good"></i>läuft</span>` : ""}</td><td>${r.device_name}</td>
+          <td>${r.vehicle_name || html`<span class="muted">–</span>`}${r.token && html`<div class="muted small">${r.card_label || r.token}</div>`}</td>
+          <td class="r num">${kWh(r.energy_wh)}</td><td class="r num">${r.energy_wh ? pct(100 * r.pv_wh / r.energy_wh) : "–"}</td><td class="r num">${money(r.cost)}</td>
+          <td class="small">${r.soc_start != null || r.soc_end != null ? `${pct(r.soc_start)} → ${pct(r.soc_end)}` : "–"}</td><td class="small">${r.stop_reason || ""}</td></tr>`)}</tbody>
+          <tfoot><tr><th colspan="4">Summe</th><th class="r num">${kWh(sumE)}</th><th class="r num">${sumE ? pct(100 * sumPv / sumE) : "–"}</th><th class="r num">${money(ses.sessions.reduce((a, r) => a + (r.cost || 0), 0))}</th><th colspan="2"></th></tr></tfoot></table></div>
+        <p class="muted small">Kosten: Netzbezug zum Bezugspreis, PV-Strom zum entgangenen Einspeisetarif (Strompreise unter Regelung → Strompreise).</p>`}</div>
+
+    ${form && html`<${Dialog} title=${form.what === "vehicle" ? (form.idx == null ? "Neues Fahrzeug" : "Fahrzeug bearbeiten") : (form.idx == null ? "Neue Kennung" : "Kennung bearbeiten")} onClose=${() => setForm(null)}
+      footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${submit}>Speichern</button>`}>
+      <${Fields} data=${form.data} onChange=${(p, v) => setForm(f => ({ ...f, data: set(f.data, p, v) }))}
+        fields=${form.what === "vehicle" ? VEH_FIELDS(cfg) : CARD_FIELDS(d.vehicles, d.token_types)} />
+      ${form.what === "vehicle" && html`<p class="muted small">Leere Felder übernehmen die Einstellung der Wallbox. Das Profil gilt, solange das Fahrzeug an einer Wallbox erkannt ist.</p>`}</${Dialog}>`}`;
+}
+
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
-  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"],
+  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],

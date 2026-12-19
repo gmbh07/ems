@@ -96,8 +96,20 @@ class EmsApp:
         self.modbus_server = ModbusRelay(self)
         self.logic = LogicEngine(self)
         self.ctrl.logic = self.logic
+        from .ocpp import SERVER as OCPP
+        from .vehicles import VehicleManager
+        self.vehicles = VehicleManager(self)
+        self.ctrl.flex_ctl.overrides = self.vehicles.overrides
+        self.ctrl.hooks.append(self.vehicles.hook)
+        OCPP.authorize = lambda token, typ, cp_id: self.vehicles.authorize(token, typ, self._cp_name(cp_id))
+        OCPP.require_card = lambda: self.vehicles.settings.get("auth_mode") == "list"
         self._demo = None            # (server, physics-task, plant)
         self._s1_config = None       # zuletzt eingelesene smart1-Konfiguration (Übernahme-Vorschläge)
+
+    def _cp_name(self, cp_id: str) -> str:
+        d = next((d for d in self.devices if getattr(d.driver, "cp_id", None) == cp_id),
+                 None)
+        return d.name if d else cp_id
 
     @property
     def profile_dirs(self) -> list[str]:

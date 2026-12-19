@@ -39,6 +39,8 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 - **Wallboxen** mit den Lademodi Aus, PV (nur Überschuss), Min+PV, Sofort;
   Start- und Stoppverzögerung, automatische 1p/3p-Umschaltung, Prioritäten, Speicher-Vorrang (`priority_soc`)
   und „Speicher darf Auto stützen“ (`buffer_soc`)
+- **Fahrzeuge & Ladekarten:** Fahrzeugprofile (Priorität, Modus, Strom, Ziel-/Mindest-SOC), RFID-Karten, Autocharge,
+  eMAID (Plug & Charge), Ladevorgänge mit Kosten und CSV-Export; ISO-15118-Daten des Fahrzeugs über OCPP 2.0.1
 - **Heizstäbe** (z. B. Fronius Ohmpilot, my-PV AC•THOR, Relais-Heizstäbe in Stufen): PV-Überschuss oder Ein,
   Abschalten bei Temperatur
 - **Schalter/Relais** (Modbus-Coil, Shelly): Einschalten bei Überschuss mit Mindestlaufzeiten
@@ -62,7 +64,7 @@ Modbus-TCP-Server (Relay mit Vorlagen für Loxone, ioBroker, Home Assistant), Pr
 | Weitere Wechselrichter und Speicher (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
 | Mikrowechselrichter | **OpenDTU** (Hoymiles/TSUN): Modbus TCP/SunSpec (Unit 125, Summe aller WR) oder Web-API |
 | Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM, SHRDZM Smartmeter-Modul (Kundenschnittstelle des Smart Meters, REST) |
-| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-1.6J-Wallbox** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
+| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-Wallbox (1.6J und 2.0.1)** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, **Askoma AHIR/ASHP**, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
 | Wärmepumpen | SG-Ready über zwei Modbus-Relais (Coils) oder Shelly (zwei Kanäle) |
 | Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
@@ -98,9 +100,10 @@ Geräteliste deshalb je Eintrag die Verbindungsart und „Auch möglich über �
 | Modbus TCP / SunSpec | IP des Geräts | Port und Unit-ID je Gerät |
 | HTTP (lokale API) | IP des Geräts | go-e: „Lokale HTTP-API v2“ in der App aktivieren |
 | MQTT | IP des **Brokers** (z. B. Mosquitto) | go-e: in der App Broker eintragen, MQTT und **„Schreiben erlauben“** einschalten. Seriennummer leer lassen = erste gemeldete Wallbox |
-| OCPP 1.6J | **Ladepunkt-ID** | Die Wallbox verbindet sich zum EMS: als OCPP-Server `ws://<EMS-IP>:8080/ocpp/<Ladepunkt-ID>` eintragen |
+| OCPP 1.6J / 2.0.1 | **Ladepunkt-ID** | Die Wallbox verbindet sich zum EMS: als OCPP-Server `ws://<EMS-IP>:8080/ocpp/<Ladepunkt-ID>` eintragen |
 
-**OCPP:** Das EMS ist selbst die OCPP-Zentrale (Central System). Es stellt den Ladestrom über `SetChargingProfile`
+**OCPP:** Das EMS ist selbst die OCPP-Zentrale (Central System / CSMS) für OCPP 1.6J und 2.0.1; die Version
+wird beim Verbindungsaufbau ausgehandelt (2.0.1 bevorzugt). Es liest alle Messgrößen, die die Wallbox meldet, und stellt den Ladestrom über `SetChargingProfile`
 ein: TxDefaultProfile in Ampere, 0 A pausiert die Ladung. Wenn die Wallbox es kann, schaltet es auch die Phasen über
 `numberOfPhases`. Steckt ein Auto, startet es den Ladevorgang per `RemoteStartTransaction`. Verbundene Wallboxen
 erscheinen in der Gerätesuche. Eine Wallbox kann nur mit **einem** OCPP-Backend verbunden sein, ein Cloud-Backend
@@ -327,6 +330,36 @@ Höchststrom erreicht oder noch auf den Start wartet, gibt den Rest an die ander
 alle, laden so viele wie möglich – bereits ladende behalten Vorrang, sonst die zuerst angelegte. Beispiel: 11 kW
 Überschuss, zwei Autos mit gleicher Priorität → je 8 A dreiphasig. Beim Lastmanagement wird umgekehrt zuerst die
 niedrigste Priorität gedrosselt (bis zum Mindeststrom) und dann abgeschaltet.
+
+### Fahrzeuge & Ladekarten (Geräte → Fahrzeuge & Ladekarten)
+
+- **Fahrzeugprofile:** Name, Kennzeichen, Akkukapazität und wie geladen wird: Lademodus, Priorität, Mindest- und
+  Höchststrom, Phasen, **Mindest-SOC** (bis dahin sofort laden) und **Ziel-SOC** (dann Stopp). Leere Felder
+  übernehmen die Einstellung der Wallbox. Das Profil gilt, solange das Fahrzeug an einer Wallbox erkannt ist; die
+  Priorität wirkt wie oben beschrieben (gleiche Priorität = gleichmäßig teilen).
+- **Erkennung:** über die Kennung, mit der an der Wallbox gestartet wurde: Ladekarte (RFID-UID), Autocharge-Kennung
+  (`VID:…`, wenn die Wallbox sie durchreicht) oder Vertrags-ID (eMAID) bei Plug & Charge. Ohne Kennung lässt sich
+  das Fahrzeug je Wallbox von Hand zuweisen; das gilt bis zum Abstecken.
+- **Ladekarten/Kennungen:** erlauben, sperren, befristen, einem Fahrzeug zuordnen. Freigabe „Jede Karte darf laden“
+  oder „Nur bekannte Karten“ (dann startet das EMS auch keine Ladung mehr selbst). Unbekannte Karten werden gemerkt
+  und lassen sich mit einem Klick übernehmen. Die Prüfung läuft über OCPP (`Authorize`, `StartTransaction`,
+  `TransactionEvent`); Wallboxen mit eigener Kartenliste (Modbus/HTTP) prüfen selbst.
+- **Ladevorgänge:** jede Ladung an jeder Wallbox mit Dauer, Energie, PV-Anteil, Kosten (Netzbezug zum Bezugspreis,
+  PV zum entgangenen Einspeisetarif), SOC Beginn/Ende, Kennung und Stoppgrund. Filter nach Zeitraum und Fahrzeug,
+  Summen je Fahrzeug, **CSV-Export** (z. B. für die Abrechnung eines Dienstwagens).
+
+**ISO 15118 – was das EMS liest:** Bei OCPP 2.0.1 meldet die Wallbox die Ladewünsche des Fahrzeugs
+(`NotifyEVChargingNeeds`): Energiebedarf, Abfahrtszeit, SOC, Akkukapazität, minimaler/maximaler Strom, maximale
+Spannung und Leistung, Ladeart (AC/DC). Das EMS speichert sie als Messwerte der Wallbox (sichtbar in der
+Geräteansicht und unter Fahrzeuge & Ladekarten). Bei OCPP 1.6 kommen Plug-&-Charge-Nachrichten über `DataTransfer`
+(`org.openchargealliance.iso15118pnc`); die eMAID wird wie eine Ladekarte geprüft. Alle weiteren Messgrößen der
+Wallbox (Angebotene Leistung, Rückspeisung, Frequenz, Leistungsfaktor, Temperatur, SoC, je Phase …) werden ebenfalls
+übernommen, dazu Hersteller, Modell, Seriennummer, Firmware und Fehlercodes.
+
+**Grenze Plug & Charge:** Vollständiges Plug & Charge braucht Vertragszertifikate aus einer V2G-PKI (Mobilitätsanbieter,
+Zertifikatsdienst). Das EMS stellt keine Zertifikate aus und beantwortet entsprechende Anfragen mit „abgelehnt“. Ist
+das Vertragszertifikat bereits im Fahrzeug installiert und prüft die Wallbox es selbst, erkennt das EMS das Fahrzeug
+an der gemeldeten eMAID.
 
 **Ablauf bei PV-Überschuss** (Regelung → Übersicht → Anlage):
 
@@ -764,6 +797,8 @@ Lizenzhinweise zu übernommenen Community-Registerkarten stehen in `THIRD_PARTY_
 ## Grenzen
 
 - Herstellerprofile sind nicht am echten Gerät verifiziert (siehe oben).
-- SMA Energy Meter (Speedwire), OCPP-Wallboxen und Modbus RTU direkt (ohne TCP-Gateway) werden noch nicht unterstützt.
+- SMA Energy Meter (Speedwire) und Modbus RTU direkt (ohne TCP-Gateway) werden noch nicht unterstützt.
 - Die abgeregelte PV-Leistung für das Überschussladen wird aus der Nennleistung geschätzt.
-- Fahrzeug-Ladestand (SoC) und Zeitpläne für Wallboxen gibt es noch nicht.
+- Zeitpläne (Abfahrtszeit) für Wallboxen gibt es noch nicht; den Fahrzeug-SOC gibt es nur, wenn Wallbox und Fahrzeug
+  ihn melden (ISO 15118 / OCPP-Messgröße SoC).
+- Plug & Charge: das EMS prüft die Vertrags-ID, stellt aber keine Zertifikate aus (keine V2G-PKI).
