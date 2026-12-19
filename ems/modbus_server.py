@@ -56,6 +56,7 @@ SYS_SOURCES = {"sys:heartbeat": ("Lebenszeichen (Sekundenzähler)", "s", "uint16
 
 # Blöcke der automatischen Vergabe
 BLOCK_SYS, BLOCK_SITE, BLOCK_SITE_ENERGY, BLOCK_DEV0, BLOCK_DEV = 0, 100, 200, 1000, 100
+BLOCK_LOGIC = 300
 
 
 def _slug(text: str) -> str:
@@ -133,7 +134,7 @@ class ModbusRelay:
         regs, used = [], {}
         for i, r in enumerate(cfg.get("registers") or []):
             src = str(r.get("source") or "").strip()
-            if not re.fullmatch(r"(sys|site|site_energy|dev):[A-Za-z0-9_:.\-]{1,120}", src):
+            if not re.fullmatch(r"(sys|site|site_energy|dev|logic):[A-Za-z0-9_:.\-]{1,120}", src):
                 raise ValueError(f"Zeile {i + 1}: ungültige Quelle „{src[:40]}“")
             typ = str(r.get("type") or "int32")
             if typ not in TYPES:
@@ -184,6 +185,10 @@ class ModbusRelay:
         add("site:battery_soc", "Anlage", "Ladezustand Speicher", "%")
         for k, label in SITE_ENERGY.items():
             add(f"site_energy:{k}", "Anlage – Energie", label, "kWh")
+        logic = getattr(self.app, "logic", None)
+        for b in (logic.blocks if logic is not None else []):
+            if b["type"] == "out_value":
+                add(f"logic:{b['id']}", "Logik", b["name"], b["params"].get("unit") or "")
         for d in self.app.devices:
             sid, grp = d.series_id, d.name
             add(f"dev:{sid}:online", grp, f"{d.name} – online", "", "uint16", 1)
@@ -229,6 +234,12 @@ class ModbusRelay:
                     vals[p + k] = v
             for k, v in ds["energy"].items():
                 vals[p + "energy:" + k] = v
+        logic = getattr(self.app, "logic", None)
+        if logic is not None:
+            for b in logic.blocks:
+                if b["type"] == "out_value":
+                    v = logic.values.get(f"blk:{b['id']}.out")
+                    vals[f"logic:{b['id']}"] = (1 if v else 0) if isinstance(v, bool) else v
         return vals
 
     # ------------------------------------------------------------------ automatische Vergabe
@@ -240,6 +251,8 @@ class ModbusRelay:
             return BLOCK_SITE
         if src.startswith("site_energy:"):
             return BLOCK_SITE_ENERGY
+        if src.startswith("logic:"):
+            return BLOCK_LOGIC
         sid = src.split(":")[1]
         mine = [r["addr"] for r in regs if r["source"].startswith(f"dev:{sid}:")]
         if mine:

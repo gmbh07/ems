@@ -42,6 +42,10 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 - **Heizstäbe** (z. B. Fronius Ohmpilot, my-PV AC•THOR, Relais-Heizstäbe in Stufen): PV-Überschuss oder Ein,
   Abschalten bei Temperatur
 - **Schalter/Relais** (Modbus-Coil, Shelly): Einschalten bei Überschuss mit Mindestlaufzeiten
+- **Logik & Regeln**: über 35 frei verknüpfbare Bausteine (Vergleich, Hysterese, UND/ODER, Zeitglieder, Zeitpläne,
+  Formeln, Mittelwert, Stufenschaltung, PI-Regler, Verbraucherstart, Legionellenschutz …) mit Ausgängen auf Shelly,
+  Relais, Heizstäbe, Wallboxen, Wärmepumpen, Meldungen und den Modbus-Server – mit Vorlagen wie
+  „Shelly bei PV-Überschuss“
 - **Lastmanagement** für den Netzanschluss und beliebige **Unterzähler** (Siemens PAC2200, Janitza UMG, Eastron …):
   Grenze in W und/oder A je Phase; bei Überlast werden Verbraucher nach Priorität gedrosselt bzw. abgeschaltet
 - Herstellerunabhängige Aufteilung, Failsafe bei Ausfall des Netzzählers, Verfall externer Vorgaben,
@@ -269,7 +273,7 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
 
 ## Inbetriebnahme – wichtig
 
-1. **Erst nur lesen**: Regelung bleibt aus (**Regelung → Betriebsart „Aus“**). In der Geräteübersicht prüfen, ob alle
+1. **Erst nur lesen**: Regelung bleibt aus (**Regelung → PV-Begrenzung / Speicher: Betriebsart „Aus“**). In der Geräteübersicht prüfen, ob alle
    Werte plausibel sind und die Vorzeichen stimmen (Netz: + Bezug, Speicher: + Laden). Falls nicht, beim Zähler
    „Vorzeichen umdrehen“ wählen. Geräte mit noch nicht am echten Gerät geprüftem Profil zeigen einen Hinweis;
    stimmen die Werte, mit **„Werte stimmen – bestätigen“** quittieren (gilt je Gerät, bis das Profil gewechselt wird).
@@ -297,14 +301,14 @@ auf die Einspeisung.
 Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)
 + abgeregelte PV-Leistung − **Regel-Offset**. Verteilt wird nach Priorität (höher zuerst).
 
-**Ablauf bei PV-Überschuss** (Regelung → Standort):
+**Ablauf bei PV-Überschuss** (Regelung → Übersicht → Anlage):
 
 | Phase | Bedingung | Verhalten |
 |---|---|---|
 | 1 · Speicher zuerst | SOC unter „Speicher zuerst laden bis SOC“ | Der Speicher lädt allen Überschuss. Geregelt wird auf den **Regelpunkt** von 20 W Einspeisung (einstellbar 10–30 W), damit kein Netzbezug entsteht. Verbraucher bekommen nur, was der Speicher nicht mehr aufnehmen kann (Ladelimit). Kein Offset. |
 | 2 · Verbraucher | SOC erreicht; zurück in Phase 1 erst unter SOC − Hysterese (2 %) | Der Regel-Offset wird aktiv, die Verbraucher bekommen den Überschuss nach Priorität: Wallbox (5, mit 1p/3p-Umschaltung) vor Heizstab (3) vor Schaltern (1). Den Rest lädt weiter der Speicher. |
 
-**Regel-Offset (Mindesteinspeisung, ab Phase 2):** Unter Regelung → Standort für alle Verbraucher oder je Heizstab einstellbar.
+**Regel-Offset (Mindesteinspeisung, ab Phase 2):** Unter Regelung → Übersicht → Anlage für alle Verbraucher oder je Heizstab einstellbar.
 Beispiel 1000 W: Bei 2500 W Überschuss gehen weiter 1000 W ins Netz, der Heizstab bekommt 1500 W. Der globale
 Offset gilt auch für den Hausspeicher im Eigenverbrauch. Der Speicher lädt dann nur den Überschuss über dem Offset
 und wird dafür nicht entladen.
@@ -331,7 +335,7 @@ Jeder Zustand gilt mindestens „Mindestdauer je Zustand“ (Standard 600 s), da
 **Schwellwert-Schalter:** Schaltet nach Speicher-SOC, PV-Überschuss, Einspeisung, Netzbezug oder PV-Leistung ein
 („Einschalten ab“) und erst unter „Ausschalten unter“ wieder aus.
 
-**Netzdienliches Laden** (Regelung → Speicher-Regelung): Bis zur eingestellten Uhrzeit (z. B. 11:00) lädt der
+**Netzdienliches Laden** (Regelung → Speicher): Bis zur eingestellten Uhrzeit (z. B. 11:00) lädt der
 Speicher nur, was über der eingestellten Einspeisung liegt (z. B. 70-%-Grenze); der Rest geht ins Netz bzw. an die
 Verbraucher. Unter „nur verzögern ab SOC“ wird sofort geladen.
 
@@ -450,7 +454,7 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
 
-### PV-Prognose (Regelung → PV-Prognose)
+### PV-Prognose (Regelung → Prognose)
 
 Aus der **Adresse** (Suche über OpenStreetMap/Nominatim, gespeichert werden nur die Koordinaten) und den
 **Dachflächen** (kWp, Neigung, Ausrichtung: 0° = Süd, −90° = Ost, 90° = West) rechnet das EMS stündlich eine
@@ -496,6 +500,40 @@ Die Farben aller Datenpunkte (PV, Netzbezug, Einspeisung, Speicher-Ladung/-Entla
 Heizung …) lassen sich je Anlage anpassen und gelten für alle Benutzer. Standardmäßig ist die
 Speicher-Entladung dunkler als die Ladung, damit beide in den Energie-Säulen gut unterscheidbar sind
 (auch bei Farbsehschwäche). „Standard“ bzw. „Alle auf Standard“ stellt die Vorgaben wieder her.
+
+## Logik & Regeln – frei verknüpfbare Funktionen (Regelung → Logik & Regeln)
+
+Für alles, was die automatische Überschussverteilung nicht abdeckt, gibt es frei verknüpfbare **Bausteine**. Jeder
+Eingang eines Bausteins ist wahlweise ein Messwert (Anlage, jedes Gerät, Uhrzeit/Wochentag, Strompreis), eine feste
+Zahl oder der Ausgang eines anderen Bausteins. So entstehen Ketten wie
+„PV-Überschuss → Überschuss-Schalter → Shelly“ oder „Speichertemperatur → Hysterese → UND Zeitplan → Heizstab“.
+
+| Gruppe | Bausteine |
+|---|---|
+| Vergleich & Logik | Vergleich, Schwellwert mit Hysterese, UND, ODER, Exklusiv-ODER, NICHT, Speicher (Setzen/Rücksetzen), Stromstoß, Flankenimpuls |
+| Zeit | Einschalt-/Ausschaltverzögerung, Mindestlaufzeit/-pause, Taktgeber, Wochen-Zeitplan (auch über Mitternacht), Laufzeitzähler |
+| Rechnen | Formel (`a`–`d`, `min`, `max`, `clamp`, `x if bedingung else y` …), Minimum/Maximum/Mittelwert/Summe/Median, gleitender Mittelwert, lineares Umrechnen, Begrenzen/Filtern, Energiezähler W → kWh, Handwert, Handschalter, Automatik/Hand |
+| Energie | **Überschuss-Schalter** (Leistung, Ein-/Ausschaltverzögerung, Mindestlaufzeit, Mindestpause, eigene Leistung wird im Betrieb mitgerechnet), Stufenschaltung (auch binär, z. B. 1 kW + 2 kW = 3 kW), PI-Leistungsregler (z. B. Netz auf 0 W über stufenlosen Heizstab), Verbraucherstart einmal täglich mit spätester Startzeit, Legionellenschutz |
+| Ausgänge | Gerät schalten (Shelly, Relais, Heizstab voll, Wallbox mit Mindeststrom, Wärmepumpe), Leistung vorgeben (Heizstab in W, Wallbox in W → Ladestrom), SG-Ready-Zustand 1–4, Meldung (Ereignis + Benachrichtigung), Wert bereitstellen (Quelle für den Modbus-Server) |
+
+**Vorlagen** legen fertige Regeln mit wenigen Angaben an: Shelly/Relais bei PV-Überschuss, Heizstab stufenlos statt
+Einspeisung, Heizstab mit Relais-Stufen, Wärmepumpe SG-Ready bei Überschuss, Gerät nach Zeitplan, Pool-Pumpe einmal
+täglich, Legionellenschutz, Gerät bei günstigem Strompreis, Meldung bei hohem Netzbezug.
+
+**Beispiel Shelly bei PV-Überschuss:** Shelly unter Geräte als „Schalter / Relais“ anlegen und dort *Regelung
+freigeben*. Dann Regelung → Logik & Regeln → Vorlage → „Shelly / Relais bei PV-Überschuss“, Gerät und Leistung
+(z. B. 800 W) wählen, Speichern. Der Shelly schaltet ein, sobald 60 s lang mindestens 800 W Überschuss vorhanden sind,
+und erst aus, wenn im Betrieb weniger als 80 % davon übrig sind – frühestens nach der Mindestlaufzeit.
+
+Regeln:
+- Ein Gerät kann von **einem** Ausgangsbaustein gesteuert werden. Es nimmt dann nicht mehr an der automatischen
+  Überschussverteilung teil (keine Doppelregelung); wird der Baustein gelöscht, gibt das EMS die Vorgabe frei.
+- Geschrieben wird nur, wenn beim Gerät **Regelung freigegeben** ist (neue Geräte sind „nur lesen“).
+- Die Logik läuft in jedem Regelzyklus; Live-Werte und Hinweise (z. B. „Mindestlaufzeit noch 120 s“) stehen an
+  jedem Baustein. Rückkopplungen sind erlaubt und verwenden den Wert des vorigen Zyklus.
+- Fehlt ein Messwert (Gerät offline), behalten Schalt-Bausteine ihren Zustand und Ausgänge schreiben nichts.
+- Handwerte, Handschalter und Automatik/Hand lassen sich direkt in der Liste umschalten.
+- API: `GET/PUT /api/logic`, `GET /api/logic/catalog`, `GET /api/logic/sources`, `GET /api/logic/status`.
 
 ## Home Assistant
 

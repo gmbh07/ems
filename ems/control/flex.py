@@ -110,17 +110,17 @@ class FlexController:
 
     # ------------------------------------------------------------------ Hauptfunktion
     def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
-                now: float | None = None, battery_headroom_w: float = 0.0) -> FlexResult:
-        """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus)."""
+                now: float | None = None, battery_headroom_w: float = 0.0,
+                exclude: set | None = None) -> FlexResult:
+        """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus).
+        exclude: Geräte, die die Logik steuert – sie nehmen an der Überschussverteilung nicht teil."""
         now = time.monotonic() if now is None else now
         res = FlexResult()
         res.battery_first = self._update_phase(site.get("battery_soc"), site_cfg)
         self._site = site
+        exclude = exclude or set()
         flex = [d for d in devices if d.kind in FLEX_KINDS and d.state.online and d.cfg.control.active
-                and d.can(CONTROL_OF[d.kind])]
-        if not flex:
-            res.limits = self._load_management([], devices, now)
-            return res
+                and d.can(CONTROL_OF[d.kind]) and d.id not in exclude]
 
         grid = site.get("grid_power")
         soc = site.get("battery_soc")
@@ -144,6 +144,9 @@ class FlexController:
                 surplus -= max(0.0, getattr(site_cfg, "surplus_offset_w", 0.0) or 0.0)
         res.surplus_w = surplus
         self._surplus = surplus
+        if not flex:
+            res.limits = self._load_management([], devices, now)
+            return res
 
         flex.sort(key=lambda d: -self._priority(d))
         # 1. Pflichtanteile (Sofort-Laden, Mindeststrom, "Ein")

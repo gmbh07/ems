@@ -91,8 +91,11 @@ class EmsApp:
         self._mqtt_task: asyncio.Task | None = None
         from .mqtt import MqttBridge
         self.mqtt = MqttBridge(self)
+        from .logic import LogicEngine
         from .modbus_server import ModbusRelay
         self.modbus_server = ModbusRelay(self)
+        self.logic = LogicEngine(self)
+        self.ctrl.logic = self.logic
         self._demo = None            # (server, physics-task, plant)
 
     @property

@@ -251,6 +251,9 @@ def create_app(ems: EmsApp) -> FastAPI:
         st["site_name"] = ems.cfg.site.name
         st["demo"] = ems.cfg.system.demo
         st["alerts_active"] = [r for r in ems.alerts.rules if r["active"]]
+        names = {b["id"]: b["name"] for b in ems.logic.blocks}
+        st["logic"] = {"enabled": ems.logic.enabled, "blocks": len(ems.logic.blocks),
+                       "controlled": {dev: names.get(bid, bid) for dev, bid in ems.logic.controlled.items()}}
         return st
 
     # ------------------------------------------------------------------ Geräte
@@ -440,6 +443,53 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(400, str(exc))
         return Response(content=content.encode("utf-8"), media_type=media,
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # ------------------------------------------------------------------ Logik (frei verknüpfbare Bausteine)
+    def _logic_view() -> dict:
+        lg = ems.logic
+        devs = [{"id": d.id, "name": d.name, "kind": d.kind, "active": d.cfg.control.active, "online": d.state.online}
+                for d in ems.devices]
+        return {**lg.config(), "status": lg.status(), "devices": devs}
+
+    @app.get("/api/logic", dependencies=[Depends(viewer)])
+    def logic_get():
+        return _logic_view()
+
+    @app.get("/api/logic/status", dependencies=[Depends(viewer)])
+    def logic_status():
+        return ems.logic.status()
+
+    @app.get("/api/logic/catalog", dependencies=[Depends(viewer)])
+    def logic_catalog():
+        from .logic import CATALOG
+        return [{"type": k, **v} for k, v in CATALOG.items()]
+
+    @app.get("/api/logic/sources", dependencies=[Depends(viewer)])
+    def logic_sources():
+        vals = ems.logic._env()
+        vals.update({k.replace(".out", ""): v for k, v in ems.logic.values.items()})
+        vals.update(ems.logic.values)
+        return [{**s, "value": vals.get(s["source"])} for s in ems.logic.sources()]
+
+    @app.put("/api/logic", dependencies=[Depends(admin)])
+    async def logic_put(body: dict):
+        async with ems.ctrl.lock:
+            try:
+                ems.logic.save(body)
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(400, str(exc))
+        return _logic_view()
+
+    @app.post("/api/logic/{bid}/param", dependencies=[Depends(admin)])
+    async def logic_param(bid: str, body: dict):
+        async with ems.ctrl.lock:
+            try:
+                ems.logic.set_param(bid, str(body.get("name")), body.get("value"))
+            except KeyError:
+                raise HTTPException(404, "Baustein nicht gefunden")
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(400, str(exc))
+        return _logic_view()
 
     # ------------------------------------------------------------------ Discovery
     def _ocpp_results() -> list[dict]:

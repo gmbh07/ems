@@ -95,6 +95,7 @@ class Controller:
         self.forecast = None              # ForecastService (PV-Prognose), von der Anwendung gesetzt
         self.forecast_info: dict | None = None
         self._fc_plan: tuple[float, dict] | None = None
+        self.logic = None                 # LogicEngine (frei verknüpfbare Bausteine), von der Anwendung gesetzt
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -126,8 +127,16 @@ class Controller:
         bc0 = self.cfg.battery_control
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
+        logic = self.logic if self.logic is not None and self.logic.enabled else None
         self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed(),
-                                          battery_headroom_w=self._batt_charge_reserve)
+                                          battery_headroom_w=self._batt_charge_reserve,
+                                          exclude=set(logic.controlled) if logic else None)
+        logic_targets: dict = {}
+        if self.logic is not None:
+            try:
+                logic_targets = self.logic.evaluate()
+            except Exception:
+                log.exception("Fehler in der Logik")
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
         mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
@@ -147,6 +156,21 @@ class Controller:
                 if p.device.kind == "heater" and p.device.cfg.heater and not p.device.cfg.heater.stages_w:
                     db = max(0.0, p.device.cfg.heater.deadband_w)
                 jobs.append(p.device.apply(p.control, p.params, db if isinstance(main, (int, float)) else 0.0))
+        by_id = {d.id: d for d in self.devices}
+        if logic:
+            for dev_id, bid in logic.controlled.items():
+                if dev_id in by_id:
+                    by_id[dev_id].flex = {"mode": "logic", "block": bid, "note": logic.notes.get(bid, "")}
+        for dev_id, (control, params) in logic_targets.items():
+            d = by_id.get(dev_id)
+            if d is not None:
+                db = 50.0 if control in ("power", "charge") else 0.0
+                jobs.append(d.apply(control, params, db))
+        if self.logic is not None:
+            for dev_id in self.logic.pop_released():
+                d = by_id.get(dev_id)
+                if d is not None:
+                    jobs.append(d.release_all())
         await asyncio.gather(*jobs)
         self.cycle_count += 1
         now = time.monotonic()

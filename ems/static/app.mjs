@@ -1335,20 +1335,330 @@ function ForecastRecalcDialog({ changed, onClose }) {
   </${Dialog}>`;
 }
 
+// ---------------------------------------------------------------- Regelung: Unterseiten
+const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-loads", "Verbraucher"],
+  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"]];
+function ControlTabs({ active }) {
+  return html`<nav class="ctabs" aria-label="Regelung">${CONTROL_TABS.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
+}
+function useSettings() { return usePoll(() => api("/api/settings"), 0); }
+
+const FLEX_KIND = ["wallbox", "heater", "switch", "heatpump"];
+const FLEX_MODE = { off: "aus", pv: "PV-Überschuss", minpv: "Min + PV", now: "Sofort", on: "Ein", threshold: "Schwellwert", auto: "Automatik", logic: "Logik" };
+
 function Control() {
-  const [s, reload] = usePoll(() => api("/api/settings"), 0);
-  const [recalc, setRecalc] = useState(null);
+  const [s, reload] = useSettings();
+  const [st] = usePoll(() => api("/api/status"), 3000);
   if (!s) return html`<p class="muted">Lade …</p>`;
-  return html`<h1>Regelung</h1>
-    <p class="muted">Wallboxen, Heizstäbe und Schalter werden im jeweiligen Gerät eingestellt (Geräte → Bearbeiten). Lastgrenzen legt man am Zähler fest.</p>
-    <div class="grid g2">${["site", "pv_control", "battery_control", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>
-    <div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`}
+  const f = st?.flex || {}, t = st?.targets || {}, m = st?.modes || {};
+  const flexDevs = (st?.devices || []).filter(d => FLEX_KIND.includes(d.kind));
+  const lg = st?.logic;
+  const tile = (href, label, value, sub) => html`<a class="tile link" href=${href}><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></a>`;
+  return html`<h1>Regelung</h1><${ControlTabs} active="control" />
+    <div class="tiles">
+      ${tile("#/control-loads", "PV-Überschuss", W(f.surplus_w), f.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar")}
+      ${tile("#/control-pv", "PV-Begrenzung", t.pv_limit_total_w == null ? "keine" : W(t.pv_limit_total_w), (SETTINGS.pv_control.fields[0][3].options.find(o => o[0] === m.pv_mode)?.[1] || m.pv_mode || "").split(" (")[0])}
+      ${tile("#/control-battery", "Speicher-Vorgabe", t.battery_total_w == null ? "frei" : W(t.battery_total_w), st?.battery_note || "")}
+      ${tile("#/control-loads", "Verbraucher", `${flexDevs.filter(d => d.flex?.mode && d.flex.mode !== "off").length} / ${flexDevs.length}`, "aktiv geregelt")}
+      ${tile("#/control-logic", "Logik & Regeln", lg ? `${lg.blocks} Bausteine` : "–", lg ? (lg.enabled ? `${Object.keys(lg.controlled).length} Gerät(e) gesteuert` : "ausgeschaltet") : "")}
+    </div>
+    <div class="grid g2">${["site", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>`;
+}
+function ControlPv() {
+  const [s, reload] = useSettings();
+  return html`<h1>PV-Begrenzung</h1><${ControlTabs} active="control-pv" />
+    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="pv_control" data=${s.pv_control} onSaved=${reload} /></div>`}`;
+}
+function ControlBattery() {
+  const [s, reload] = useSettings();
+  return html`<h1>Speicher</h1><${ControlTabs} active="control-battery" />
+    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="battery_control" data=${s.battery_control} onSaved=${reload} /></div>`}`;
+}
+function ControlForecast() {
+  const [s, reload] = useSettings();
+  const [recalc, setRecalc] = useState(null);
+  return html`<h1>Prognose</h1><${ControlTabs} active="control-forecast" />
+    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`}
       afterSave=${(a, b) => { const sig = (x) => JSON.stringify([x.planes, x.efficiency_pct, x.ac_limit_kw]); if (sig(a) !== sig(b)) setRecalc({ changed: true }); }}>
-      <button class="ghost" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>
-    <div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload}
-      extra=${(d, setD) => Object.keys(PRICE_NAME).filter(k => d[k]?.source === "url").map(k => html`<${PricePicker} key=${k} name=${PRICE_NAME[k]} src=${d[k]}
-        onPick=${c => setD({ ...d, [k]: { ...d[k], pick_heading: c?.heading ?? null, pick_context: c?.context ?? null, pick_index: c?.index ?? null, ...(c ? { pattern: null, anchor: null } : {}) } })} />`)} /><${PriceCard} /></div>
+      <button class="ghost" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>`}
     ${recalc && html`<${ForecastRecalcDialog} changed=${recalc.changed} onClose=${() => setRecalc(null)} />`}`;
+}
+function ControlPrices() {
+  const [s, reload] = useSettings();
+  return html`<h1>Strompreise</h1><${ControlTabs} active="control-prices" />
+    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="prices" data=${s.prices} onSaved=${reload}
+      extra=${(d, setD) => Object.keys(PRICE_NAME).filter(k => d[k]?.source === "url").map(k => html`<${PricePicker} key=${k} name=${PRICE_NAME[k]} src=${d[k]}
+        onPick=${c => setD({ ...d, [k]: { ...d[k], pick_heading: c?.heading ?? null, pick_context: c?.context ?? null, pick_index: c?.index ?? null, ...(c ? { pattern: null, anchor: null } : {}) } })} />`)} /><${PriceCard} /></div>`}`;
+}
+
+function ControlLoads() {
+  const [st] = usePoll(() => api("/api/status"), 3000);
+  const devs = (st?.devices || []).filter(d => FLEX_KIND.includes(d.kind));
+  const lg = st?.logic?.controlled || {};
+  return html`<h1>Verbraucher</h1><${ControlTabs} active="control-loads" />
+    <div class="card"><h2>Geregelte Verbraucher</h2>
+      <p class="muted small">Wallboxen, Heizstäbe, Wärmepumpen und Schalter (z. B. Shelly) bekommen den PV-Überschuss automatisch nach Priorität – eingestellt im jeweiligen Gerät (Geräte → Bearbeiten → Regelung).
+        Wird ein Gerät von einem Logik-Baustein gesteuert, übernimmt die Logik und die automatische Verteilung lässt es aus.</p>
+      ${!st ? html`<p class="muted">Lade …</p>` : !devs.length ? html`<p class="muted">Noch keine Verbraucher eingerichtet. Unter Geräte → Gerät hinzufügen z. B. einen Shelly als „Schalter / Relais“ anlegen.</p>` : html`
+      <div class="scroll"><table><thead><tr><th>Gerät</th><th>Art</th><th>Regelung</th><th>Betrieb</th><th class="r">Leistung</th><th class="r">geplant</th><th>Hinweis</th></tr></thead><tbody>
+        ${devs.map(d => { const fx = d.flex || {}, viaLogic = lg[d.id];
+          return html`<tr><td><i class=${`dot ${d.online ? "good" : "bad"}`}></i> ${d.name}</td><td>${KIND[d.kind]}</td>
+            <td>${d.control_active ? html`<span class="badge"><i class="dot good"></i>freigegeben</span>` : html`<span class="badge"><i class="dot off"></i>nur lesen</span>`}</td>
+            <td>${viaLogic ? html`<a href="#/control-logic">Logik: ${viaLogic}</a>` : FLEX_MODE[fx.mode] || fx.mode || "–"}</td>
+            <td class="r">${W(d.values?.power)}</td><td class="r">${fx.planned_w == null ? "–" : W(fx.planned_w)}</td><td class="small muted">${fx.note || ""}</td></tr>`; })}
+      </tbody></table></div>`}
+      <div class="row" style="margin-top:8px"><a class="btn" href="#/devices">Geräte bearbeiten</a><a class="btn" href="#/control-logic">Eigene Regeln (Logik)</a></div></div>`;
+}
+
+// ---------------------------------------------------------------- Logik-Editor
+const LG_ICON = { "Vergleich & Logik": "≷", "Zeit": "◷", "Rechnen": "∑", "Energie": "⚡", "Ausgänge": "➜" };
+const fmtLv = (v, kind) => v == null ? "–" : typeof v === "boolean" ? (v ? "EIN" : "AUS") : typeof v === "number" ? (Math.abs(v) >= 100 ? nf0.format(v) : nf2.format(v)) : String(v);
+const newId = (blocks, prefix) => { let n = 1; const ids = new Set(blocks.map(b => b.id)); const p = (prefix || "b").replace(/[^A-Za-z0-9_]/g, "").slice(0, 12) || "b"; while (ids.has(`${p}${n}`)) n++; return `${p}${n}`; };
+const blockOf = (cat, type, extra = {}) => {
+  const spec = cat.find(c => c.type === type);
+  const params = Object.fromEntries(spec.params.map(p => [p.name, structuredClone(p.default)]));
+  const inputs = Object.fromEntries(spec.inputs.filter(i => i.default != null).map(i => [i.name, i.default]));
+  return { type, name: spec.name, enabled: true, group: "", ...extra, inputs: { ...inputs, ...(extra.inputs || {}) }, params: { ...params, ...(extra.params || {}) } };
+};
+
+// Vorlagen: fertige Regeln aus mehreren Bausteinen (ask: welche Angaben der Dialog abfragt)
+const LG_TEMPLATES = [
+  { id: "shelly", name: "Shelly / Relais bei PV-Überschuss", desc: "Schaltet ein Relais, eine Steckdose oder einen Shelly ein, sobald genug Überschuss für den Verbraucher da ist – mit Verzögerung, Mindestlaufzeit und Mindestpause.",
+    ask: { device: ["switch", "heater", "wallbox", "heatpump"], power: 1000 },
+    make: (a) => [["ue", "surplus", { name: "Überschuss ausreichend?", params: { power_w: a.power } }], ["sw", "out_switch", { name: "Schalten", inputs: { in: "@ue" }, params: { device: a.device } }]] },
+  { id: "heater_pi", name: "Heizstab stufenlos: Überschuss statt Einspeisung", desc: "Ein Regler hält die Netzleistung bei 0 W und gibt dem Heizstab genau den Überschuss. Optional mit Temperaturgrenze.",
+    ask: { device: ["heater"], temp: true },
+    make: (a) => [["pi", "pid", { name: "Netz auf 0 W regeln", inputs: { actual: "site:grid_power", setpoint: 0, ...(a.temp ? { enable: "@tt" } : {}) }, params: { max: 3000 } }],
+      ...(a.temp ? [["tt", "threshold", { name: "Temperatur unter Maximum", inputs: { x: a.temp }, params: { on: 60, off: 65 } }]] : []),
+      ["hz", "out_power", { name: "Heizstab-Leistung", inputs: { in: "@pi" }, params: { device: a.device } }]] },
+  { id: "stages", name: "Heizstab mit Relais-Stufen", desc: "Wählt je nach Überschuss die passende Stufe und schaltet bis zu drei Relais (z. B. 3 Shellys am Heizstab).",
+    ask: { devices: 3 },
+    make: (a) => [["st", "stages", { name: "Stufe wählen", params: { steps: [1000, 1000, 1000] } }],
+      ...a.devices.filter(Boolean).map((d, i) => [`r${i + 1}`, "out_switch", { name: `Relais ${i + 1}`, inputs: { in: `@st.s${i + 1}` }, params: { device: d } }])] },
+  { id: "sgready", name: "Wärmepumpe SG-Ready bei Überschuss", desc: "Gibt der Wärmepumpe die Einschaltempfehlung (Zustand 3), solange genug Überschuss da ist, sonst Normalbetrieb (2).",
+    ask: { device: ["heatpump"], power: 2000 },
+    make: (a) => [["ue", "surplus", { name: "Überschuss für Wärmepumpe", params: { power_w: a.power, min_on_s: 1200 } }],
+      ["zs", "calc", { name: "Zustand 3 oder 2", inputs: { a: "@ue" }, params: { expr: "3 if a else 2" } }],
+      ["wp", "out_sgready", { name: "SG-Ready", inputs: { in: "@zs" }, params: { device: a.device } }]] },
+  { id: "plan", name: "Gerät nach Zeitplan", desc: "Schaltet ein Gerät zu festen Zeiten ein (z. B. Zirkulationspumpe, Beleuchtung).",
+    ask: { device: ["switch", "heater", "wallbox", "heatpump"] },
+    make: (a) => [["zp", "timeplan", { name: "Zeitplan" }], ["sw", "out_switch", { name: "Schalten", inputs: { in: "@zp" }, params: { device: a.device } }]] },
+  { id: "appliance", name: "Gerät einmal täglich laufen lassen (Pool-Pumpe)", desc: "Startet bei Überschuss, läuft die eingestellte Zeit und startet spätestens zur gewählten Uhrzeit auch ohne Sonne.",
+    ask: { device: ["switch"], power: 800 },
+    make: (a) => [["pg", "appliance", { name: "Tagesprogramm", params: { power_w: a.power } }], ["sw", "out_switch", { name: "Schalten", inputs: { in: "@pg" }, params: { device: a.device } }]] },
+  { id: "legio", name: "Legionellenschutz Warmwasser", desc: "Heizt mit dem Heizstab auf, wenn das Wasser zu lange nicht heiß genug war – PV-Erwärmung zählt mit.",
+    ask: { device: ["heater", "switch"], temp: true },
+    make: (a) => [["lg", "legionella", { name: "Legionellenschutz", inputs: { temp: a.temp || null } }], ["sw", "out_switch", { name: "Aufheizen", inputs: { in: "@lg" }, params: { device: a.device } }]] },
+  { id: "cheap", name: "Gerät bei günstigem Strompreis", desc: "Schaltet ein Gerät ein, wenn der Bezugspreis unter einer Grenze liegt (dynamischer Tarif).",
+    ask: { device: ["switch", "heater", "wallbox", "heatpump"] },
+    make: (a) => [["gr", "manual", { name: "Preisgrenze (ct/kWh)", params: { value: 15 } }],
+      ["pv", "compare", { name: "Preis unter Grenze", inputs: { a: "price:import_ct", b: "@gr" }, params: { op: "<" } }],
+      ["sw", "out_switch", { name: "Schalten", inputs: { in: "@pv" }, params: { device: a.device } }]] },
+  { id: "notify", name: "Meldung bei hohem Netzbezug", desc: "Meldet, wenn länger als 5 Minuten mehr als 5 kW aus dem Netz bezogen werden.",
+    ask: {},
+    make: () => [["th", "threshold", { name: "Bezug über 5 kW", inputs: { x: "site:grid_power" }, params: { on: 5000, off: 4000 } }],
+      ["dl", "delay_on", { name: "länger als 5 min", inputs: { in: "@th" }, params: { s: 300 } }],
+      ["mg", "out_notify", { name: "Meldung", inputs: { in: "@dl" }, params: { text: "Hoher Netzbezug", level: "alarm" } }]] },
+];
+
+function applyTemplate(cat, blocks, tpl, a, group) {
+  const parts = tpl.make(a), map = {};
+  const out = [...blocks];
+  parts.forEach(([key]) => { map[key] = newId(out.concat(Object.values(map).map(id => ({ id }))), key); });
+  const res = parts.map(([key, type, extra]) => {
+    const b = blockOf(cat, type, { ...extra, group });
+    b.id = map[key];
+    b.inputs = Object.fromEntries(Object.entries(b.inputs).filter(([, v]) => v != null).map(([k, v]) => [k, typeof v === "string" && v.startsWith("@") ? `blk:${map[v.slice(1).split(".")[0]]}${v.includes(".") ? "." + v.split(".")[1] : ""}` : v]));
+    return b;
+  });
+  return [...out, ...res];
+}
+
+function SourcePicker({ value, sources, onChange, kind, self, label }) {
+  const fixedB = kind === "b" && (value === 1 || value === 0);
+  const isNum = typeof value === "number" && !fixedB;
+  const groups = useMemo(() => { const g = {}; sources.forEach(s => { if (self && s.source.startsWith(`blk:${self}`)) return; (g[s.group] = g[s.group] || []).push(s); }); return g; }, [sources, self]);
+  const cur = sources.find(s => s.source === value);
+  return html`<div class="srcpick">
+    <select aria-label=${label} value=${fixedB ? (value ? "#on" : "#off") : isNum ? "#num" : value || ""} onChange=${e => { const v = e.target.value; onChange(v === "" ? null : v === "#num" ? 0 : v === "#on" ? 1 : v === "#off" ? 0 : v); }}>
+      <option value="">– nicht belegt –</option>
+      ${kind === "b" ? html`<option value="#on">immer EIN</option><option value="#off">immer AUS</option>` : html`<option value="#num">Feste Zahl …</option>`}
+      ${value && !isNum && !cur && html`<option value=${value}>${value} (nicht verfügbar)</option>`}
+      ${Object.entries(groups).map(([g, list]) => html`<optgroup label=${g}>${list.map(s => html`<option value=${s.source}>${s.label}${s.unit ? ` (${s.unit})` : ""}</option>`)}</optgroup>`)}
+    </select>
+    ${isNum && html`<input type="number" step="any" aria-label=${`${label} Zahl`} value=${value} onInput=${e => onChange(e.target.value === "" ? 0 : Number(e.target.value))} />`}
+  </div>`;
+}
+
+function ParamField({ p, value, onChange, devices }) {
+  const lbl = html`<span>${p.label}</span>`;
+  if (p.kind === "bool") return html`<label class="check"><input type="checkbox" checked=${!!value} onChange=${e => onChange(e.target.checked)} />${p.label}</label>`;
+  if (p.kind === "sel") return html`<label class="f">${lbl}<select value=${value} onChange=${e => onChange(e.target.value)}>${p.options.map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></label>`;
+  if (p.kind === "time") return html`<label class="f">${lbl}<input type="time" value=${value || ""} onInput=${e => onChange(e.target.value)} /></label>`;
+  if (p.kind === "text") return html`<label class="f wide">${lbl}<input value=${value ?? ""} onInput=${e => onChange(e.target.value)} /></label>`;
+  if (p.kind === "list") return html`<label class="f">${lbl}<input value=${Array.isArray(value) ? value.join(", ") : value ?? ""} onChange=${e => onChange(e.target.value.split(/[,;]/).map(x => Number(x.trim().replace(",", "."))).filter(x => Number.isFinite(x) && x > 0))} /></label>`;
+  if (p.kind === "days") return html`<div class="f"><span>${p.label}</span><${DayPick} value=${value || []} onChange=${onChange} /></div>`;
+  if (p.kind === "device") {
+    const list = devices.filter(d => !p.kinds || p.kinds.includes(d.kind));
+    const d = devices.find(x => x.id === value);
+    return html`<label class="f wide">${lbl}<select value=${value || ""} onChange=${e => onChange(e.target.value || null)}>
+      <option value="">– Gerät wählen –</option>${list.map(x => html`<option value=${x.id}>${x.name} (${KIND[x.kind] || x.kind})</option>`)}</select>
+      ${d && !d.active && html`<small class="warn-t">Regelung dieses Geräts ist nicht freigegeben – unter Geräte → Bearbeiten „Regelung freigeben“ aktivieren, sonst schreibt die Logik nichts.</small>`}</label>`;
+  }
+  if (p.kind === "plan") return html`<div class="f wide"><span>${p.label}</span><${PlanRows} value=${value || []} onChange=${onChange} /></div>`;
+  return html`<label class="f">${lbl}<input type="number" step="any" value=${value ?? ""} onInput=${e => onChange(e.target.value === "" ? null : Number(e.target.value))} /></label>`;
+}
+
+const DAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+function DayPick({ value, onChange }) {
+  return html`<div class="seg days">${DAYS.map((n, i) => html`<button type="button" class=${value.includes(i) ? "on" : ""} aria-pressed=${value.includes(i)}
+    onClick=${() => onChange(value.includes(i) ? value.filter(x => x !== i) : [...value, i].sort())}>${n}</button>`)}</div>`;
+}
+function PlanRows({ value, onChange }) {
+  const upd = (i, patch) => onChange(value.map((r, j) => j === i ? { ...r, ...patch } : r));
+  return html`<div class="planrows">${value.map((r, i) => html`<div class="planrow">
+      <${DayPick} value=${r.days || []} onChange=${v => upd(i, { days: v })} />
+      <input type="time" aria-label="von" value=${r.from} onInput=${e => upd(i, { from: e.target.value })} /><span>–</span>
+      <input type="time" aria-label="bis" value=${r.to} onInput=${e => upd(i, { to: e.target.value })} />
+      <label class="small">Wert <input type="number" step="any" style="width:6em" value=${r.value} onInput=${e => upd(i, { value: Number(e.target.value) })} /></label>
+      <button class="ghost small" aria-label="Zeile löschen" onClick=${() => onChange(value.filter((_, j) => j !== i))}>✕</button></div>`)}
+    <button class="small" onClick=${() => onChange([...value, { days: [0, 1, 2, 3, 4, 5, 6], from: "08:00", to: "18:00", value: 1 }])}>+ Zeit</button></div>`;
+}
+
+function LogicBlock({ b, spec, sources, devices, live, onChange, onDelete, onDup, onMove, open, setOpen, admin, onQuick }) {
+  const outs = live?.values || {};
+  const upd = (patch) => onChange({ ...b, ...patch });
+  const srcLabel = (ref, kind) => typeof ref === "number" ? (kind === "b" && (ref === 0 || ref === 1) ? (ref ? "immer EIN" : "immer AUS") : nf2.format(ref).replace(/,00$/, ""))
+    : (sources.find(s => s.source === ref)?.label || ref || "–");
+  const quick = ["manual", "manualswitch", "automan"].includes(b.type);
+  return html`<div class=${`lblock ${b.enabled ? "" : "off"} ${spec.output ? "out" : ""}`}>
+    <div class="lb-h" onClick=${() => setOpen(!open)}>
+      <span class="lb-ic" aria-hidden="true">${LG_ICON[spec.group]}</span>
+      <div class="lb-t"><strong>${b.name}</strong><span class="muted small">${spec.name} · ${b.id}</span></div>
+      <div class="lb-v">${spec.outputs.map(o => html`<span class=${`lv ${outs[o.name] === true ? "on" : ""}`} title=${o.label}>${spec.outputs.length > 1 ? `${o.label}: ` : ""}${fmtLv(outs[o.name], o.kind)}</span>`)}
+        ${live?.note && html`<span class="small muted lb-note">${live.note}</span>`}</div>
+      <button class="ghost small" aria-label=${open ? "Zuklappen" : "Bearbeiten"} aria-expanded=${open}>${open ? "▴" : "▾"}</button>
+    </div>
+    ${!open && spec.inputs.length > 0 && html`<div class="lb-sum small muted">${spec.inputs.filter(i => b.inputs[i.name] != null).map(i => html`<span>${i.label}: <em>${srcLabel(b.inputs[i.name], i.kind)}</em></span>`)}</div>`}
+    ${!open && quick && admin && html`<div class="lb-quick">${b.type === "manualswitch" ? html`<div class="seg"><button class=${b.params.on ? "on" : ""} onClick=${() => onQuick("on", true)}>Ein</button><button class=${!b.params.on ? "on" : ""} onClick=${() => onQuick("on", false)}>Aus</button></div>`
+      : b.type === "automan" ? html`<div class="seg">${[["auto", "Auto"], ["on", "Ein"], ["off", "Aus"]].map(([k, n]) => html`<button class=${b.params.mode === k ? "on" : ""} onClick=${() => onQuick("mode", k)}>${n}</button>`)}</div>`
+      : html`<label class="small">Wert <input type="number" step="any" style="width:8em" value=${b.params.value} onChange=${e => onQuick("value", Number(e.target.value))} /></label>`}</div>`}
+    ${open && html`<div class="lb-b">
+      <p class="small muted">${spec.help}</p>
+      <div class="fields">
+        <label class="f"><span>Bezeichnung</span><input value=${b.name} onInput=${e => upd({ name: e.target.value })} /></label>
+        <label class="f"><span>Regel (Gruppe)</span><input value=${b.group || ""} placeholder="z. B. Pool-Pumpe" onInput=${e => upd({ group: e.target.value })} /></label>
+        <label class="check"><input type="checkbox" checked=${b.enabled} onChange=${e => upd({ enabled: e.target.checked })} />aktiv</label></div>
+      ${spec.inputs.length > 0 && html`<h4>Eingänge</h4><div class="fields">${spec.inputs.map(i => html`<div class="f"><span>${i.label}</span>
+        <${SourcePicker} label=${i.label} kind=${i.kind} self=${b.id} value=${b.inputs[i.name]} sources=${sources} onChange=${v => upd({ inputs: { ...b.inputs, [i.name]: v } })} /></div>`)}</div>`}
+      ${spec.params.length > 0 && html`<h4>Einstellungen</h4><div class="fields">${spec.params.map(p => html`<${ParamField} p=${p} value=${b.params[p.name]} devices=${devices}
+        onChange=${v => upd({ params: { ...b.params, [p.name]: v } })} />`)}</div>`}
+      <div class="row"><button class="ghost small" onClick=${() => onMove(-1)}>↑ nach oben</button><button class="ghost small" onClick=${() => onMove(1)}>↓ nach unten</button>
+        <button class="ghost small" onClick=${onDup}>Duplizieren</button><span style="flex:1"></span><button class="ghost small danger" onClick=${onDelete}>Löschen</button></div>
+    </div>`}
+  </div>`;
+}
+
+function BlockPicker({ cat, onPick, onClose }) {
+  const [q, setQ] = useState("");
+  const groups = [...new Set(cat.map(c => c.group))];
+  const hit = (c) => !q || (c.name + " " + c.help).toLowerCase().includes(q.toLowerCase());
+  return html`<${Dialog} title="Baustein hinzufügen" onClose=${onClose}>
+    <input type="search" placeholder="Suchen, z. B. Verzögerung, Zeitplan, Überschuss" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Bausteine suchen" />
+    ${groups.map(g => { const list = cat.filter(c => c.group === g && hit(c)); return list.length > 0 && html`<h3 class="small" style="margin-top:12px">${LG_ICON[g]} ${g}</h3>
+      <div class="bpick">${list.map(c => html`<button class="bp" onClick=${() => onPick(c.type)}><strong>${c.name}</strong><span class="small muted">${c.help}</span></button>`)}</div>`; })}
+  </${Dialog}>`;
+}
+
+function TemplateDialog({ devices, sources, onApply, onClose }) {
+  const [tpl, setTpl] = useState(null);
+  const [a, setA] = useState({});
+  const [group, setGroup] = useState("");
+  const pick = (t) => { setTpl(t); setGroup(t.name); setA({ power: t.ask.power, devices: [null, null, null] }); };
+  const ok = tpl && (!tpl.ask.device || a.device) && (!tpl.ask.devices || a.devices.some(Boolean));
+  const temps = sources.filter(s => s.unit === "°C");
+  const footer = tpl && html`<button class="ghost" onClick=${() => setTpl(null)}>← andere Vorlage</button><span style="flex:1"></span>
+    <button class="primary" disabled=${!ok} onClick=${() => onApply(tpl, a, group)}>Regel anlegen</button>`;
+  const devSel = (kinds, v, set, label = "Gerät") => html`<label class="f wide"><span>${label}</span><select value=${v || ""} onChange=${e => set(e.target.value || null)}>
+    <option value="">– wählen –</option>${devices.filter(d => kinds.includes(d.kind)).map(d => html`<option value=${d.id}>${d.name} (${KIND[d.kind]})${d.active ? "" : " – Regelung nicht freigegeben"}</option>`)}</select></label>`;
+  return html`<${Dialog} title=${tpl ? tpl.name : "Vorlage wählen"} onClose=${onClose} footer=${footer}>
+    ${!tpl ? html`<div class="bpick">${LG_TEMPLATES.map(t => html`<button class="bp" onClick=${() => pick(t)}><strong>${t.name}</strong><span class="small muted">${t.desc}</span></button>`)}</div>` : html`
+      <p class="muted">${tpl.desc}</p>
+      <div class="fields">
+        <label class="f wide"><span>Name der Regel</span><input value=${group} onInput=${e => setGroup(e.target.value)} /></label>
+        ${tpl.ask.device && devSel(tpl.ask.device, a.device, v => setA({ ...a, device: v }))}
+        ${tpl.ask.devices && [0, 1, 2].map(i => devSel(["switch"], a.devices[i], v => setA({ ...a, devices: a.devices.map((x, j) => j === i ? v : x) }), `Relais ${i + 1}${i ? " (optional)" : ""}`))}
+        ${tpl.ask.power != null && html`<label class="f"><span>Leistung des Verbrauchers (W)</span><input type="number" step="any" value=${a.power} onInput=${e => setA({ ...a, power: Number(e.target.value) })} /></label>`}
+        ${tpl.ask.temp && html`<label class="f wide"><span>Temperaturfühler (optional)</span><select value=${a.temp || ""} onChange=${e => setA({ ...a, temp: e.target.value || null })}>
+          <option value="">– ohne –</option>${temps.map(s => html`<option value=${s.source}>${s.group} – ${s.label}</option>`)}</select></label>`}
+      </div>
+      ${tpl.ask.device && !devices.some(d => tpl.ask.device.includes(d.kind)) && html`<div class="alert warn small">Kein passendes Gerät vorhanden – zuerst unter Geräte anlegen (z. B. Shelly als „Schalter / Relais“).</div>`}
+      <p class="small muted">Alle Werte lassen sich danach in den einzelnen Bausteinen anpassen. Erst „Speichern“ übernimmt die Regel.</p>`}
+  </${Dialog}>`;
+}
+
+function ControlLogic({ user }) {
+  const admin = user?.role === "admin";
+  const [data, reload] = usePoll(() => api("/api/logic"), 0);
+  const [cat] = usePoll(() => api("/api/logic/catalog"), 0);
+  const [srcs, reloadSrc] = usePoll(() => api("/api/logic/sources"), 15000);
+  const [live] = usePoll(() => api("/api/logic/status"), 2000);
+  const [draft, setDraft] = useState(null);
+  const [open, setOpen] = useState({});
+  const [dlg, setDlg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (data && !draft) setDraft({ enabled: data.enabled, blocks: data.blocks }); }, [data]);
+  if (!data || !cat || !draft) return html`<h1>Logik & Regeln</h1><${ControlTabs} active="control-logic" /><p class="muted">Lade …</p>`;
+  const saved = { enabled: data.enabled, blocks: data.blocks };
+  const dirty = JSON.stringify(saved) !== JSON.stringify(draft);
+  const specOf = (t) => cat.find(c => c.type === t);
+  // Quellen inkl. noch nicht gespeicherter Bausteine des Entwurfs
+  const sources = [...(srcs || []).filter(s => !s.source.startsWith("blk:")),
+    ...draft.blocks.flatMap(b => specOf(b.type).outputs.map(o => ({ source: `blk:${b.id}${o.name === "out" ? "" : "." + o.name}`, group: "Logik-Bausteine", label: `${b.name} – ${o.label}`, unit: "" })))];
+  const setBlocks = (blocks) => setDraft({ ...draft, blocks });
+  const save = async () => {
+    setBusy(true);
+    try { const r = await api("/api/logic", { method: "PUT", body: draft }); setDraft({ enabled: r.enabled, blocks: r.blocks }); toast("Logik gespeichert"); reload(); reloadSrc(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const quick = async (b, name, value) => {
+    if (dirty) { setBlocks(draft.blocks.map(x => x.id === b.id ? { ...x, params: { ...x.params, [name]: value } } : x)); return; }
+    try { const r = await api(`/api/logic/${b.id}/param`, { method: "POST", body: { name, value } }); setDraft({ enabled: r.enabled, blocks: r.blocks }); reload(); }
+    catch (e) { toast(e.message, true); }
+  };
+  const add = (type) => { const b = { ...blockOf(cat, type), id: newId(draft.blocks, type.replace("out_", "a_")) }; setBlocks([...draft.blocks, b]); setOpen({ ...open, [b.id]: true }); setDlg(null); };
+  const groups = [...new Set(draft.blocks.map(b => b.group || ""))].sort((a, b) => (a === "") - (b === ""));
+  const idx = (b) => draft.blocks.indexOf(b);
+  const move = (b, dir) => { const list = [...draft.blocks], i = idx(b), j = i + dir; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; setBlocks(list); };
+  const controlled = live?.controlled || data.status.controlled || {};
+  return html`<h1>Logik & Regeln</h1><${ControlTabs} active="control-logic" />
+    <div class="card">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" checked=${draft.enabled} disabled=${!admin} onChange=${e => setDraft({ ...draft, enabled: e.target.checked })} /><strong>Logik ausführen</strong></label>
+        ${admin && html`<div class="row"><button onClick=${() => setDlg("tpl")}>Vorlage …</button><button onClick=${() => setDlg("add")}>+ Baustein</button>
+          <button class="primary" disabled=${!dirty || busy} onClick=${save}>${busy ? "Speichere …" : "Speichern"}</button>
+          ${dirty && html`<button class="ghost" onClick=${() => setDraft(saved)}>Verwerfen</button>`}</div>`}
+      </div>
+      <p class="muted small">Bausteine frei verknüpfen: Jeder Eingang kann ein Messwert (Anlage, Gerät, Zeit, Strompreis), eine feste Zahl oder der Ausgang eines anderen Bausteins sein.
+        Ausgangsbausteine schalten Geräte – z. B. einen Shelly bei PV-Überschuss. Ein so gesteuertes Gerät nimmt die Logik aus der automatischen Überschussverteilung heraus. Die Logik wird in jedem Regelzyklus berechnet.</p>
+      ${Object.keys(controlled).length > 0 && html`<p class="small">Von der Logik gesteuert: ${Object.keys(controlled).map(id => html`<span class="badge">${data.devices.find(d => d.id === id)?.name || id}</span> `)}</p>`}
+      ${dirty && html`<div class="alert small">Ungespeicherte Änderungen – die Live-Werte zeigen noch den gespeicherten Stand.</div>`}
+    </div>
+    ${!draft.blocks.length ? html`<div class="card center"><p><strong>Noch keine Regeln.</strong></p><p class="muted">Am schnellsten mit einer Vorlage starten, z. B. „Shelly / Relais bei PV-Überschuss“.</p>
+      ${admin && html`<div class="row" style="justify-content:center"><button class="primary" onClick=${() => setDlg("tpl")}>Vorlage wählen</button><button onClick=${() => setDlg("add")}>Leer beginnen</button></div>`}</div>` : groups.map(g => html`
+      <section class="lgroup"><h2 class="small">${g || "Ohne Gruppe"}</h2>
+        ${draft.blocks.filter(b => (b.group || "") === g).map(b => html`<${LogicBlock} key=${b.id} b=${b} spec=${specOf(b.type)} sources=${sources} devices=${data.devices} admin=${admin}
+          live=${live?.blocks?.[b.id]} open=${!!open[b.id]} setOpen=${v => setOpen({ ...open, [b.id]: v })}
+          onChange=${nb => setBlocks(draft.blocks.map(x => x.id === b.id ? nb : x))}
+          onDelete=${() => { const used = draft.blocks.filter(x => Object.values(x.inputs).some(v => typeof v === "string" && v.split(".")[0] === `blk:${b.id}`));
+            if (used.length && !confirm(`„${b.name}“ wird von ${used.map(x => `„${x.name}“`).join(", ")} verwendet. Trotzdem löschen? Die Verknüpfungen werden entfernt.`)) return;
+            setBlocks(draft.blocks.filter(x => x.id !== b.id).map(x => ({ ...x, inputs: Object.fromEntries(Object.entries(x.inputs).filter(([, v]) => !(typeof v === "string" && v.split(".")[0] === `blk:${b.id}`))) }))); }}
+          onDup=${() => { const nb = { ...structuredClone(b), id: newId(draft.blocks, b.id.replace(/\d+$/, "")), name: `${b.name} (Kopie)` }; if (specOf(b.type).output) nb.params.device = null; const l = [...draft.blocks]; l.splice(idx(b) + 1, 0, nb); setBlocks(l); }}
+          onMove=${d => move(b, d)} onQuick=${(n, v) => quick(b, n, v)} />`)}
+      </section>`)}
+    ${dlg === "add" && html`<${BlockPicker} cat=${cat} onPick=${add} onClose=${() => setDlg(null)} />`}
+    ${dlg === "tpl" && html`<${TemplateDialog} devices=${data.devices} sources=${sources} onClose=${() => setDlg(null)}
+      onApply=${(t, a, g) => { setBlocks(applyTemplate(cat, draft.blocks, t, a, g)); setDlg(null); toast("Regel angelegt – mit „Speichern“ übernehmen"); }} />`}`;
 }
 
 const PRICE_NAME = { grid_import: "Bezug", grid_export: "Einspeisung" };
@@ -2565,7 +2875,9 @@ function ProfileEditor({ prof, setProf, regsAt, hasScan, onSaved, onDevice }) {
 
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
-  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
+  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"],
+  ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
+  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
   ["colors", "Farben", "◐", Colors, true, "system"],
 ];
