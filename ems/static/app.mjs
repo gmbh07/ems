@@ -621,6 +621,9 @@ function Devices({ user }) {
   const [list, reload] = usePoll(() => api("/api/devices?include_deleted=true"), 3000);
   const [cat] = usePoll(() => api("/api/catalog"), 0);
   const [edit, setEdit] = useState(null);    // {mode: add|edit|replace, dev}
+  // Vorbelegung aus dem Modbus-Scanner („Als Gerät anlegen“)
+  useEffect(() => { const p = sessionStorage.getItem("ems.addPreset"); if (!p || !admin) return; sessionStorage.removeItem("ems.addPreset");
+    try { setEdit({ mode: "add", preset: JSON.parse(p) }); } catch { /* ungültig */ } }, []);
   const [del, setDel] = useState(null);
   const [collapsed, setCollapsed] = useState(() => { try { return JSON.parse(localStorage.getItem("ems.devgroups") || "{}"); } catch { return {}; } });
   const toggleGroup = (k) => setCollapsed(c => { const n = { ...c, [k]: !c[k] }; localStorage.setItem("ems.devgroups", JSON.stringify(n)); return n; });
@@ -754,12 +757,15 @@ function deviceFields(kind, entry, devices, selfId) {
   return { common, specific: by[kind] || [], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten nur mit Messwerten. Erst wenn das hier an ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
 }
 
-function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved }) {
+function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset }) {
   const editing = mode === "edit";
-  const [step, setStep] = useState(editing ? 2 : 0);
-  const [kind, setKind] = useState(editing || mode === "replace" ? dev.kind : null);
+  const pe = preset && catalog.find(c => c.id === preset.driver);
+  const [step, setStep] = useState(editing || pe ? 2 : 0);
+  const [kind, setKind] = useState(editing || mode === "replace" ? dev.kind : pe ? pe.kind : null);
   const [cfg, setCfg] = useState(editing ? structuredClone(dev.config)
-    : mode === "replace" ? { ...structuredClone(dev.config), name: dev.name, driver: undefined, enabled: true } : { enabled: true });
+    : mode === "replace" ? { ...structuredClone(dev.config), name: dev.name, driver: undefined, enabled: true }
+    : pe ? { ...kindDefaults(pe.kind), enabled: true, driver: pe.id, host: preset.host || "", port: preset.port && preset.port !== pe.port ? preset.port : null,
+      unit_id: preset.unit_id ?? null, name: preset.name || pe.name, options: paramDefaults(pe) } : { enabled: true });
   const [test, setTest] = useState(null);
   const [busy, setBusy] = useState(false);
   const entry = catalog.find(c => c.id === cfg.driver);
@@ -1805,9 +1811,355 @@ function Colors({ onDemo }) {
     </div>`;
 }
 
+// ---------------------------------------------------------------------- Modbus-Scanner
+const FC_NAME = { holding: "Holding-Register (FC 3)", input: "Input-Register (FC 4)", coil: "Coils (FC 1)", discrete: "Discrete Inputs (FC 2)" };
+const FC_SHORT = { holding: "Holding", input: "Input", coil: "Coil", discrete: "Discrete" };
+const SCAN_PRESETS = [
+  ["Holding 0–999", [{ fc: "holding", start: 0, end: 999 }]],
+  ["Input 0–999", [{ fc: "input", start: 0, end: 999 }]],
+  ["Holding + Input 0–9999", [{ fc: "holding", start: 0, end: 9999 }, { fc: "input", start: 0, end: 9999 }]],
+  ["SunSpec 40000–40999", [{ fc: "holding", start: 40000, end: 40999 }]],
+  ["30000–39999 (häufig bei Wechselrichtern)", [{ fc: "holding", start: 30000, end: 39999 }, { fc: "input", start: 30000, end: 39999 }]],
+  ["Coils + Discrete 0–999", [{ fc: "coil", start: 0, end: 999 }, { fc: "discrete", start: 0, end: 999 }]],
+];
+const SCAN_TYPES = ["u16", "i16", "u32", "i32", "f32", "u64", "i64", "f64", "str"];
+const REGS_OF = { u16: 1, i16: 1, u32: 2, i32: 2, f32: 2, u64: 4, i64: 4, f64: 4, bool: 1 };
+const regCount = (t, count) => t === "str" ? (+count || 8) : REGS_OF[t] || 1;
+const isBitFc = (fc) => fc === "coil" || fc === "discrete";
+const nfScan = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 4 });
+const fmtScan = (v) => v == null ? "–" : typeof v === "string" ? `„${v}“` : !Number.isFinite(v) ? String(v)
+  : (Math.abs(v) >= 1e9 || (v !== 0 && Math.abs(v) < 1e-4)) ? v.toExponential(3).replace(".", ",") : nfScan.format(v);
+const regAscii = (r) => [r >> 8, r & 255].map(c => c >= 32 && c < 127 ? String.fromCharCode(c) : "·").join("");
+
+function decodeRegs(regs, type, wo = "big") {
+  if (type === "bool") return regs[0] == null ? null : regs[0] ? 1 : 0;
+  const n = regCount(type, regs.length);
+  if (regs.length < n || regs.slice(0, n).some(r => r == null)) return null;
+  if (type === "str") {
+    let s = "";
+    for (const r of regs.slice(0, n)) for (const c of [r >> 8, r & 255]) { if (c === 0) return s.trim(); s += c >= 32 && c < 127 ? String.fromCharCode(c) : "·"; }
+    return s.trim();
+  }
+  const w = wo === "little" ? regs.slice(0, n).reverse() : regs.slice(0, n);
+  const dv = new DataView(new ArrayBuffer(n * 2));
+  w.forEach((r, i) => dv.setUint16(i * 2, r));
+  switch (type) {
+    case "u16": return dv.getUint16(0); case "i16": return dv.getInt16(0);
+    case "u32": return dv.getUint32(0); case "i32": return dv.getInt32(0); case "f32": return dv.getFloat32(0);
+    case "u64": return Number(dv.getBigUint64(0)); case "i64": return Number(dv.getBigInt64(0)); case "f64": return dv.getFloat64(0);
+  }
+  return null;
+}
+
+// Zusammenhängende Register mit druckbarem Text (z. B. Hersteller, Modell, Seriennummer)
+function findStrings(rows) {
+  const out = []; let run = [];
+  const flush = () => {
+    if (run.length >= 3) {
+      const t = decodeRegs(run.map(r => r.value), "str");
+      if (t && (t.match(/[A-Za-z]/g) || []).length >= 3 && !t.includes("·")) out.push({ unit: run[0].unit, fc: run[0].fc, addr: run[0].addr, count: run.length, text: t });
+    }
+    run = [];
+  };
+  for (const r of rows) {
+    if (isBitFc(r.fc)) { flush(); continue; }
+    const hi = r.value >> 8, lo = r.value & 255;
+    const ok = (hi >= 32 && hi < 127 || hi === 0) && (lo >= 32 && lo < 127 || lo === 0) && r.value !== 0;
+    const prev = run.at(-1);
+    if (ok && prev && (prev.unit !== r.unit || prev.fc !== r.fc || prev.addr + 1 !== r.addr)) flush();
+    if (ok) run.push(r); else flush();
+  }
+  flush();
+  return out;
+}
+
+const VALUE_KEYS = {
+  inverter: ["pv_power", "ac_power", "energy_total_wh", "temperature", "rated_power", "frequency"],
+  hybrid: ["pv_power", "ac_power", "battery_power", "battery_soc", "grid_power", "energy_total_wh", "temperature", "battery_voltage", "battery_temperature"],
+  ems: ["pv_power", "ac_power", "grid_power", "battery_power", "battery_soc"],
+  meter: ["power", "energy_import_wh", "energy_export_wh", "voltage_l1", "voltage_l2", "voltage_l3", "current_l1", "current_l2", "current_l3", "power_l1", "power_l2", "power_l3", "frequency"],
+  wallbox: ["power", "status", "enabled", "phases", "max_current", "session_energy_wh", "energy_total_wh"],
+  heater: ["power", "temperature", "energy_total_wh"],
+  switch: ["power", "enabled"],
+  heatpump: ["power", "temperature", "energy_total_wh"],
+};
+const ALL_VALUE_KEYS = ["pv_power", "ac_power", "grid_power", "power", "battery_power", "battery_soc", "rated_power", "max_charge_w", "max_discharge_w", "temperature",
+  "energy_total_wh", "energy_import_wh", "energy_export_wh", "current_l1", "current_l2", "current_l3", "voltage_l1", "voltage_l2", "voltage_l3",
+  "power_l1", "power_l2", "power_l3", "frequency", "reactive_power", "power_factor", "status", "enabled", "phases", "max_current", "session_energy_wh",
+  "battery_voltage", "battery_current", "battery_temperature", "battery_soh", "battery_capacity_wh", "battery_charge_wh", "battery_discharge_wh", "battery_cell_v_min", "battery_cell_v_max"];
+const VALUE_HINT = { pv_power: "W, ≥ 0", ac_power: "W, + = Abgabe ins Hausnetz", grid_power: "W, + = Bezug, − = Einspeisung", power: "W (Zähler: + = Bezug)",
+  battery_power: "W, + = Laden, − = Entladen", battery_soc: "%", energy_total_wh: "Wh", energy_import_wh: "Wh", energy_export_wh: "Wh", session_energy_wh: "Wh",
+  status: "0 kein Fahrzeug, 1 verbunden, 2 lädt, 3 Fehler", temperature: "°C", frequency: "Hz", max_current: "A" };
+const UNIT_GUESS = { power: "W", energy: "Wh", voltage: "V", current: "A", frequency: "Hz", temperature: "°C", soc: "%" };
+const emptyProfile = () => ({ id: null, name: "", vendor: "", kind: "meter", unit_id: 1, port: 502, word_order: "big", points: [], values: {} });
+
+function Scanner() {
+  const [form, setForm] = useState(() => { try { return { ...{ host: "", port: 502, units: "1", ranges: SCAN_PRESETS[0][1], block: 32, thorough: true, identify: true, delay_ms: 0, timeout_s: 1.5 }, ...JSON.parse(localStorage.getItem("ems.scan") || "{}") }; } catch { return { host: "", port: 502, units: "1", ranges: SCAN_PRESETS[0][1], block: 32, thorough: true, identify: true, delay_ms: 0, timeout_s: 1.5 }; } });
+  const [st, setSt] = useState(null);
+  const [res, setRes] = useState(null);
+  const [cat] = usePoll(() => api("/api/catalog"), 0);
+  const [customs, reloadCustoms] = usePoll(() => api("/api/profiles/custom"), 0);
+  const [filt, setFilt] = useState({ unit: "", fc: "", nonzero: false, changing: false, q: "", wo: "big", t32: "f32", sel: false });
+  const [sel, setSel] = useState({});
+  const [limit, setLimit] = useState(300);
+  const [cmp, setCmp] = useState(null);        // Vergleichsprofil
+  const [prof, setProf] = useState(null);       // Profil-Editor
+  const [takeType, setTakeType] = useState("u16");
+  const wasRunning = useRef(false);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const s = await api("/api/scan"); setSt(s);
+      if (wasRunning.current && !s.running) setRes(await api("/api/scan/results"));
+      wasRunning.current = s.running;
+    } catch (e) { toast(e.message, true); }
+  }, []);
+  useEffect(() => { loadStatus(); api("/api/scan/results").then(setRes).catch(() => {}); }, []);
+  useEffect(() => { if (!st?.running) return; const t = setInterval(loadStatus, 800); return () => clearInterval(t); }, [st?.running]);
+
+  const upd = (k, v) => setForm(f => { const n = { ...f, [k]: v }; localStorage.setItem("ems.scan", JSON.stringify(n)); return n; });
+  const setRange = (i, k, v) => upd("ranges", form.ranges.map((r, j) => j === i ? { ...r, [k]: k === "fc" ? v : Math.max(0, Math.min(65535, parseInt(v, 10) || 0)) } : r));
+  const total = form.ranges.reduce((a, r) => a + Math.max(0, r.end - r.start + 1), 0);
+  const start = async () => {
+    try { wasRunning.current = true; setSel({}); setLimit(300); setSt(await api("/api/scan", { method: "POST", body: form })); }
+    catch (e) { wasRunning.current = false; toast(e.message, true); }
+  };
+  const refresh = async () => { try { wasRunning.current = true; setSt(await api("/api/scan/refresh", { method: "POST" })); } catch (e) { wasRunning.current = false; toast(e.message, true); } };
+  const cancel = async () => { try { setSt(await api("/api/scan", { method: "DELETE" })); } catch (e) { toast(e.message, true); } };
+
+  const rows = res?.results || [];
+  const byKey = useMemo(() => { const m = new Map(); rows.forEach(r => m.set(`${r.unit}:${r.fc}:${r.addr}`, r.value)); return m; }, [res]);
+  const regsAt = (unit, fc, addr, n) => Array.from({ length: n }, (_, i) => byKey.get(`${unit}:${fc}:${addr + i}`));
+  const strings = useMemo(() => findStrings(rows), [res]);
+  const units = [...new Set(rows.map(r => r.unit))];
+  const cmpMap = useMemo(() => {
+    const m = {}; if (!cmp) return m;
+    Object.entries(cmp.points || {}).forEach(([k, p]) => {
+      if (typeof p.addr !== "number") return;
+      const n = regCount(p.type, p.count);
+      for (let i = 0; i < n; i++) m[`${p.fc || "holding"}:${p.addr + i}`] = (p.label || k) + (n > 1 ? ` (${i + 1}/${n})` : "");
+    });
+    return m;
+  }, [cmp]);
+  const shown = rows.filter(r => (filt.unit === "" || r.unit === +filt.unit) && (!filt.fc || r.fc === filt.fc) && (!filt.nonzero || r.value !== 0)
+    && (!filt.changing || r.changes > 0) && (!filt.sel || sel[`${r.unit}:${r.fc}:${r.addr}`])
+    && (!filt.q || String(r.addr).startsWith(filt.q.trim()) || (cmpMap[`${r.fc}:${r.addr}`] || "").toLowerCase().includes(filt.q.trim().toLowerCase())));
+  const selKeys = Object.keys(sel).filter(k => sel[k]);
+
+  const openCmp = async (id) => { if (!id) { setCmp(null); return; } try { setCmp(await api(`/api/profiles/${id}`)); } catch (e) { toast(e.message, true); } };
+  const fromProfile = (p, keepId) => ({
+    id: keepId ? p.id : null, name: keepId ? p.name : `${p.name} (erweitert)`, vendor: p.vendor || "", kind: p.kind || "meter",
+    unit_id: p.defaults?.unit_id ?? 1, port: p.defaults?.port ?? 502, word_order: p.defaults?.word_order || "big",
+    points: Object.entries(p.points || {}).filter(([, q]) => typeof q.addr === "number").map(([k, q]) => ({ key: k, label: q.label || "", addr: q.addr, fc: q.fc || "holding", type: q.type || "u16", count: q.count || "", scale: q.scale ?? "", uom: q.uom || "", word_order: q.word_order || "", unit: q.unit ?? "" })),
+    values: Object.fromEntries(Object.entries(p.values || {}).filter(([, v]) => typeof v === "string" || typeof v === "number").map(([k, v]) => [k, String(v)])),
+  });
+  const takeSelected = () => {
+    const base = prof || { ...emptyProfile(), unit_id: +(filt.unit || units[0] || 1), port: st?.params?.port || 502, word_order: filt.wo };
+    const pts = [...base.points];
+    const used = new Set(pts.map(p => p.key));
+    selKeys.map(k => k.split(":")).sort((a, b) => a[0] - b[0] || +a[2] - +b[2]).forEach(([u, fc, a]) => {
+      const addr = +a; if (pts.some(p => p.addr === addr && p.fc === fc)) return;
+      let key = `${fc === "holding" ? "r" : fc === "input" ? "i" : fc === "coil" ? "c" : "d"}${addr}`; let n = 2; while (used.has(key)) key = `${key}_${n++}`; used.add(key);
+      pts.push({ key, label: cmpMap[`${fc}:${addr}`]?.replace(/ \(\d+\/\d+\)$/, "") || "", addr, fc, type: isBitFc(fc) ? "bool" : takeType, count: takeType === "str" ? 8 : "", scale: "", uom: "", word_order: "", unit: +u !== base.unit_id ? +u : "" });
+    });
+    setProf({ ...base, points: pts }); setSel({});
+    toast(`${pts.length - base.points.length} Datenpunkte übernommen – unten im Profil benennen`);
+  };
+
+  const presetDevice = (drv, extra = {}) => {
+    sessionStorage.setItem("ems.addPreset", JSON.stringify({ driver: drv, host: st?.params?.host || form.host, port: st?.params?.port || form.port, ...extra }));
+    location.hash = "#/devices";
+  };
+  const delCustom = async (p) => {
+    if (!confirm(`Eigenes Profil „${p.name}“ löschen?`)) return;
+    try { await api(`/api/profiles/custom/${p.id}`, { method: "DELETE" }); toast("Profil gelöscht"); reloadCustoms(); } catch (e) { toast(e.message, true); }
+  };
+  const editCustom = async (p) => { try { setProf(fromProfile(await api(`/api/profiles/${p.id}`), true)); setTimeout(() => document.getElementById("scan-prof")?.scrollIntoView({ behavior: "smooth" }), 50); } catch (e) { toast(e.message, true); } };
+  const profiles = (cat || []).filter(c => c.protocol === "modbus").sort((a, b) => `${a.vendor} ${a.name}`.localeCompare(`${b.vendor} ${b.name}`));
+
+  return html`<h1>Modbus-Scanner</h1>
+    <p class="muted">Sucht in einem Gerät nach vorhandenen Modbus-Registern (nur lesen). Gefundene Register lassen sich benennen und als eigenes Geräteprofil speichern; das Profil steht danach unter „Gerät hinzufügen“ zur Auswahl. Bekannte Geräte werden zusätzlich erkannt, und ein vorhandenes Profil kann als Vergleich und Vorlage dienen.</p>
+    <div class="card"><h2>1 · Suche</h2>
+      <div class="fields">
+        <label class="f"><span>IP-Adresse / Hostname</span><input value=${form.host} placeholder="192.168.1.50" onInput=${e => upd("host", e.target.value.trim())} /></label>
+        <label class="f"><span>Port</span><input type="number" min="1" max="65535" value=${form.port} onInput=${e => upd("port", +e.target.value || 502)} /></label>
+        <label class="f"><span>Unit-IDs</span><input value=${form.units} placeholder="1, 3-5, 247" onInput=${e => upd("units", e.target.value)} /><small class="muted">mehrere mit Komma, Bereiche mit Bindestrich</small></label>
+      </div>
+      <h3 class="small" style="margin:14px 0 6px">Adressbereiche (0-basiert, wie im Profil)</h3>
+      <div class="scroll"><table><thead><tr><th>Registerart</th><th>von</th><th>bis</th><th class="r">Adressen</th><th></th></tr></thead><tbody>
+        ${form.ranges.map((r, i) => html`<tr>
+          <td><select aria-label="Registerart" value=${r.fc} onChange=${e => setRange(i, "fc", e.target.value)}>${Object.entries(FC_NAME).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
+          <td><input type="number" aria-label="von" style="width:100px" min="0" max="65535" value=${r.start} onInput=${e => setRange(i, "start", e.target.value)} /></td>
+          <td><input type="number" aria-label="bis" style="width:100px" min="0" max="65535" value=${r.end} onInput=${e => setRange(i, "end", e.target.value)} /></td>
+          <td class="r">${nf0.format(Math.max(0, r.end - r.start + 1))}</td>
+          <td class="r">${form.ranges.length > 1 && html`<button class="ghost small" onClick=${() => upd("ranges", form.ranges.filter((_, j) => j !== i))}>Entfernen</button>`}</td></tr>`)}
+      </tbody></table></div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap">
+        <button class="ghost" onClick=${() => upd("ranges", [...form.ranges, { fc: "holding", start: 0, end: 99 }])}>+ Bereich</button>
+        <select aria-label="Vorlage für Bereiche" value="" onChange=${e => { const p = SCAN_PRESETS[+e.target.value]; if (p) upd("ranges", p[1]); }}>
+          <option value="">Vorlage wählen …</option>${SCAN_PRESETS.map(([n], i) => html`<option value=${i}>${n}</option>`)}</select>
+      </div>
+      <details style="margin-top:12px"><summary>Erweitert</summary>
+        <div class="fields" style="margin-top:8px">
+          <label class="f"><span>Blockgröße (Register je Anfrage)</span><input type="number" min="1" max="125" value=${form.block} onInput=${e => upd("block", Math.max(1, Math.min(125, +e.target.value || 32)))} /><small class="muted">kleiner wählen, wenn das Gerät große Anfragen ablehnt</small></label>
+          <label class="f"><span>Pause zwischen Anfragen (ms)</span><input type="number" min="0" max="5000" value=${form.delay_ms} onInput=${e => upd("delay_ms", +e.target.value || 0)} /></label>
+          <label class="f"><span>Zeitlimit je Anfrage (s)</span><input type="number" min="0.3" max="10" step="0.1" value=${form.timeout_s} onInput=${e => upd("timeout_s", +e.target.value || 1.5)} /></label>
+          <label class="check"><input type="checkbox" checked=${form.thorough} onChange=${e => upd("thorough", e.target.checked)} /><span>Gründlich – jedes einzelne Register eingrenzen <small class="muted">(ausschalten für große Bereiche: schneller, überspringt aber Lücken in Gruppen von 8 Registern)</small></span></label>
+          <label class="check"><input type="checkbox" checked=${form.identify} onChange=${e => upd("identify", e.target.checked)} /><span>Bekannte Geräte erkennen</span></label>
+        </div></details>
+      <div class="row" style="margin-top:12px;flex-wrap:wrap">
+        ${st?.running ? html`<button onClick=${cancel}>Abbrechen</button>` : html`<button class="primary" disabled=${!form.host || !total} onClick=${start}>Suche starten</button>`}
+        <span class="muted small">${nf0.format(total)} Adressen je Unit-ID · nur lesend · bei Geräten, die das EMS schon abfragt, wird deren Verbindung mitbenutzt</span></div>
+      ${st?.running && html`<div class="meter" style="margin-top:10px"><div style=${`width:${st.progress * 100}%`}></div></div>
+        <p class="small muted">${st.phase} · ${Math.round(st.progress * 100)} % · ${nf0.format(st.found)} Register · ${nf0.format(st.requests)} Anfragen</p>`}
+      ${st?.error && html`<div class="alert">${st.error}</div>`}
+      ${st?.log?.length > 0 && html`<details style="margin-top:8px" open=${!res?.results?.length}><summary>Protokoll</summary><pre class="small" style="white-space:pre-wrap;max-height:180px;overflow:auto">${st.log.join("\n")}</pre></details>`}
+    </div>
+
+    ${(st?.identified?.length > 0 || strings.length > 0) && html`<div class="card"><h2>Erkannt</h2>
+      ${st.identified.map(r => html`<div class="row" style="margin-bottom:6px"><span class="badge">${KIND[r.kind] || r.kind || "Gerät"}</span><strong>${r.name}</strong><span class="muted small">Unit ${r.unit_id}${r.detail ? ` · ${r.detail}` : ""}</span>
+        <span class="spacer"></span><button class="ghost small" onClick=${() => openCmp(r.driver.split("@")[0])} disabled=${!profiles.some(p => p.id === r.driver.split("@")[0])}>Vergleichen</button>
+        <button class="small" onClick=${() => presetDevice(r.driver, { unit_id: r.unit_id, name: r.name })}>Als Gerät anlegen</button></div>`)}
+      ${strings.length > 0 && html`<h3 class="small" style="margin:10px 0 4px">Texte im Gerät</h3><ul class="small" style="margin:0;padding-left:18px">
+        ${strings.slice(0, 12).map(s => html`<li>Unit ${s.unit} · ${FC_SHORT[s.fc]} ${s.addr}–${s.addr + s.count - 1}: <strong>${s.text}</strong></li>`)}</ul>`}
+    </div>`}
+
+    ${rows.length > 0 && html`<div class="card"><h2>2 · Gefundene Register <span class="muted small">(${nf0.format(rows.length)}${res.refreshes ? `, ${res.refreshes}× neu gelesen` : ""})</span></h2>
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <select aria-label="Unit-ID" value=${filt.unit} onChange=${e => setFilt({ ...filt, unit: e.target.value })}><option value="">alle Units</option>${units.map(u => html`<option value=${u}>Unit ${u}</option>`)}</select>
+        <select aria-label="Registerart" value=${filt.fc} onChange=${e => setFilt({ ...filt, fc: e.target.value })}><option value="">alle Arten</option>${Object.entries(FC_SHORT).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select>
+        <input aria-label="Adresse oder Name suchen" placeholder="Adresse / Name" style="width:140px" value=${filt.q} onInput=${e => setFilt({ ...filt, q: e.target.value })} />
+        <label class="small"><input type="checkbox" checked=${filt.nonzero} onChange=${e => setFilt({ ...filt, nonzero: e.target.checked })} /> nur ≠ 0</label>
+        <label class="small" title="Erst „Werte neu lesen“"><input type="checkbox" checked=${filt.changing} onChange=${e => setFilt({ ...filt, changing: e.target.checked })} /> nur veränderliche</label>
+        <label class="small"><input type="checkbox" checked=${filt.sel} onChange=${e => setFilt({ ...filt, sel: e.target.checked })} /> nur ausgewählte</label>
+        <span class="spacer"></span>
+        <button onClick=${refresh} disabled=${st?.running} title="Gefundene Register erneut lesen: veränderliche Werte sind meist Messwerte">Werte neu lesen</button>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <label class="small">32 Bit als <select aria-label="32-Bit-Darstellung" value=${filt.t32} onChange=${e => setFilt({ ...filt, t32: e.target.value })}>${["f32", "u32", "i32"].map(t => html`<option value=${t}>${t}</option>`)}</select></label>
+        <label class="small">Wortfolge <select aria-label="Wortreihenfolge" value=${filt.wo} onChange=${e => setFilt({ ...filt, wo: e.target.value })}><option value="big">high word zuerst</option><option value="little">low word zuerst</option></select></label>
+        <label class="small">Vergleich mit Profil <select aria-label="Vergleichsprofil" style="max-width:260px" value=${cmp?.id || ""} onChange=${e => openCmp(e.target.value)}>
+          <option value="">–</option>${profiles.map(p => html`<option value=${p.id.split("@")[0]}>${p.vendor} – ${p.name}</option>`)}</select></label>
+        ${cmp && html`<button class="ghost small" onClick=${() => { setProf(fromProfile(cmp, !!cmp.custom)); setTimeout(() => document.getElementById("scan-prof")?.scrollIntoView({ behavior: "smooth" }), 50); }}>Als Vorlage für eigenes Profil</button>`}
+      </div>
+      <div class="scroll"><table class="small"><thead><tr>
+        <th><input type="checkbox" aria-label="alle sichtbaren auswählen" checked=${shown.length > 0 && shown.slice(0, limit).every(r => sel[`${r.unit}:${r.fc}:${r.addr}`])}
+          onChange=${e => { const n = { ...sel }; shown.slice(0, limit).forEach(r => { n[`${r.unit}:${r.fc}:${r.addr}`] = e.target.checked; }); setSel(n); }} /></th>
+        <th>Unit</th><th>Art</th><th class="r">Adresse</th><th>Hex</th><th class="r">u16</th><th class="r">i16</th><th>Text</th><th class="r">${filt.t32} (ab hier)</th><th class="r">Änd.</th>${cmp && html`<th>${cmp.name}</th>`}</tr></thead><tbody>
+        ${shown.slice(0, limit).map(r => { const k = `${r.unit}:${r.fc}:${r.addr}`; const bit = isBitFc(r.fc);
+          return html`<tr class=${r.changes ? "hl" : ""}>
+            <td><input type="checkbox" aria-label=${`Register ${r.addr} auswählen`} checked=${!!sel[k]} onChange=${e => setSel({ ...sel, [k]: e.target.checked })} /></td>
+            <td>${r.unit}</td><td>${FC_SHORT[r.fc]}</td><td class="r"><code>${r.addr}</code></td>
+            <td><code>${bit ? (r.value ? "1" : "0") : r.value.toString(16).toUpperCase().padStart(4, "0")}</code></td>
+            <td class="r">${r.value}</td><td class="r">${bit ? "" : (r.value << 16) >> 16}</td><td><code>${bit ? "" : regAscii(r.value)}</code></td>
+            <td class="r">${bit ? "" : fmtScan(decodeRegs(regsAt(r.unit, r.fc, r.addr, 2), filt.t32, filt.wo))}</td>
+            <td class="r">${r.changes ? html`<span title=${`erster Wert ${r.first}`}>${r.changes}×</span>` : ""}</td>
+            ${cmp && html`<td>${cmpMap[`${r.fc}:${r.addr}`] || ""}</td>`}</tr>`; })}
+      </tbody></table></div>
+      ${shown.length > limit && html`<p><button class="ghost" onClick=${() => setLimit(limit + 500)}>Weitere ${nf0.format(Math.min(500, shown.length - limit))} von ${nf0.format(shown.length - limit)} anzeigen</button></p>`}
+      ${!shown.length && html`<p class="muted">Keine Register für diese Auswahl.</p>`}
+      <div class="row" style="margin-top:10px;flex-wrap:wrap">
+        <label class="small">Übernehmen als <select aria-label="Datentyp für Übernahme" value=${takeType} onChange=${e => setTakeType(e.target.value)}>${SCAN_TYPES.map(t => html`<option value=${t}>${t}</option>`)}</select></label>
+        <button class="primary" disabled=${!selKeys.length} onClick=${takeSelected}>${selKeys.length ? `${selKeys.length} ausgewählte Register ins Profil übernehmen` : "Register auswählen und ins Profil übernehmen"}</button>
+        ${selKeys.length > 0 && html`<button class="ghost" onClick=${() => setSel({})}>Auswahl aufheben</button>`}
+      </div>
+      <p class="small muted">Tipp: Erst suchen, dann am Gerät etwas ändern (z. B. Verbraucher einschalten) und „Werte neu lesen“ – veränderliche Register werden markiert. Bei 32-Bit-Werten das erste Register auswählen und den Datentyp passend wählen.</p>
+    </div>`}
+
+    <div class="card" id="scan-prof"><h2>3 · Eigenes Geräteprofil</h2>
+      ${prof ? html`<${ProfileEditor} prof=${prof} setProf=${setProf} regsAt=${regsAt} hasScan=${rows.length > 0}
+          onSaved=${(id) => { reloadCustoms(); setProf(p => ({ ...p, id })); }} onDevice=${(id) => presetDevice(id, { unit_id: prof.unit_id, name: prof.name })} />`
+        : html`<p class="muted">Register oben auswählen und übernehmen, ein vorhandenes Profil als Vorlage verwenden oder <button class="ghost small" onClick=${() => setProf({ ...emptyProfile(), port: st?.params?.port || 502 })}>leer beginnen</button>.</p>`}
+      ${customs?.length > 0 && html`<h3 class="small" style="margin:16px 0 6px">Gespeicherte eigene Profile</h3>
+        <div class="scroll"><table class="small"><thead><tr><th>Profil</th><th>Art</th><th class="r">Punkte</th><th>verwendet von</th><th></th></tr></thead><tbody>
+          ${customs.map(p => html`<tr><td><strong>${p.name}</strong> <span class="muted">${p.vendor || ""}</span>${p.error && html`<div class="alert small">${p.error}</div>`}</td><td>${KIND[p.kind] || p.kind || ""}</td><td class="r">${p.points ?? ""}</td>
+            <td>${(p.used_by || []).join(", ") || html`<span class="muted">–</span>`}</td>
+            <td class="r" style="white-space:nowrap"><button class="ghost small" onClick=${() => editCustom(p)}>Bearbeiten</button>
+              <a class="small" href=${`/api/profiles/${p.id}/yaml`} download>YAML</a>
+              <button class="ghost small" onClick=${() => presetDevice(p.id, { name: p.name })}>Gerät anlegen</button>
+              <button class="ghost small" onClick=${() => delCustom(p)}>Löschen</button></td></tr>`)}
+        </tbody></table></div>`}
+    </div>`;
+}
+
+function ProfileEditor({ prof, setProf, regsAt, hasScan, onSaved, onDevice }) {
+  const [busy, setBusy] = useState(false);
+  const [allValues, setAllValues] = useState(false);
+  const [exprMode, setExprMode] = useState({});
+  const upd = (k, v) => setProf({ ...prof, [k]: v });
+  const updPt = (i, k, v) => setProf({ ...prof, points: prof.points.map((p, j) => j === i ? { ...p, [k]: v } : p) });
+  const preview = (p) => {
+    if (!hasScan) return null;
+    const unit = p.unit !== "" && p.unit != null ? +p.unit : +prof.unit_id;
+    const v = decodeRegs(regsAt(unit, p.fc, +p.addr, regCount(p.type, p.count)), p.type, p.word_order || prof.word_order);
+    if (v == null || typeof v === "string") return v;
+    const s = parseFloat(String(p.scale).replace(",", "."));
+    return Number.isFinite(s) && p.scale !== "" ? v * s : v;
+  };
+  const pointVals = Object.fromEntries(prof.points.map(p => [p.key, preview(p)]));
+  const keys = allValues ? ALL_VALUE_KEYS : [...new Set([...(VALUE_KEYS[prof.kind] || []), ...Object.keys(prof.values).filter(k => prof.values[k])])];
+  const simple = (e) => { const m = /^\s*(-?)\s*([a-z][a-z0-9_]*)\s*$/.exec(e || ""); return m && prof.points.some(p => p.key === m[2]) ? { neg: !!m[1], key: m[2] } : null; };
+  const setVal = (k, v) => setProf({ ...prof, values: { ...prof.values, [k]: v } });
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api("/api/profiles/custom", { method: "PUT", body: { ...prof, new: !prof.id } });
+      toast("Profil gespeichert – steht jetzt unter „Gerät hinzufügen“ zur Auswahl"); onSaved(r.id);
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  return html`
+    <div class="fields">
+      <label class="f"><span>Profilname</span><input value=${prof.name} placeholder="z. B. Wärmepumpe Keller" onInput=${e => upd("name", e.target.value)} />${prof.id && html`<small class="muted">gespeichert als ${prof.id}</small>`}</label>
+      <label class="f"><span>Hersteller</span><input value=${prof.vendor} placeholder="Eigenes Profil" onInput=${e => upd("vendor", e.target.value)} /></label>
+      <label class="f"><span>Geräteart</span><select value=${prof.kind} onChange=${e => upd("kind", e.target.value)}>${Object.entries(KIND).filter(([k]) => VALUE_KEYS[k]).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></label>
+      <label class="f"><span>Unit-ID</span><input type="number" min="0" max="255" value=${prof.unit_id} onInput=${e => upd("unit_id", +e.target.value)} /></label>
+      <label class="f"><span>Port</span><input type="number" min="1" max="65535" value=${prof.port} onInput=${e => upd("port", +e.target.value || 502)} /></label>
+      <label class="f"><span>Wortreihenfolge (32/64 Bit)</span><select value=${prof.word_order} onChange=${e => upd("word_order", e.target.value)}><option value="big">high word zuerst (üblich)</option><option value="little">low word zuerst</option></select></label>
+    </div>
+    <h3 class="small" style="margin:14px 0 6px">Datenpunkte</h3>
+    ${!prof.points.length && html`<p class="muted small">Noch keine Datenpunkte – oben Register auswählen und übernehmen, oder einen leeren Punkt anlegen.</p>`}
+    ${prof.points.length > 0 && html`<div class="scroll"><table class="small"><thead><tr><th>Kurzname</th><th>Bezeichnung</th><th>Art</th><th>Adresse</th><th>Typ</th><th>Faktor</th><th>Einheit</th><th class="r">${hasScan ? "Wert (Scan)" : ""}</th><th></th></tr></thead><tbody>
+      ${prof.points.map((p, i) => html`<tr>
+        <td><input aria-label="Kurzname" style="width:110px" value=${p.key} onInput=${e => updPt(i, "key", e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_"))} /></td>
+        <td><input aria-label="Bezeichnung" style="width:160px" value=${p.label} placeholder="Anzeigename" onInput=${e => updPt(i, "label", e.target.value)} /></td>
+        <td><select aria-label="Registerart" value=${p.fc} onChange=${e => updPt(i, "fc", e.target.value)}>${Object.entries(FC_SHORT).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
+        <td><input aria-label="Adresse" type="number" style="width:80px" min="0" max="65535" value=${p.addr} onInput=${e => updPt(i, "addr", +e.target.value)} /></td>
+        <td>${isBitFc(p.fc) ? html`<span class="muted">bool</span>` : html`<select aria-label="Datentyp" value=${p.type} onChange=${e => updPt(i, "type", e.target.value)}>${SCAN_TYPES.map(t => html`<option value=${t}>${t}</option>`)}</select>
+          ${p.type === "str" && html` <input aria-label="Anzahl Register" type="number" min="1" max="64" style="width:52px" title="Register" value=${p.count || 8} onInput=${e => updPt(i, "count", +e.target.value)} />`}
+          ${REGS_OF[p.type] > 1 && html` <select aria-label="Wortreihenfolge" title="Wortreihenfolge" value=${p.word_order || ""} onChange=${e => updPt(i, "word_order", e.target.value)}><option value="">Profil</option><option value="big">high</option><option value="little">low</option></select>`}`}</td>
+        <td><input aria-label="Faktor" style="width:64px" placeholder="1" value=${p.scale} onInput=${e => updPt(i, "scale", e.target.value)} /></td>
+        <td><input aria-label="Einheit" style="width:52px" list="scan-units" value=${p.uom} onInput=${e => updPt(i, "uom", e.target.value)} /></td>
+        <td class="r">${hasScan ? fmtScan(pointVals[p.key]) : ""}</td>
+        <td class="r"><button class="ghost small" aria-label="Datenpunkt entfernen" onClick=${() => setProf({ ...prof, points: prof.points.filter((_, j) => j !== i) })}>×</button></td></tr>`)}
+    </tbody></table></div>`}
+    <datalist id="scan-units">${["W", "kW", "Wh", "kWh", "V", "A", "Hz", "°C", "%", "var", "VA", "s"].map(u => html`<option value=${u} />`)}</datalist>
+    <button class="ghost small" style="margin-top:6px" onClick=${() => setProf({ ...prof, points: [...prof.points, { key: `p${prof.points.length + 1}`, label: "", addr: 0, fc: "holding", type: "u16", count: "", scale: "", uom: "", word_order: "", unit: "" }] })}>+ Datenpunkt</button>
+    <p class="small muted">Faktor = Umrechnung in die Einheit (z. B. 0,1 bei Zehntel-Werten). Alle Datenpunkte erscheinen mit Bezeichnung in der Geräteansicht und lassen sich als Kachel wählen.</p>
+
+    <h3 class="small" style="margin:14px 0 6px">Werte für die Anlage <span class="muted">(was das EMS für Bilanz und Regelung nutzt)</span></h3>
+    <div class="scroll"><table class="small"><thead><tr><th>Wert</th><th>Datenpunkt</th><th>Vorzeichen</th><th class="r">${hasScan ? "Ergebnis" : ""}</th></tr></thead><tbody>
+      ${keys.map(k => { const e = prof.values[k] || ""; const s = simple(e); const free = exprMode[k] || (e && !s);
+        const res = s && pointVals[s.key] != null && typeof pointVals[s.key] === "number" ? (s.neg ? -pointVals[s.key] : pointVals[s.key]) : null;
+        return html`<tr><td>${METRIC[k] || k}<div class="muted">${VALUE_HINT[k] || ""}</div></td>
+          <td>${free ? html`<input aria-label=${`Ausdruck ${k}`} style="width:220px" value=${e} placeholder="z. B. bezug - einspeisung" onInput=${ev => setVal(k, ev.target.value)} />
+              <button class="ghost small" onClick=${() => { setExprMode({ ...exprMode, [k]: false }); if (!simple(e)) setVal(k, ""); }}>Liste</button>`
+            : html`<select aria-label=${`Datenpunkt für ${k}`} value=${s?.key || ""} onChange=${ev => ev.target.value === "__expr" ? setExprMode({ ...exprMode, [k]: true }) : setVal(k, ev.target.value ? (s?.neg ? "-" : "") + ev.target.value : "")}>
+              <option value="">– nicht verwenden –</option>${prof.points.map(p => html`<option value=${p.key}>${p.label || p.key}</option>`)}<option value="__expr">Ausdruck …</option></select>`}</td>
+          <td>${!free && s && html`<label><input type="checkbox" checked=${s.neg} onChange=${ev => setVal(k, (ev.target.checked ? "-" : "") + s.key)} /> umkehren</label>`}</td>
+          <td class="r">${hasScan && res != null ? fmtScan(res) : ""}</td></tr>`; })}
+    </tbody></table></div>
+    <label class="small"><input type="checkbox" checked=${allValues} onChange=${e => setAllValues(e.target.checked)} /> alle Werte anzeigen</label>
+    <p class="small muted">Ausdrücke rechnen mit den Kurznamen, z. B. <code>bezug - einspeisung</code> oder <code>p_dc1 + p_dc2</code>. Ein Gerät mit eigenem Profil wird wie jedes neue Gerät nur gelesen.</p>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="primary" disabled=${busy || !prof.name.trim() || !prof.points.length} onClick=${save}>${prof.id ? "Profil speichern" : "Als neues Profil speichern"}</button>
+      ${prof.id && html`<button onClick=${() => onDevice(prof.id)}>Gerät mit diesem Profil anlegen</button>`}
+      <button class="ghost" onClick=${() => confirm("Profil-Editor leeren? Nicht gespeicherte Änderungen gehen verloren.") && setProf(null)}>Schließen</button>
+    </div>`;
+}
+
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
-  ["devices", "Geräte", "⚙", Devices, false], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
+  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["system", "System", "⛭", System, true],
   ["colors", "Farben", "◐", Colors, true, "system"],
 ];

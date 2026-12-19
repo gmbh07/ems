@@ -173,3 +173,5 @@ pre.log { max-height: 260px; overflow: auto; background: var(--surface-2); borde
 input[type=color] { width: 46px; height: 30px; padding: 2px; border-radius: 6px; cursor: pointer; }
 .colorbar { display: flex; height: 26px; border-radius: 4px; overflow: hidden; gap: 2px; margin: 6px 0; }
 .colorbar > div { flex: 1; }
+
+tr.hl td { background: color-mix(in srgb, var(--accent, #2563eb) 9%, transparent); }

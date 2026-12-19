@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 import secrets
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -387,6 +387,92 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def discovery_cancel():
         ems.discovery.cancel()
         return ems.discovery.status()
+
+    # ------------------------------------------------------------------ Modbus-Scanner und eigene Profile
+    @app.get("/api/scan", dependencies=[Depends(admin)])
+    async def scan_status():
+        return ems.scanner.status()
+
+    @app.get("/api/scan/results", dependencies=[Depends(admin)])
+    async def scan_results():
+        return {"results": ems.scanner.results(), **ems.scanner.status()}
+
+    @app.post("/api/scan", dependencies=[Depends(admin)])
+    async def scan_start(body: dict = Body(...)):
+        try:
+            ems.scanner.start(body, ems.profile_dirs)
+        except (ValueError, RuntimeError, TypeError) as exc:
+            raise _err(exc)
+        return ems.scanner.status()
+
+    @app.post("/api/scan/refresh", dependencies=[Depends(admin)])
+    async def scan_refresh():
+        try:
+            ems.scanner.refresh()
+        except (ValueError, RuntimeError) as exc:
+            raise _err(exc)
+        return ems.scanner.status()
+
+    @app.delete("/api/scan", dependencies=[Depends(admin)])
+    async def scan_cancel():
+        ems.scanner.cancel()
+        return ems.scanner.status()
+
+    @app.get("/api/profiles/custom", dependencies=[Depends(admin)])
+    def custom_profiles():
+        from .modbus_scan import list_custom
+        used = {}
+        for d in ems.devices_view(True):
+            used.setdefault(str(d.get("config", {}).get("driver") or "").split("@")[0], []).append(d["name"])
+        return [{**p, "used_by": used.get(p["id"], [])} for p in list_custom(ems.custom_profile_dir)]
+
+    @app.get("/api/profiles/{pid}", dependencies=[Depends(admin)])
+    def profile_detail(pid: str):
+        from .modbus_scan import get_profile
+        try:
+            return get_profile(pid, ems.profile_dirs)
+        except FileNotFoundError:
+            raise HTTPException(404, "Profil nicht gefunden")
+
+    @app.get("/api/profiles/{pid}/yaml", dependencies=[Depends(admin)])
+    def profile_yaml(pid: str):
+        from .drivers.profile_driver import find_profile
+        if not re.fullmatch(r"[a-z0-9_]{1,64}", pid):
+            raise HTTPException(404, "Profil nicht gefunden")
+        try:
+            path = find_profile(pid, ems.profile_dirs)
+        except FileNotFoundError:
+            raise HTTPException(404, "Profil nicht gefunden")
+        return Response(path.read_text(encoding="utf-8"), media_type="text/yaml; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{pid}.yaml"'})
+
+    @app.put("/api/profiles/custom", dependencies=[Depends(admin)])
+    def save_custom_profile(body: dict = Body(...)):
+        from .modbus_scan import build_profile, save_profile
+        try:
+            pid, prof = build_profile(body)
+            if body.get("new") and (ems.custom_profile_dir / f"{pid}.yaml").exists():
+                raise ValueError("Ein eigenes Profil mit diesem Namen gibt es schon – anderen Namen wählen "
+                                 "oder das bestehende bearbeiten")
+            save_profile(ems.custom_profile_dir, pid, prof)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise _err(exc)
+        except Exception as exc:
+            raise _err(ValueError(f"Profil ungültig: {exc}"))
+        return {"id": pid}
+
+    @app.delete("/api/profiles/custom/{pid}", dependencies=[Depends(admin)])
+    def delete_custom_profile(pid: str):
+        from .modbus_scan import delete_profile
+        users = [d["name"] for d in ems.devices_view(True)
+                 if str(d.get("config", {}).get("driver") or "").split("@")[0] == pid and not d.get("deleted_at")]
+        if users:
+            raise HTTPException(409, f"Profil wird noch verwendet von: {', '.join(users)}")
+        try:
+            delete_profile(ems.custom_profile_dir, pid)
+        except FileNotFoundError:
+            raise HTTPException(404, "Profil nicht gefunden")
+        return {"ok": True}
 
     # ------------------------------------------------------------------ Einstellungen
     @app.get("/api/settings", dependencies=[Depends(admin)])

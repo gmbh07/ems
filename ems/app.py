@@ -51,6 +51,8 @@ class EmsApp:
     def __init__(self, boot: Config, boot_raw: dict | None = None):
         self.boot = boot
         self.boot_raw = boot_raw or {}
+        from .modbus_scan import custom_dir
+        self.custom_profile_dir = custom_dir(boot.database)
         self.db = Database(boot.database)
         self.auth = Auth(self.db)
         self.pool = ConnectionPool()
@@ -62,7 +64,9 @@ class EmsApp:
         self.alerts = Alerts(self.db, self.notifier, lambda: self.cfg.notify)
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
-        self.discovery = Discovery(boot.profile_dirs, self.db)
+        from .modbus_scan import ModbusScanner
+        self.discovery = Discovery(self.profile_dirs, self.db)
+        self.scanner = ModbusScanner(lambda host, port: self.pool._conns.get((host, port)))
         from .market import MarketService
         from .prices import PriceService
         self.prices = PriceService(self.db, lambda: self.cfg.prices, lambda: self.cfg.site.timezone)
@@ -91,7 +95,8 @@ class EmsApp:
 
     @property
     def profile_dirs(self) -> list[str]:
-        return self.boot.profile_dirs
+        # eigene Profile aus dem Modbus-Scanner (Präfix „eigen_“, überdecken nie mitgelieferte)
+        return [*self.boot.profile_dirs, str(self.custom_profile_dir)]
 
     @property
     def api_key(self) -> str | None:

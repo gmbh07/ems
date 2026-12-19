@@ -549,6 +549,25 @@ MQTT (unter **System → MQTT** einschalten, `topic_prefix: ems`):
 | `ems/ha/site`, `ems/ha/device/<id>` | ← | Zustand als JSON (für Home Assistant, retained) |
 | `ems/ha/set/<vorgabe>` · `ems/ha/set/mode/<name>` · `ems/ha/device/<id>/mode` | → | Befehle aus Home Assistant (Vorgaben ohne Verfall) |
 
+## Modbus-Scanner (Geräte → Modbus-Scanner)
+
+Sucht in einem Gerät nach vorhandenen Registern – für unbekannte Geräte oder um bei bekannten Geräten weitere
+Werte zu finden. Nur lesend (FC 1–4).
+
+1. **Suche:** IP-Adresse, Port, Unit-IDs (z. B. `1, 3-5`) und Adressbereiche je Registerart angeben (Vorlagen für
+   übliche Bereiche). Meldet das Gerät für einen Block „ungültige Adresse“, wird der Block geteilt, bis die einzelnen
+   Register eingegrenzt sind („gründlich“, Standard; für sehr große Bereiche abschaltbar). Unit-IDs, die nicht
+   antworten, werden übersprungen. Fragt das EMS das Gerät schon ab, nutzt der Scanner dessen Verbindung mit.
+   Bekannte Geräte (Profilkennungen, SunSpec) und Texte im Gerät (Hersteller, Modell, Seriennummer) werden angezeigt.
+2. **Auswerten:** Tabelle mit Hex, u16, i16, Text und 32-Bit-Deutung (f32/u32/i32, Wortfolge wählbar).
+   „Werte neu lesen“ markiert veränderliche Register – meist Messwerte. Optional ein vorhandenes Profil zum Vergleich
+   einblenden; bekannte Adressen erscheinen dann mit Namen.
+3. **Profil erstellen:** Register auswählen, mit Datentyp übernehmen, benennen (Bezeichnung, Faktor, Einheit) und
+   den Werten der Anlage zuordnen (PV-Leistung, Netzleistung, Zählerstände …, Vorzeichen umkehrbar oder als Ausdruck).
+   Ein vorhandenes Profil kann als Vorlage dienen. Gespeicherte Profile liegen als YAML im Ordner `profiles` neben der
+   Datenbank (bleibt bei Updates erhalten, Präfix `eigen_`), erscheinen unter „Gerät hinzufügen“ und lassen sich
+   bearbeiten, als YAML herunterladen oder löschen. „Gerät anlegen“ öffnet den Assistenten mit Adresse und Unit-ID.
+
 ## Eigenes Geräteprofil
 
 YAML-Datei in `ems/profiles/` oder einem Verzeichnis aus `profile_dirs` (in `config.yaml`) anlegen. Danach steht

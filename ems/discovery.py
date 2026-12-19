@@ -299,28 +299,32 @@ class Discovery:
                              "name": name, "kind": kind, "detail": detail})
 
     # ------------------------------------------------------------------ Modbus
-    async def _modbus(self, host: str, port: int) -> None:
-        conn = ModbusConnection(host, port, timeout=1.5)
+    async def _modbus(self, host: str, port: int, conn: ModbusConnection | None = None) -> None:
+        """Bekannte Geräte an host:port erkennen. Mit übergebener Verbindung (Modbus-Scanner) werden die
+        Profilkennungen unabhängig vom Port geprüft und die Verbindung bleibt offen."""
+        own = conn is None
+        conn = conn or ModbusConnection(host, port, timeout=1.5)
         try:
             for unit in SUNSPEC_UNITS:
                 hit = await self._sunspec(conn, unit)
                 if hit:
                     self._add(host, port, unit, hit.get("driver", "sunspec"), hit["name"], hit["kind"],
                               hit["detail"])
-            if port == 502:
+            if port == 502 or not own:
                 if await self._shrdzm_probe(conn):
                     self._add(host, port, 1, "shrdzm_modbus", "SHRDZM Smartmeter-Modul (Modbus TCP)", "meter",
                               "SHRDZM")
                 for pid, prof in list_profiles(self.profile_dirs).items():
                     for probe in prof.get("discovery") or []:
-                        if int(probe.get("port", 502)) != port:
+                        if own and int(probe.get("port", 502)) != port:
                             continue
                         for unit in probe.get("unit_ids", [1]):
                             if await self._profile_probe(conn, unit, probe):
                                 self._add(host, port, unit, pid, prof.get("name", pid), prof.get("kind"),
                                           prof.get("vendor", ""))
         finally:
-            await conn.close()
+            if own:
+                await conn.close()
 
     async def _sunspec(self, conn: ModbusConnection, unit: int) -> dict | None:
         for base in SUNSPEC_BASES:
