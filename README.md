@@ -167,6 +167,12 @@ und je String Spannung, DC-Leistung und Temperatur aus der PV-Konfiguration. Mel
 Wechselrichter mit Konfigurationsfehler, Elemente ohne gültigen Wert – erscheinen in der Gerätekarte und als Ereignis
 (mit Benachrichtigung); verschwinden sie, wird „behoben“ eingetragen. Ein Fehlerprotokoll bietet die Local API nicht.
 
+**Übernahme-Assistent:** In der Gerätekarte „Aus smart1 übernehmen“ liest den smart1 einmal komplett aus und zeigt
+Geräteinfo, alle Sensoren/Zähler/Regelungen, die Zählerstände (heute, 30 Tage, Jahr) und die Wechselrichter der
+PV-Konfiguration. Für PV, Netz und Speicher wird eine Zuordnung aus den Namen der Elemente vorgeschlagen (prüfen,
+bei Bedarf ändern). Je Element lässt sich eine eigene Bezeichnung vergeben und wählen, ob das EMS es aufzeichnet
+(Verlauf, Alarme) und auf der Übersicht zeigt. „Übernehmen“ speichert das im Gerät – am smart1 wird nichts verändert.
+
 ### Fronius (Symo, GEN24 Plus)
 
 | | Symo / Primo / Eco (Datamanager) | Symo / Primo GEN24 Plus |

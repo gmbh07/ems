@@ -639,6 +639,7 @@ function Devices({ user }) {
   useEffect(() => { const p = sessionStorage.getItem("ems.addPreset"); if (!p || !admin) return; sessionStorage.removeItem("ems.addPreset");
     try { setEdit({ mode: "add", preset: JSON.parse(p) }); } catch { /* ungültig */ } }, []);
   const [del, setDel] = useState(null);
+  const [imp, setImp] = useState(null);      // smart1-Übernahme-Assistent
   const [collapsed, setCollapsed] = useState(() => { try { return JSON.parse(localStorage.getItem("ems.devgroups") || "{}"); } catch { return {}; } });
   const toggleGroup = (k) => setCollapsed(c => { const n = { ...c, [k]: !c[k] }; localStorage.setItem("ems.devgroups", JSON.stringify(n)); return n; });
   if (!list || !cat) return html`<p class="muted">Lade …</p>`;
@@ -689,11 +690,13 @@ function Devices({ user }) {
           ${Object.entries(live.info).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></details>`}
         ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
           <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
-          <button class="danger" onClick=${() => setDel(d)}>Entfernen</button></div>`}
+          <button class="danger" onClick=${() => setDel(d)}>Entfernen</button>
+          ${d.driver === "smart1_localapi" && d.enabled && html`<button onClick=${() => setImp(d)} title="Elemente, Zähler und Wechselrichter des smart1 auswählen und übernehmen">Aus smart1 übernehmen</button>`}</div>`}
       </div>`; })}</div>`}</section>`; })}
     ${archived.length > 0 && html`<div class="card" style="margin-top:16px"><h2>Archiv</h2><p class="muted small">Entfernte oder ersetzte Geräte. Ihre Messdaten bleiben in Statistik und Verlauf erhalten.</p>
       <table><thead><tr><th>Gerät</th><th>Typ</th><th>Entfernt am</th></tr></thead><tbody>${archived.map(d => html`<tr><td>${d.name}</td><td>${KIND[d.kind] || d.kind || "–"}</td><td>${fmtTs(d.deleted_at)}</td></tr>`)}</tbody></table></div>`}
     ${edit && html`<${DeviceWizard} ...${edit} catalog=${cat} devices=${active} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); reload(); }} />`}
+    ${imp && html`<${Smart1Import} dev=${imp} onClose=${() => setImp(null)} onSaved=${() => { setImp(null); reload(); }} />`}
     ${del && html`<${Dialog} title="Gerät entfernen" onClose=${() => setDel(null)} footer=${html`<button onClick=${() => setDel(null)}>Abbrechen</button><button class="danger" onClick=${remove}>Entfernen</button>`}>
       <p><strong>${del.name}</strong> wird aus der Regelung genommen.</p><p>${del.demo ? "Demo-Gerät: seine Demo-Daten werden ebenfalls gelöscht." : "Die bisher aufgezeichneten Messdaten bleiben im Archiv und in der Gesamtstatistik erhalten."}</p>
       <p class="muted small">Soll ein defektes Gerät getauscht werden, besser „Ersetzen“ verwenden – dann läuft die Statistik nahtlos weiter.</p></${Dialog}>`}`;
@@ -835,6 +838,82 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
             <td><input type="checkbox" aria-label="auf Übersicht" checked=${!!sc.dashboard} onChange=${e => onField(`sensors.${k}`, { record: true, ...sc, dashboard: e.target.checked })} /></td>
             <td><input type="checkbox" aria-label="aufzeichnen" checked=${sc.record ?? ["temperature", "battery_soc"].includes(k)} onChange=${e => onField(`sensors.${k}`, { ...sc, record: e.target.checked })} /></td></tr>`; })}
         </tbody></table>`}`}
+  </${Dialog}>`;
+}
+
+// smart1 Local API: Übernahme-Assistent – Geräteinfo, Zuordnung PV/Netz/Speicher, Auswahl der aufzuzeichnenden Werte
+const S1_MAP = [["item_pv", "PV-Leistung", "W"], ["item_import", "Netzbezug", "W"], ["item_export", "Einspeisung", "W"],
+  ["item_charge", "Speicher-Ladeleistung", "W"], ["item_discharge", "Speicher-Entladeleistung", "W"], ["item_soc", "Ladestand (SOC)", "%"]];
+const S1_POWER = ["w", "kw", "mw"];
+const S1_INFO = { FullVersion: "Firmware", Version: "Firmware (kurz)", VersionReleaseDate: "Firmware-Datum", SerialNumber: "Seriennummer", HardwareRevision: "Hardware", ProductionDate: "Produktionsdatum", SystemStatus: "Systemstatus", SystemStatusCode: "Systemstatus-Code", Watchdog: "Watchdog" };
+const S1_TYPE = { counter: "Zähler", regulation: "Regelung", sensor: "Sensor", onewire: "Temperaturfühler", input: "Eingang", calculation: "Berechnung", virtual: "virtuell" };
+function Smart1Import({ dev, onClose, onSaved }) {
+  const [inv, setInv] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
+  const [opts, setOpts] = useState({}), [sel, setSel] = useState({}), [q, setQ] = useState("");
+  const load = async () => {
+    setErr(null); setInv(null);
+    try {
+      const r = await api(`/api/devices/${dev.id}/smart1/inventory`);
+      setInv(r); setSel({ ...r.sensors });
+      setOpts({ ...r.suggest, use_pv: r.options.use_pv ?? true, use_battery: r.options.use_battery ?? true });
+    } catch (e) { setErr(e.message); }
+  };
+  useEffect(() => { load(); }, []);
+  const upd = (k, patch, unit) => setSel(s => ({ ...s, [k]: { record: false, dashboard: false, label: null, unit: unit || null, ...s[k], ...patch } }));
+  const setMany = (keys, rec) => setSel(s => { const n = { ...s }; keys.forEach(([k, u]) => { n[k] = { dashboard: false, label: null, unit: u || null, ...n[k], record: rec }; }); return n; });
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api(`/api/devices/${dev.id}/smart1/apply`, { method: "POST", body: { options: opts, sensors: sel } });
+      toast(`Übernommen – ${r.recorded} Werte werden aufgezeichnet`); onSaved();
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const num = (v, u) => v == null ? "–" : `${Number(v).toLocaleString("de-AT", { maximumFractionDigits: 2 })}${u ? ` ${u}` : ""}`;
+  const match = (it) => !q || it.name.toLowerCase().includes(q.toLowerCase()) || (it.type || "").toLowerCase().includes(q.toLowerCase());
+  const rows = (list) => list.filter(match).map(it => { const sc = sel[it.key] || {};
+    return html`<tr><td>${it.name}${!it.valid && html` <span class="muted small">(ungültig)</span>`}</td><td class="muted small">${S1_TYPE[(it.type || "").toLowerCase()] || it.type || ""}</td>
+      <td class="r">${num(it.value, it.unit)}</td>
+      <td><input aria-label=${`Bezeichnung ${it.name}`} value=${sc.label || ""} placeholder=${it.name} onInput=${e => upd(it.key, { label: e.target.value || null }, it.unit)} /></td>
+      <td><input type="checkbox" aria-label=${`${it.name} aufzeichnen`} checked=${!!sc.record} onChange=${e => upd(it.key, { record: e.target.checked }, it.unit)} /></td>
+      <td><input type="checkbox" aria-label=${`${it.name} auf Übersicht`} checked=${!!sc.dashboard} onChange=${e => upd(it.key, { dashboard: e.target.checked }, it.unit)} /></td></tr>`; });
+  const head = html`<thead><tr><th>Element</th><th>Art</th><th class="r">Aktuell</th><th>Bezeichnung im EMS</th><th>Aufzeichnen</th><th>Übersicht</th></tr></thead>`;
+  const nRec = Object.values(sel).filter(s => s.record).length;
+  return html`<${Dialog} title=${`Aus smart1 übernehmen – ${dev.name}`} onClose=${onClose} footer=${inv && html`
+      <span class="muted small">${nRec} aufgezeichnet</span><span style="flex:1"></span>
+      <button onClick=${onClose}>Abbrechen</button><button class="primary" disabled=${busy} onClick=${save}>Übernehmen</button>`}>
+    ${!inv && !err && html`<p class="muted">Lese den smart1 aus (Geräteinfo, Elemente, Zähler, Wechselrichter) …</p>`}
+    ${err && html`<div class="alert err">${err}</div><p class="muted small">Prüfe Adresse, Port 20000 und das Local-API-Passwort (Unlock Key) unter „Bearbeiten“.</p><button onClick=${load}>Erneut versuchen</button>`}
+    ${inv && html`
+      <p class="muted small">Nur lesend: am smart1 wird nichts verändert. Übernommen werden die Zuordnung für die Anlage und die Werte, die das EMS aufzeichnen bzw. auf der Übersicht zeigen soll.</p>
+      ${Object.keys(inv.info).length > 0 && html`<details open><summary><strong>Geräteinfo</strong></summary><dl class="kv" style="margin:6px 0 10px">
+        ${Object.entries(inv.info).map(([k, v]) => html`<dt>${S1_INFO[k] || k}</dt><dd>${String(v)}</dd>`)}</dl></details>`}
+      <h3>Zuordnung für die Anlage</h3>
+      <p class="muted small">Vorschlag aus den Namen der smart1-Elemente – bitte prüfen. „nicht verwenden“, wenn es den Wert nicht gibt oder das Gerät schon direkt eingebunden ist.</p>
+      <div class="fields">
+        ${S1_MAP.map(([k, lbl, u]) => { const cands = inv.items.filter(i => u === "%" ? i.unit.trim() === "%" : S1_POWER.includes(i.unit.trim().toLowerCase()));
+          const cur = opts[k] ?? "-"; const known = cur === "-" || cands.some(c => c.name === cur);
+          return html`<label class="f"><span>${lbl}</span><select value=${cur} onChange=${e => setOpts(o => ({ ...o, [k]: e.target.value }))}>
+            <option value="-">– nicht verwenden –</option>${!known && html`<option value=${cur}>${cur} (nicht gefunden)</option>`}
+            ${cands.map(c => html`<option value=${c.name}>${c.name} (${num(c.value, c.unit)})</option>`)}</select></label>`; })}
+        <label class="f"><span><input type="checkbox" checked=${!!opts.use_pv} onChange=${e => setOpts(o => ({ ...o, use_pv: e.target.checked }))} /> PV übernehmen</span><span class="help">aus, wenn die Wechselrichter schon eigene Geräte im EMS sind</span></label>
+        <label class="f"><span><input type="checkbox" checked=${!!opts.use_battery} onChange=${e => setOpts(o => ({ ...o, use_battery: e.target.checked }))} /> Speicher übernehmen</span><span class="help">aus, wenn der Speicher schon ein eigenes Gerät im EMS ist</span></label>
+      </div>
+      <h3>Werte übernehmen</h3>
+      <div class="row" style="margin-bottom:8px;flex-wrap:wrap"><input type="search" aria-label="Elemente filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:220px" />
+        <button class="small" onClick=${() => setMany(inv.items.filter(i => i.valid).map(i => [i.key, i.unit]), true)}>alle Messwerte aufzeichnen</button>
+        ${inv.totals.length > 0 && html`<button class="small" onClick=${() => setMany(inv.totals.filter(t => t.key.endsWith("_heute")).map(t => [t.key, t.unit]), true)}>Tageswerte aufzeichnen</button>`}
+        <button class="small ghost" onClick=${() => setMany([...inv.items, ...inv.totals].map(i => [i.key, i.unit]), false)}>keine</button></div>
+      <h4 style="margin:10px 0 4px">Sensoren, Zähler und Regelungen (${inv.items.length})</h4>
+      <div style="overflow-x:auto"><table>${head}<tbody>${rows(inv.items)}</tbody></table></div>
+      ${inv.totals.length > 0 && html`<h4 style="margin:14px 0 4px">Zählerstände (heute, 30 Tage, Jahr)</h4>
+        <div style="overflow-x:auto"><table>${head}<tbody>${rows(inv.totals)}</tbody></table></div>`}
+      ${inv.inverters.length > 0 && html`<h4 style="margin:14px 0 4px">Wechselrichter aus der PV-Konfiguration</h4>
+        <table><thead><tr><th>Wechselrichter</th><th class="r">Strings</th><th class="r">AC-Leistung</th><th>Status</th><th>Leistung und Strings aufzeichnen</th></tr></thead><tbody>
+        ${inv.inverters.map(w => { const on = w.keys.every(k => sel[k]?.record);
+          return html`<tr><td>${w.name}</td><td class="r">${w.strings}</td><td class="r">${num(w.pac, "W")}</td>
+            <td class="small">${[w.configured && `Konfiguration: ${w.configured}`, w.monitoring && `Überwachung: ${w.monitoring}`].filter(Boolean).join(" · ") || "–"}</td>
+            <td><input type="checkbox" aria-label=${`${w.name} aufzeichnen`} checked=${on} onChange=${e => setMany(w.keys.map(k => [k, "W"]), e.target.checked)} /></td></tr>`; })}</tbody></table>`}
+      ${inv.unsupported.length > 0 && html`<p class="muted small" style="margin-top:10px">Von dieser Firmware nicht unterstützt: ${inv.unsupported.join(", ")}</p>`}`}
   </${Dialog}>`;
 }
 

@@ -356,3 +356,44 @@ async def test_inactive_device_gets_no_setpoints():
     d.cfg.control.active = False                       # gesperrt: laufende Vorgabe wird freigegeben
     await d.apply_battery(1500, 0, 0)
     assert d.driver.calls == [("battery_power", {"watts": 2000}), ("battery_power", None)]
+
+
+async def test_smart1_import_assistant(client, ems):
+    import xmlrpc.client
+
+    def handler(request):
+        _, method = xmlrpc.client.loads(request.content)
+        reply = {"getDeviceInfo": {"FullVersion": "1.21.3"},
+                 "getAllCurrentLinearValues": {"a": {"Key": "sensor_1", "Name": "PV gesamt", "Current_Value": "800",
+                                                     "Unit": "W", "Valid": True},
+                                               "b": {"Key": "onewire_2", "Name": "Boiler", "Current_Value": "55",
+                                                     "Unit": "°C", "Valid": True}}}.get(method)
+        res = {"ErrorCode": 0, "Reply": reply} if reply else {"ErrorCode": 1, "ErrorString": "unknown"}
+        return httpx.Response(200, content=xmlrpc.client.dumps((res,), methodresponse=True).encode())
+
+    await login_admin(client)
+    cfg = {"name": "smart1", "driver": "smart1_localapi", "host": "127.0.0.1", "port": 1,
+           "options": {"password": "x"}}
+    dev_id = (await client.post("/api/devices", json={"config": cfg}, headers=H)).json()["id"]
+    rt = ems._runtime(dev_id)
+    rt.driver.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    r = await client.get(f"/api/devices/{dev_id}/smart1/inventory", headers=H)
+    assert r.status_code == 200, r.text
+    inv = r.json()
+    assert inv["info"]["FullVersion"] == "1.21.3" and inv["suggest"]["item_pv"] == "PV gesamt"
+    assert [i["key"] for i in inv["items"]] == ["sensor_1", "onewire_2"]
+    body = {"options": {**inv["suggest"], "use_battery": False, "password": "darf nicht"},
+            "sensors": {"onewire_2": {"label": "Boiler oben", "unit": "°C", "record": True, "dashboard": True},
+                        "sensor_1": {"record": False, "dashboard": False}}}
+    r = await client.post(f"/api/devices/{dev_id}/smart1/apply", json=body, headers=H)
+    assert r.status_code == 200 and r.json()["recorded"] == 1
+    c = ems.db.get_device(dev_id)["config"]
+    assert c["options"]["password"] == "x" and c["options"]["use_battery"] is False
+    assert c["options"]["item_soc"] == "-" and c["sensors"]["onewire_2"]["label"] == "Boiler oben"
+    assert "sensor_1" not in c["sensors"]
+    bad = await client.post(f"/api/devices/{dev_id}/smart1/apply", json={"sensors": {"x y": {}}}, headers=H)
+    assert bad.status_code == 400
+    # anderes Gerät: kein Assistent
+    other = (await client.post("/api/devices", json={"config": {"name": "z", "driver": "eastron_sdm630",
+                                                                "host": "127.0.0.1", "port": 1}}, headers=H)).json()["id"]
+    assert (await client.get(f"/api/devices/{other}/smart1/inventory", headers=H)).status_code == 400

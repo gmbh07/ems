@@ -479,6 +479,98 @@ class Smart1LocalApi(HttpDriver):
     async def device_info(self) -> dict:
         return await self.call("getDeviceInfo")
 
+    # Stichwörter für den Zuordnungsvorschlag im Übernahme-Assistenten (normalisierte Namen)
+    _GUESS = {
+        "item_pv": (("pv", "photovoltaik", "solar", "erzeugung"), ("speicher", "batterie", "akku")),
+        "item_import": (("bezug", "import", "netzbezug"), ("speicher", "batterie", "akku")),
+        "item_export": (("einspeis", "export", "lieferung"), ("speicher", "batterie", "akku")),
+        "item_charge": (("ladeleistung", "laden", "ladung", "charge"), ("entlad", "discharge")),
+        "item_discharge": (("entladeleistung", "entlad", "discharge"), ()),
+        "item_soc": (("soc", "ladestand", "ladezustand"), ()),
+    }
+
+    def _suggest(self, items: list[dict]) -> dict[str, str]:
+        """Vorschlag für die Elemente von PV, Netz und Speicher (Name des smart1-Elements oder "-")."""
+        names = {_norm(i["name"]): i for i in items}
+        out: dict[str, str] = {}
+        for opt, (want, avoid) in self._GUESS.items():
+            cur = str(self.options.get(opt) or "").strip()
+            if cur == "-" or (cur and _norm(cur) in names):
+                out[opt] = cur                                 # bisherige Einstellung passt
+                continue
+            if _norm(SMART1_MAP[opt]) in names:
+                out[opt] = names[_norm(SMART1_MAP[opt])]["name"]
+                continue
+            power = opt != "item_soc"
+            cands = []
+            for it in items:
+                n, unit = _norm(it["name"]), it["unit"].strip().lower()
+                if power and unit not in _UNIT_FACTOR or not power and unit != "%":
+                    continue
+                if not any(w in n for w in want) or any(w in n for w in avoid):
+                    continue
+                if opt in ("item_charge", "item_discharge", "item_soc") and not any(
+                        w in n for w in ("speicher", "batterie", "akku", "soc", "bat")):
+                    continue
+                cands.append((("gesamt" in n or "summe" in n or "total" in n) * -1, len(n), it["name"]))
+            out[opt] = sorted(cands)[0][2] if cands else "-"
+        return out
+
+    async def inventory(self) -> dict:
+        """Bestandsaufnahme für den Übernahme-Assistenten: Geräteinfo, alle Elemente, Wechselrichter, Vorschlag.
+
+        Nur lesende Aufrufe. Die Schlüssel der Elemente entsprechen denen der Rohwerte (für Sensoren)."""
+        dev = await self.call("getDeviceInfo")
+        reply = await self.call("getAllCurrentLinearValues")
+        lin = await self._optional("getLinearDevices")
+        pvc = await self._optional("getPhotovoltaicConfiguration")
+        info = {str(k): v for k, v in (dev or {}).items() if isinstance(v, (str, int, float)) and v != ""}
+        lin_by = {}
+        if isinstance(lin, dict):
+            for key, it in lin.items():
+                if isinstance(it, dict):
+                    lin_by[str(it.get("Key") or key)] = it
+        items, totals = [], []
+        for key, item in (reply or {}).items():
+            if not isinstance(item, dict):
+                continue
+            ident = str(item.get("Key") or key)
+            k = re.sub(r"[^A-Za-z0-9_]+", "_", ident)[:64]
+            name = str(item.get("Name") or k)[:60]
+            unit = str(item.get("Unit") or "")[:12]
+            ld = lin_by.get(ident) or {}
+            typ = str(ld.get("LinearType") or item.get("LinearType") or "").strip()
+            items.append({"key": k, "name": name, "unit": unit, "type": typ,
+                          "value": _num(item.get("Current_Value")) if self._flag(item.get("Valid")) else None,
+                          "valid": self._flag(item.get("Valid"))})
+            if ld.get("Unit_Time_Add"):                      # Energiezähler: Tages-/30-Tage-/Jahreswerte
+                e_unit = f"{ld.get('Unit') or ''}{ld.get('Unit_Time_Add') or ''}"
+                for fld, suffix, lbl in (("Today_Usage", "heute", "heute"), ("30Day_Usage", "30t", "30 Tage"),
+                                         ("Year_Usage", "jahr", "Jahr")):
+                    v = _num(ld.get(fld))
+                    if v is not None:
+                        totals.append({"key": re.sub(r"[^A-Za-z0-9_]+", "_", f"{ident}_{suffix}")[:64],
+                                       "name": f"{name} {lbl}"[:60], "unit": e_unit[:12], "type": "Zähler",
+                                       "value": v, "valid": True, "parent": k})
+        inverters = []
+        invs = (pvc or {}).get("Inverters") if isinstance(pvc, dict) else None
+        if isinstance(invs, dict):
+            for key, inv in invs.items():
+                if not isinstance(inv, dict):
+                    continue
+                strings = [v for k2, v in inv.items() if str(k2).startswith("String_") and isinstance(v, dict)]
+                safe = re.sub(r"[^A-Za-z0-9_]+", "_", str(key))
+                inverters.append({
+                    "key": safe, "name": str(inv.get("desc") or key)[:60],
+                    "configured": str(inv.get("Configured") or ""), "monitoring": str(inv.get("Monitoring") or ""),
+                    "strings": len(strings),
+                    "pac": sum(_num(x.get("PAC")) or 0.0 for x in strings),
+                    "keys": [f"{safe}_pac", f"{safe}_pdc"]
+                            + [f"{safe}_s{x.get('StringID')}_pdc" for x in strings if x.get("StringID") is not None]})
+        return {"info": info, "items": items, "totals": totals, "inverters": inverters,
+                "suggest": self._suggest(items),
+                "unsupported": sorted(self._unsupported)}
+
     async def _optional(self, method: str):
         """Aufruf, den ältere Firmware evtl. nicht kennt – Fehler werden gemerkt und nicht wiederholt."""
         if method in self._unsupported:

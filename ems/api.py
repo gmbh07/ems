@@ -317,6 +317,60 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise _err(exc)
         return {"ok": True}
 
+    # smart1 Local API: Übernahme-Assistent (Bestandsaufnahme lesen, Auswahl ins Gerät übernehmen)
+    def _smart1_runtime(dev_id: str):
+        rt = ems._runtime(dev_id)
+        if rt is None:
+            raise HTTPException(404, "Gerät nicht gefunden oder deaktiviert")
+        if not hasattr(rt.driver, "inventory"):
+            raise HTTPException(400, "Nur für smart1 mit Local API (Port 20000)")
+        return rt
+
+    @app.get("/api/devices/{dev_id}/smart1/inventory", dependencies=[Depends(admin)])
+    async def smart1_inventory(dev_id: str):
+        rt = _smart1_runtime(dev_id)
+        try:
+            inv = await rt.driver.inventory()
+        except Exception as exc:                          # noqa: BLE001 – Verbindungs-/Passwortfehler anzeigen
+            raise HTTPException(502, f"smart1 nicht erreichbar: {str(exc)[:160] or type(exc).__name__}")
+        return {**inv, "options": {k: rt.cfg.options.get(k) for k in
+                                   ("item_pv", "item_import", "item_export", "item_charge", "item_discharge",
+                                    "item_soc", "use_pv", "use_battery")},
+                "sensors": {k: v.model_dump() for k, v in rt.cfg.sensors.items()}}
+
+    @app.post("/api/devices/{dev_id}/smart1/apply", dependencies=[Depends(admin)])
+    async def smart1_apply(dev_id: str, body: dict):
+        _smart1_runtime(dev_id)
+        row = ems.db.get_device(dev_id)
+        cfg = dict(row["config"])
+        opts = dict(cfg.get("options") or {})
+        for k, v in (body.get("options") or {}).items():
+            if k in ("use_pv", "use_battery"):
+                opts[k] = bool(v)
+            elif k.startswith("item_") and k in ("item_pv", "item_import", "item_export", "item_charge",
+                                                  "item_discharge", "item_soc"):
+                opts[k] = str(v or "").strip()[:60]
+        sensors = dict(cfg.get("sensors") or {})
+        for k, sc in (body.get("sensors") or {}).items():
+            if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", str(k)) or not isinstance(sc, dict):
+                raise HTTPException(400, f"Ungültiger Schlüssel: {str(k)[:40]}")
+            label = str(sc.get("label") or "").strip()[:60] or None
+            entry = {"label": label, "unit": (str(sc.get("unit") or "").strip()[:12] or None),
+                     "record": bool(sc.get("record")), "dashboard": bool(sc.get("dashboard"))}
+            if not entry["record"] and not entry["dashboard"] and not label:
+                sensors.pop(k, None)                      # nichts gewählt: Eintrag entfernen
+            else:
+                sensors[k] = entry
+        cfg["options"], cfg["sensors"] = opts, sensors
+        try:
+            await ems.update_device(dev_id, cfg)
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        n = sum(1 for s in sensors.values() if s.get("record"))
+        ems.alerts.event("info", f"smart1-Übernahme: {cfg.get('name') or dev_id}",
+                         f"{n} Werte werden aufgezeichnet", dev_id, notify=False)
+        return {"ok": True, "recorded": n}
+
     @app.post("/api/devices/test", dependencies=[Depends(admin)])
     async def test_device(body: DeviceIn):
         """Verbindung prüfen: Gerät einmal lesen, ohne es anzulegen."""

@@ -485,3 +485,56 @@ async def test_smart1_localapi_xmlrpc():
     with pytest.raises(RuntimeError, match="wrong password"):
         await drv.read()
     await drv.close()
+
+
+async def test_smart1_localapi_inventory_and_suggestion():
+    """Übernahme-Assistent: alle Elemente, Zählerstände, Wechselrichter und Zuordnungsvorschlag (andere Namen)."""
+    import xmlrpc.client
+
+    import httpx
+
+    from ems.drivers.http_drivers import Smart1LocalApi
+
+    def it(key, name, val, unit, valid=True):
+        return {"Key": key, "Name": name, "Current_Value": val, "Unit": unit, "Valid": valid}
+
+    replies = {
+        "getAllCurrentLinearValues": {
+            "c1": it("counter_1", "Netz Bezug", "300", "W"), "c2": it("counter_2", "Netz Einspeisung", "0", "W"),
+            "s3": it("sensor_3", "PV Dach Süd", "1,2", "kW"), "s4": it("sensor_4", "Photovoltaik Summe", "2,5", "kW"),
+            "s5": it("sensor_5", "Batterie Laden", "500", "W"), "s6": it("sensor_6", "Batterie Entladen", "0", "W"),
+            "s7": it("sensor_7", "Batterie Ladestand", "55", "%"), "o8": it("onewire_8", "Puffer", "61", "°C"),
+            "r9": it("regulation_9", "Heizstab", "0", "%")},
+        "getDeviceInfo": {"FullVersion": "1.21.3", "SerialNumber": "S0000-00002", "SystemStatus": "info"},
+        "getLinearDevices": {
+            "counter_1": {"Key": "counter_1", "Name": "Netz Bezug", "LinearType": "counter", "Unit": "W",
+                          "Unit_Time_Add": "h", "Today_Usage": "2100", "30Day_Usage": "61000", "Year_Usage": "900000"},
+            "regulation_9": {"Key": "regulation_9", "Name": "Heizstab", "LinearType": "regulation", "Unit": "%"}},
+    }
+
+    def handler(request):
+        _, method = xmlrpc.client.loads(request.content)
+        res = ({"ErrorCode": 0, "Reply": replies[method]} if method in replies
+               else {"ErrorCode": 1, "ErrorString": "unknown method"})
+        return httpx.Response(200, content=xmlrpc.client.dumps((res,), methodresponse=True).encode(),
+                              headers={"Content-Type": "text/xml"})
+
+    drv = Smart1LocalApi("127.0.0.1", 20000, {"password": "x", "item_export": "-"})
+    drv.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    inv = await drv.inventory()
+    assert inv["info"]["FullVersion"] == "1.21.3"
+    keys = {i["key"]: i for i in inv["items"]}
+    assert keys["counter_1"]["type"] == "counter" and keys["regulation_9"]["type"] == "regulation"
+    assert keys["sensor_3"]["value"] == pytest.approx(1.2) and keys["onewire_8"]["unit"] == "°C"
+    assert {t["key"]: t["value"] for t in inv["totals"]} == {"counter_1_heute": 2100, "counter_1_30t": 61000,
+                                                             "counter_1_jahr": 900000}
+    assert inv["inverters"] == [] and inv["unsupported"] == ["getPhotovoltaicConfiguration"]
+    s = inv["suggest"]
+    assert s["item_pv"] == "Photovoltaik Summe"                 # Summe vor einzelner Dachfläche
+    assert s["item_import"] == "Netz Bezug" and s["item_export"] == "-"   # „-“ bleibt
+    assert s["item_charge"] == "Batterie Laden" and s["item_discharge"] == "Batterie Entladen"
+    assert s["item_soc"] == "Batterie Ladestand"
+    # Schlüssel der Zählerstände = Rohwerte, die der Treiber beim Lesen liefert
+    await drv.read()
+    assert all(t["key"] in drv.last for t in inv["totals"])
+    await drv.close()
