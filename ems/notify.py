@@ -131,8 +131,29 @@ class Alerts:
         if notify:
             self.notifier.send(title, message or title, level)
 
+    def _device_messages(self, devices) -> None:
+        """Neue Warn-/Fehlermeldungen eines Geräts als Ereignis melden, verschwundene als aufgehoben."""
+        seen = getattr(self, "_dev_msgs", None)
+        if seen is None:
+            seen = self._dev_msgs = {}
+        for d in devices:
+            cur = {(m.get("level"), str(m.get("text"))) for m in (getattr(d.driver, "messages", None) or [])
+                   if m.get("level") in ("warn", "error")}
+            old = seen.get(d.id)
+            seen[d.id] = cur
+            if old is None and not cur:
+                continue
+            for level, text in sorted(cur - (old or set())):
+                self.event("error" if level == "error" else "alarm", f"{d.name}: {text}", "Meldung des Geräts", d.id)
+            for level, text in sorted((old or set()) - cur):
+                self.event("info", f"{d.name}: behoben – {text}", "Meldung des Geräts", d.id, notify=False)
+
     def hook(self, ctrl, dt: float) -> None:
         now = time.time()
+        try:
+            self._device_messages(ctrl.devices)
+        except Exception:                                   # pragma: no cover
+            log.exception("Gerätemeldungen auswerten fehlgeschlagen")
         by_id = {d.id: d for d in ctrl.devices}
         for r in self.rules:
             if not r["enabled"]:

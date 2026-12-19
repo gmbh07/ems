@@ -53,6 +53,8 @@ class Driver(ABC):
         self.options = options or {}
         self.capabilities: set[str] = set()
         self.last: dict = {}    # letzte gelesene Werte (kanonisch + Rohpunkte)
+        self.info: dict[str, str] = {}          # Geräteangaben (Firmware, Seriennummer, Status …)
+        self.messages: list[dict] = []          # aktuelle Meldungen des Geräts: {level: info|warn|error, text}
         self.supports_phase_switch = False
         self.battery_modes: tuple[int, ...] = ()  # für battery_mode: unterstützte Betriebsarten
 

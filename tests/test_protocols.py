@@ -433,10 +433,24 @@ async def test_smart1_localapi_xmlrpc():
     def handler(request):
         params, method = xmlrpc.client.loads(request.content)
         seen.append((method, params))
+        replies = {
+            "getAllCurrentLinearValues": items(),
+            "getDeviceInfo": {"FullVersion": "1.20.15", "SerialNumber": "S0000-00001", "SystemStatus": "warning",
+                              "SystemStatusCode": 20, "Watchdog": "Non-Existing"},
+            "getLinearDevices": {
+                "counter_1": {"Key": "counter_1", "Name": "Bezug", "LinearType": "counter", "Unit": "W",
+                              "Unit_Time_Add": "h", "Today_Usage": "1500", "30Day_Usage": "45000", "Year_Usage": "0"},
+                "regulation_9": {"Key": "regulation_9", "Name": "Relais", "LinearType": "regulation", "Unit": "%",
+                                 "Unit_Time_Add": "", "SwitchState": "100", "SwitchMode": "1"}},
+            "getPhotovoltaicConfiguration": {"Inverters": {"Inverter_B1_A1": {
+                "desc": "WR 1", "Configured": "error", "Monitoring": "on",
+                "String_1": {"StringID": 1, "PAC": 1000, "PDC": 1100, "UDC": 480, "Temperature": 40},
+                "String_2": {"StringID": 2, "PAC": 900, "PDC": 1000, "UDC": 470, "Temperature": 0}}}},
+        }
         if params[0] != "geheim":
             res = {"ErrorCode": 3, "ErrorString": "wrong password", "Reply": {}}
         else:
-            res = {"ErrorCode": 0, "ErrorString": "", "Reply": items()}
+            res = {"ErrorCode": 0, "ErrorString": "", "Reply": replies[method]}
         body = xmlrpc.client.dumps((res,), methodresponse=True, encoding="iso-8859-1")
         return httpx.Response(200, content=body.encode("iso-8859-1"), headers={"Content-Type": "text/xml"})
 
@@ -444,11 +458,23 @@ async def test_smart1_localapi_xmlrpc():
     drv = Smart1LocalApi("127.0.0.1", 20000, {"password": "geheim"})
     drv.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     v = await drv.read()
-    assert seen[-1] == ("getAllCurrentLinearValues", ("geheim",))
+    assert ("getAllCurrentLinearValues", ("geheim",)) in seen
+    # Geräteangaben, Tages-/Jahreswerte, Schaltzustand, Wechselrichter und Meldungen
+    assert drv.info["Firmware"] == "1.20.15" and drv.info["Systemstatus"] == "warning (Code 20)"
+    assert drv.last["counter_1_heute"] == 1500 and drv.point_meta["counter_1_heute"] == {"label": "Bezug heute", "unit": "Wh"}
+    assert drv.last["regulation_9_schaltzustand"] == 100
+    assert drv.last["Inverter_B1_A1_pac"] == 1900 and drv.last["Inverter_B1_A1_s1_udc"] == 480
+    assert drv.last["pv_wechselrichter_summe"] == 1900 and "Inverter_B1_A1_s2_temp" not in drv.last
+    texts = [m["text"] for m in drv.messages]
+    assert any("Systemstatus" in t for t in texts) and any("WR 1" in t for t in texts)
+    assert any("defekt" in t for t in texts)                          # Element ohne gültigen Wert
+    n_calls = len(seen)
+    await drv.read()
+    assert len(seen) == n_calls + 1                                  # Details nur alle 60 s
     assert v["pv_power"] == pytest.approx(3500) and v["grid_power"] == pytest.approx(120)
     assert v["battery_power"] == pytest.approx(1000) and v["battery_soc"] == pytest.approx(71.5)
     assert v["ac_power"] == pytest.approx(2500)
-    assert v["onewire_7"] == pytest.approx(40.8125) and v["onewire_8"] is None
+    assert drv.last["onewire_7"] == pytest.approx(40.8125) and drv.last["onewire_8"] is None
     assert drv.point_meta["onewire_7"] == {"label": "Boiler oben", "unit": "°C"}
     # Speicher nicht übernehmen, PV über anderen Namen (Groß-/Kleinschreibung egal)
     drv.options.update({"use_battery": False, "item_pv": "pv GESAMT", "item_export": "-", "item_import": ""})

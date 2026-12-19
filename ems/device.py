@@ -273,6 +273,8 @@ class Device:
             "values": self.state.values,
             "raw": raw,
             "raw_meta": getattr(self.driver, "point_meta", {}),
+            "info": getattr(self.driver, "info", {}) or {},
+            "messages": getattr(self.driver, "messages", []) or [],
             "flex": self.flex,
             "sensors": {k: v.model_dump() for k, v in self.cfg.sensors.items()},
             "setpoints": {

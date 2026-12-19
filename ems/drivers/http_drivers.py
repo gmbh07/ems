@@ -386,9 +386,16 @@ class Smart1LocalApi(HttpDriver):
     kind = "ems"
     verified = False
 
+    DETAIL_S = 60.0          # Geräteinfo, Tages-/Jahreswerte und PV-Konfiguration seltener abfragen
+
     def __init__(self, host, port=20000, options=None):
         super().__init__(host, port, options)
         self.point_meta: dict[str, dict] = {}
+        self._detail_at = 0.0
+        self._detail_raw: dict[str, float | None] = {}
+        self._detail_meta: dict[str, dict] = {}
+        self._detail_msgs: list[dict] = []
+        self._unsupported: set[str] = set()
 
     async def call(self, method: str, *args):
         body = xmlrpc.client.dumps((str(self.options.get("password") or ""), *args), method)
@@ -430,7 +437,16 @@ class Smart1LocalApi(HttpDriver):
             for ident in (item.get("Name"), item.get("Key"), key):
                 if ident:
                     by_name.setdefault(_norm(ident), (val, unit))
+        await self._details()
+        invalid = [meta[k]["label"] for k, v in raw.items() if v is None]
+        raw.update(self._detail_raw)
+        meta.update(self._detail_meta)
         self.point_meta = meta
+        msgs = list(self._detail_msgs)
+        if invalid:
+            msgs.append({"level": "warn", "text": "Kein gültiger Wert: " + ", ".join(sorted(invalid)[:8])
+                         + (f" und {len(invalid) - 8} weitere" if len(invalid) > 8 else "")})
+        self.messages = msgs
 
         def pick(opt: str) -> float | None:
             name = self.options.get(opt)
@@ -445,7 +461,7 @@ class Smart1LocalApi(HttpDriver):
         use_bat = self._flag(self.options.get("use_battery"))
         pv, imp, exp = pick("item_pv"), pick("item_import"), pick("item_export")
         chg, dis, soc = pick("item_charge"), pick("item_discharge"), pick("item_soc")
-        out: dict[str, float | None] = dict(raw)
+        out: dict[str, float | None] = {}
         out["pv_power"] = pv if use_pv else None
         bat = None
         if use_bat and (chg is not None or dis is not None):
@@ -457,11 +473,111 @@ class Smart1LocalApi(HttpDriver):
         else:
             out["ac_power"] = None
         out["grid_power"] = (imp or 0.0) - (exp or 0.0) if (imp is not None or exp is not None) else None
-        self.last = dict(out)
+        self.last = {**raw, **out}          # Rohwerte (mit Namen) für Anzeige, Sensoren und Alarme
         return out
 
     async def device_info(self) -> dict:
         return await self.call("getDeviceInfo")
+
+    async def _optional(self, method: str):
+        """Aufruf, den ältere Firmware evtl. nicht kennt – Fehler werden gemerkt und nicht wiederholt."""
+        if method in self._unsupported:
+            return None
+        try:
+            return await self.call(method)
+        except RuntimeError as exc:
+            if "password" in str(exc).lower() or "passwort" in str(exc).lower():
+                raise
+            log.info("smart1 Local API: %s nicht verfügbar (%s)", method, exc)
+            self._unsupported.add(method)
+            return None
+        except httpx.HTTPError:
+            return None
+
+    async def _details(self) -> None:
+        import time as _time
+        now = _time.monotonic()
+        if self._detail_at and now - self._detail_at < self.DETAIL_S:
+            return
+        self._detail_at = now
+        raw: dict[str, float | None] = {}
+        meta: dict[str, dict] = {}
+        msgs: list[dict] = []
+
+        def put(key, label, val, unit=""):
+            k = re.sub(r"[^A-Za-z0-9_]+", "_", key)[:64]
+            raw[k] = val
+            meta[k] = {"label": str(label)[:60], "unit": str(unit)[:12]}
+
+        # Geräteangaben und Systemstatus
+        dev = await self._optional("getDeviceInfo")
+        if isinstance(dev, dict):
+            info = {"Firmware": dev.get("FullVersion") or dev.get("Version"), "Firmware-Datum": dev.get("VersionReleaseDate"),
+                    "Seriennummer": dev.get("SerialNumber"), "Hardware": dev.get("HardwareRevision"),
+                    "Produktionsdatum": dev.get("ProductionDate"), "Watchdog": dev.get("Watchdog")}
+            status = str(dev.get("SystemStatus") or "").strip()
+            code = dev.get("SystemStatusCode")
+            if status or code not in (None, ""):
+                info["Systemstatus"] = f"{status or '–'}" + (f" (Code {code})" if code not in (None, "") else "")
+            self.info = {k: str(v)[:120] for k, v in info.items() if v not in (None, "")}
+            c = _num(code)
+            if c is not None:
+                put("system_status_code", "Systemstatus-Code", c)
+            st = status.lower()
+            if st and st not in ("info", "ok", "normal", "running", "online"):
+                level = "error" if any(w in st for w in ("error", "fehler", "critical", "fatal", "alarm")) else "warn"
+                msgs.append({"level": level, "text": f"Systemstatus „{status}“" + (f" (Code {code})" if code not in (None, "") else "")})
+
+        # Tages-, 30-Tage- und Jahreswerte der Zähler, Schaltzustand der Regelungen
+        lin = await self._optional("getLinearDevices")
+        if isinstance(lin, dict):
+            for key, it in lin.items():
+                if not isinstance(it, dict):
+                    continue
+                k, name = str(it.get("Key") or key), str(it.get("Name") or key)
+                e_unit = f"{it.get('Unit') or ''}{it.get('Unit_Time_Add') or ''}"
+                if it.get("Unit_Time_Add"):              # Energiezähler (z. B. W + h = Wh)
+                    for fld, suffix, lbl in (("Today_Usage", "heute", "heute"), ("30Day_Usage", "30t", "30 Tage"),
+                                             ("Year_Usage", "jahr", "Jahr")):
+                        v = _num(it.get(fld))
+                        if v is not None:
+                            put(f"{k}_{suffix}", f"{name} {lbl}", v, e_unit)
+                if str(it.get("LinearType")) == "regulation":
+                    for fld, suffix, lbl, unit in (("SwitchState", "schaltzustand", "Schaltzustand", it.get("Unit") or "%"),
+                                                   ("SwitchMode", "modus", "Schaltmodus", "")):
+                        v = _num(it.get(fld))
+                        if v is not None:
+                            put(f"{k}_{suffix}", f"{name} {lbl}", v, unit)
+
+        # Wechselrichter und Strings aus der PV-Konfiguration
+        pvc = await self._optional("getPhotovoltaicConfiguration")
+        invs = (pvc or {}).get("Inverters") if isinstance(pvc, dict) else None
+        if isinstance(invs, dict):
+            total = 0.0
+            for key, inv in invs.items():
+                if not isinstance(inv, dict):
+                    continue
+                name = str(inv.get("desc") or key)
+                strings = [v for k2, v in inv.items() if str(k2).startswith("String_") and isinstance(v, dict)]
+                pac = sum(_num(x.get("PAC")) or 0.0 for x in strings)
+                pdc = sum(_num(x.get("PDC")) or 0.0 for x in strings)
+                total += pac
+                put(f"{key}_pac", f"{name} AC-Leistung", pac, "W")
+                put(f"{key}_pdc", f"{name} DC-Leistung", pdc, "W")
+                for x in strings:
+                    sid = x.get("StringID") or len(raw)
+                    put(f"{key}_s{sid}_udc", f"{name} String {sid} Spannung", _num(x.get("UDC")), "V")
+                    put(f"{key}_s{sid}_pdc", f"{name} String {sid} DC-Leistung", _num(x.get("PDC")), "W")
+                    t = _num(x.get("Temperature")) or _num(x.get("TEMP"))
+                    if t:
+                        put(f"{key}_s{sid}_temp", f"{name} String {sid} Temperatur", t, "°C")
+                conf = str(inv.get("Configured") or "").strip()
+                if conf and conf.lower() != "ok":
+                    msgs.append({"level": "warn", "text": f"Wechselrichter {name}: Konfiguration „{conf}“"})
+                if str(inv.get("Monitoring") or "").lower() == "off":
+                    msgs.append({"level": "info", "text": f"Wechselrichter {name}: Überwachung aus"})
+            put("pv_wechselrichter_summe", "PV Wechselrichter gesamt (AC)", total, "W")
+        self._detail_raw, self._detail_meta, self._detail_msgs = raw, meta, msgs
 
 
 HTTP_DRIVERS = {

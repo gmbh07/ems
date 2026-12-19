@@ -295,7 +295,7 @@ function DecimalInput({ value, onValue, digits, nullable = true, ...rest }) {
 function Field({ f, value, onChange }) {
   const [path, label, type, o = {}] = f;
   const id = "f_" + path.replace(/\./g, "_");
-  if (type === "bool") return html`<label class="check"><input id=${id} type="checkbox" checked=${!!value} onChange=${e => onChange(path, e.target.checked)} /><span>${label}${o.help && html` <span class="muted small">– ${o.help}</span>`}</span></label>`;
+  if (type === "bool") return html`<label class="check"><input id=${id} type="checkbox" checked=${!!(value ?? o.dflt)} onChange=${e => onChange(path, e.target.checked)} /><span>${label}${o.help && html` <span class="muted small">– ${o.help}</span>`}</span></label>`;
   let input;
   if (type === "sel") input = html`<select id=${id} value=${value ?? ""} onChange=${e => { const v = e.target.value; onChange(path, o.num ? Number(v) : v === "" && o.nullable ? null : v); }}>
     ${o.nullable && html`<option value="">– keine –</option>`}
@@ -684,6 +684,9 @@ function Devices({ user }) {
         ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([k, v]) => v != null && !BATT_DETAIL.includes(k)).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
         ${live?.online && BATT_DETAIL.some(k => live.values[k] != null) && html`<details class="small"><summary>Speicher (Batterie / BMS)</summary><dl class="kv" style="margin:6px 0 10px">
           ${BATT_DETAIL.filter(k => live.values[k] != null).map(k => html`<dt>${METRIC[k].replace(/^Speicher /, "")}</dt><dd>${fmtMetric(k, live.values[k], undefined, d.kind)}</dd>`)}</dl></details>`}
+        ${live?.online && live.messages?.length > 0 && html`<ul class="small" style="list-style:none;padding:0;margin:6px 0">${live.messages.map(m => html`<li style="display:flex;gap:6px;align-items:baseline"><i class=${`dot ${m.level === "error" ? "bad" : m.level === "warn" ? "warn" : "off"}`}></i><span>${m.text}</span></li>`)}</ul>`}
+        ${live?.info && Object.keys(live.info).length > 0 && html`<details class="small"><summary>Geräteinfo</summary><dl class="kv" style="margin:6px 0 10px">
+          ${Object.entries(live.info).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></details>`}
         ${admin && html`<div class="row" style="margin-top:8px"><button onClick=${() => setEdit({ mode: "edit", dev: d })}>Bearbeiten</button>
           <button onClick=${() => setEdit({ mode: "replace", dev: d })} title="Neues Gerät übernimmt die Messreihe">Ersetzen</button>
           <button class="danger" onClick=${() => setDel(d)}>Entfernen</button></div>`}
@@ -720,7 +723,7 @@ function deviceFields(kind, entry, devices, selfId) {
     host,
     ...(proto !== "ocpp" ? [["port", "Port", "num", { placeholder: String(entry?.port || "") }]] : []),
     ...(modbus ? [["unit_id", "Modbus Unit-ID", "num", { placeholder: String(entry?.unit_id ?? 1) }]] : []),
-    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "bool" ? "bool" : p.type === "password" ? "pw" : p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help }]),
+    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "bool" ? "bool" : p.type === "password" ? "pw" : p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help, dflt: p.default }]),
   ];
   const by = {
     inverter: [["rated_power_w", "Nennleistung überschreiben", "num", { unit: "W" }], ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],

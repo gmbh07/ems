@@ -161,6 +161,11 @@ standardmäßig aktiv). Passwort ist der Unlock Key, falls in der smart1-Konfigu
 Sensoren, Zähler und Regelungen (`getAllCurrentLinearValues`) und zeigt sie mit ihrem Namen und ihrer Einheit an. PV,
 Bezug, Einspeisung, Speicher-Lade-/Entladeleistung und SOC werden über den Namen des Elements zugeordnet (Vorgabe wie
 in der Modbus-Liste, z. B. „PV gesamt“, „Bezug“; „-“ = nicht verwenden). Nur lesen.
+Zusätzlich (jede Minute): Firmware, Seriennummer, Hardware und Systemstatus (Geräteinfo in der Gerätekarte),
+Heute-/30-Tage-/Jahreswerte der Zähler, Schaltzustand und -modus der Regelungen sowie je Wechselrichter AC-/DC-Leistung
+und je String Spannung, DC-Leistung und Temperatur aus der PV-Konfiguration. Meldungen – Systemstatus ungleich „info“,
+Wechselrichter mit Konfigurationsfehler, Elemente ohne gültigen Wert – erscheinen in der Gerätekarte und als Ereignis
+(mit Benachrichtigung); verschwinden sie, wird „behoben“ eingetragen. Ein Fehlerprotokoll bietet die Local API nicht.
 
 ### Fronius (Symo, GEN24 Plus)
 
