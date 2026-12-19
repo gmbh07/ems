@@ -393,6 +393,54 @@ def create_app(ems: EmsApp) -> FastAPI:
         finally:
             await pool.close_all()
 
+    # ------------------------------------------------------------------ Modbus-Server (Relay für andere Systeme)
+    def _mbs_view():
+        mbs = ems.modbus_server
+        cfg = mbs.config()
+        return {"config": {k: v for k, v in cfg.items() if k != "registers"}, "registers": mbs.table(),
+                "status": mbs.status()}
+
+    @app.get("/api/modbus-server", dependencies=[Depends(admin)])
+    def modbus_server_get():
+        return _mbs_view()
+
+    @app.put("/api/modbus-server", dependencies=[Depends(admin)])
+    async def modbus_server_put(body: dict):
+        try:
+            await ems.modbus_server.save(body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return _mbs_view()
+
+    @app.get("/api/modbus-server/sources", dependencies=[Depends(admin)])
+    def modbus_server_sources():
+        mbs = ems.modbus_server
+        used = {r["source"]: r["addr"] for r in mbs.config()["registers"]}
+        vals = mbs.snapshot()
+        return [{**s, "value": vals.get(s["source"]), "addr": used.get(s["source"])} for s in mbs.sources()]
+
+    @app.post("/api/modbus-server/auto", dependencies=[Depends(admin)])
+    async def modbus_server_auto(body: dict):
+        """Register automatisch vergeben (append: ergänzen, rebuild: neu aufbauen) und speichern."""
+        mbs = ems.modbus_server
+        mode = "rebuild" if body.get("mode") == "rebuild" else "append"
+        try:
+            cfg = mbs.auto_assign({**mbs.config(), **(body.get("config") or {})}, mode, body.get("sources"))
+            added = cfg.pop("added", 0)
+            await mbs.save(cfg)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {**_mbs_view(), "added": added}
+
+    @app.get("/api/modbus-server/export", dependencies=[Depends(admin)])
+    def modbus_server_export(request: Request, format: str = "csv", host: str = ""):
+        try:
+            content, media, name = ems.modbus_server.export(format, host.strip() or request.url.hostname or "")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return Response(content=content.encode("utf-8"), media_type=media,
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
     # ------------------------------------------------------------------ Discovery
     def _ocpp_results() -> list[dict]:
         """Wallboxen, die sich per OCPP beim EMS gemeldet haben (auch noch nicht eingerichtete)."""
@@ -715,7 +763,8 @@ def create_app(ems: EmsApp) -> FastAPI:
     @app.get("/api/integrations", dependencies=[Depends(admin)])
     async def integrations():
         return {"smart1": ems.smart1.info(), "eg_austria": ems.egaustria.info(), "eg_info": ems.eginfo.info(),
-                "mqtt": ems.cfg.mqtt.enabled, "mqtt_prefix": ems.cfg.mqtt.topic_prefix, "api_key_set": bool(ems.api_key)}
+                "mqtt": ems.cfg.mqtt.enabled, "mqtt_prefix": ems.cfg.mqtt.topic_prefix, "api_key_set": bool(ems.api_key),
+                "modbus_server": ems.modbus_server.status()}
 
     @app.post("/api/integrations/smart1/connect", dependencies=[Depends(admin)])
     async def smart1_connect(body: dict):

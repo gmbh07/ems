@@ -1053,6 +1053,120 @@ function Smart1Card({ st, reload }) {
       <p class="muted small">Der Schlüssel wird nur in der Datenbank dieses EMS gespeichert, nie angezeigt und nie geloggt.</p></details></div>`;
 }
 
+// ====================================================================== Modbus-Server (Relay)
+const MB_TYPES = ["int16", "uint16", "int32", "uint32", "float32"];
+const MB_LEN = { int16: 1, uint16: 1, int32: 2, uint32: 2, float32: 2 };
+const MB_EXPORTS = [["csv", "Liste (CSV)"], ["json", "JSON"], ["homeassistant", "Home Assistant (YAML)"], ["iobroker", "ioBroker (Modbus-Adapter)"], ["loxone", "Loxone (Vorlage XML)"]];
+function ModbusServer() {
+  const [d, reload] = usePoll(() => api("/api/modbus-server"), 3000);
+  const [cfg, setCfg] = useState(null);          // Server-Einstellungen (Entwurf)
+  const [rows, setRows] = useState(null);        // Registerliste (Entwurf, null = keine Änderungen)
+  const [busy, setBusy] = useState(false), [q, setQ] = useState(""), [pick, setPick] = useState(null);
+  const [host, setHost] = useState(location.hostname);
+  useEffect(() => { if (d && !cfg) setCfg(d.config); }, [d]);
+  if (!d || !cfg) return html`<h1>Modbus-Server</h1><p class="muted">Lade …</p>`;
+  const st = d.status, live = Object.fromEntries(d.registers.map(r => [r.source, r]));
+  const list = rows ?? d.registers;
+  const dirtyCfg = JSON.stringify(cfg) !== JSON.stringify(d.config);
+  const save = async (over = {}) => {
+    setBusy(true);
+    try { const r = await api("/api/modbus-server", { method: "PUT", body: { ...cfg, ...over, registers: (rows ?? d.registers).map(({ value, raw, orphan, ...x }) => x) } });
+      setRows(null); setCfg(r.config); toast(r.status.error ? r.status.error : "Gespeichert", !!r.status.error); reload(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const auto = async (mode, sources) => {
+    if (rows && !confirm("Ungespeicherte Änderungen an der Liste gehen verloren. Fortfahren?")) return;
+    if (mode === "rebuild" && !confirm("Alle Register neu vergeben? Adressen können sich ändern – angebundene Systeme müssen danach neu eingerichtet werden.")) return;
+    setBusy(true);
+    try { const r = await api("/api/modbus-server/auto", { method: "POST", body: { mode, sources, config: cfg } });
+      setRows(null); setCfg(r.config); toast(r.added ? `${r.added} Werte hinzugefügt` : "Keine neuen Werte"); reload(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const upd = (i, k, v) => setRows(rs => (rs ?? d.registers).map((r, j) => j === i ? { ...r, [k]: v } : r));
+  const del = (i) => setRows(rs => (rs ?? d.registers).filter((_, j) => j !== i));
+  const download = async (fmt) => {
+    try {
+      const r = await fetch(`/api/modbus-server/export?format=${fmt}&host=${encodeURIComponent(host)}`, { headers: { "X-Requested-With": "ems" }, credentials: "same-origin" });
+      if (!r.ok) throw new Error((await r.json()).detail || `Fehler ${r.status}`);
+      const name = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || `ems-modbus.${fmt}`;
+      const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (e) { toast(e.message, true); }
+  };
+  // Überschneidungen im Entwurf markieren
+  const owner = {}; const clash = new Set();
+  list.forEach((r, i) => { for (let a = Number(r.addr); a < Number(r.addr) + MB_LEN[r.type]; a++) { if (owner[a] != null) { clash.add(i); clash.add(owner[a]); } else owner[a] = i; } });
+  const shown = list.map((r, i) => [r, i]).filter(([r]) => !q || `${r.label} ${r.source} ${r.addr}`.toLowerCase().includes(q.toLowerCase()));
+  const fmtVal = (v) => v == null ? "–" : typeof v === "number" ? v.toLocaleString("de-DE", { maximumFractionDigits: 3 }) : String(v);
+  return html`<h1>Modbus-Server</h1>
+    <p class="muted">Das EMS als zentrales Modbus-Relay: alle eingelesenen Werte (Anlage, Energiezähler, Geräte) stehen anderen Systemen per Modbus TCP zur Verfügung – z. B. Loxone, ioBroker, Home Assistant, SPS oder Visualisierungen. Nur lesen (Funktion 3 und 4 liefern dieselben Register), Schreibbefehle werden abgewiesen.</p>
+    <div class="card"><h2>Server</h2>
+      <div class="row" style="margin-bottom:10px">${st.running ? html`<span class="badge"><i class="dot good"></i>aktiv auf Port ${st.port}</span>` : st.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge"><i class="dot off"></i>aus</span>`}
+        ${st.running && html`<span class="muted small">${st.requests.toLocaleString("de-DE")} Anfragen · ${st.clients.length ? `abgefragt von ${st.clients.map(c => c.addr).join(", ")}` : "noch keine Abfrage in den letzten 5 Minuten"}</span>`}</div>
+      ${st.error && html`<div class="alert err small">${st.error}</div>`}
+      <${Fields} data=${cfg} onChange=${(p, v) => setCfg(c => ({ ...c, [p]: v }))} fields=${[
+        ["enabled", "Modbus-Server einschalten", "bool"],
+        ["port", "Port", "num", { digits: 0, nullable: false, help: "Standard 502. Falls belegt oder nicht erlaubt: z. B. 1502" }],
+        ["unit_id", "Unit-ID (Slave-ID)", "num", { digits: 0, nullable: false }],
+        ["any_unit", "auf jede Unit-ID antworten", "bool", { help: "aus: nur auf die eingestellte Unit-ID" }],
+        ["word_order", "Wortfolge bei 32 Bit", "sel", { options: [["big", "höherwertiges Wort zuerst (Standard)"], ["little", "niederwertiges Wort zuerst"]] }],
+        ["unavailable", "Wert nicht verfügbar (Gerät offline)", "sel", { options: [["zero", "0 senden"], ["nan", "Kennwert senden (0x8000… bzw. NaN)"]] }],
+      ]} />
+      <div class="row" style="margin-top:10px"><button class="primary" disabled=${busy || !dirtyCfg} onClick=${() => save()}>Einstellungen speichern</button>
+        ${dirtyCfg && html`<button class="ghost" onClick=${() => setCfg(d.config)}>Verwerfen</button>`}</div></div>
+
+    <div class="card"><h2>Register</h2>
+      <p class="muted small">Adressen 0-basiert (wie im Modbus-Telegramm; manche Programme zählen ab 1 – dann Adresse + 1). Rohwert = Wert × Faktor, der Empfänger teilt durch den Faktor. Automatische Vergabe in festen Blöcken: 0 System · 100 Anlage · 200 Energie der Anlage · ab 1000 je Gerät 100 Register. „Ergänzen“ behält alle bestehenden Adressen.</p>
+      <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
+        <button class="primary" disabled=${busy} onClick=${() => auto("append")}>${d.registers.length ? "Automatisch ergänzen" : "Automatisch vergeben"}</button>
+        <button disabled=${busy} onClick=${() => setPick({})}>Werte auswählen …</button>
+        ${d.registers.length > 0 && html`<button class="ghost" disabled=${busy} onClick=${() => auto("rebuild")}>Alles neu vergeben</button>`}
+        <span style="flex:1"></span><input type="search" aria-label="Register filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:200px" /></div>
+      ${rows && html`<div class="alert warn small row" style="justify-content:space-between">Ungespeicherte Änderungen an der Registerliste${clash.size ? " – doppelt belegte Register sind rot markiert" : ""}
+        <span class="row"><button class="small primary" disabled=${busy || clash.size > 0} onClick=${() => save()}>Speichern</button><button class="small ghost" onClick=${() => setRows(null)}>Verwerfen</button></span></div>`}
+      ${list.length === 0 ? html`<p>Noch keine Register. Mit <strong>Automatisch vergeben</strong> werden alle Werte übernommen, mit <strong>Werte auswählen</strong> nur die gewünschten.</p>` : html`
+      <div style="overflow-x:auto"><table class="small"><thead><tr><th>Adresse</th><th>Bezeichnung</th><th>Datentyp</th><th>Faktor</th><th>Einheit</th><th class="r">Aktuell</th><th>Rohwert</th><th></th></tr></thead><tbody>
+      ${shown.map(([r, i]) => { const l = live[r.source]; return html`<tr key=${r.source} style=${clash.has(i) ? "background:color-mix(in srgb, var(--bad, #c62828) 14%, transparent)" : ""}>
+        <td><${DecimalInput} aria-label=${`Adresse ${r.label}`} style="width:70px" digits=${0} nullable=${false} value=${r.addr} onValue=${v => upd(i, "addr", v)} />
+          ${MB_LEN[r.type] === 2 && html`<div class="muted" style="font-size:.8em">bis ${Number(r.addr) + 1}</div>`}</td>
+        <td><input aria-label="Bezeichnung" value=${r.label} onInput=${e => upd(i, "label", e.target.value)} style="min-width:200px" />
+          <div class="muted" style="font-size:.8em">${r.source}${l?.orphan ? " · Quelle nicht mehr vorhanden" : ""}</div></td>
+        <td><select aria-label="Datentyp" value=${r.type} onChange=${e => upd(i, "type", e.target.value)}>${MB_TYPES.map(t => html`<option value=${t}>${t}</option>`)}</select></td>
+        <td><${DecimalInput} aria-label="Faktor" style="width:70px" nullable=${false} value=${r.scale} onValue=${v => upd(i, "scale", v)} /></td>
+        <td><input aria-label="Einheit" style="width:56px" value=${r.unit} onInput=${e => upd(i, "unit", e.target.value)} /></td>
+        <td class="r">${l ? fmtVal(l.value) : "–"}</td>
+        <td class="muted">${l?.raw ? l.raw.join(" ") : ""}</td>
+        <td><button class="ghost small" aria-label=${`${r.label} entfernen`} onClick=${() => del(i)}>✕</button></td></tr>`; })}
+      </tbody></table></div>`}</div>
+
+    <div class="card"><h2>Export & Vorlagen</h2>
+      <p class="muted small">Registerliste für die Dokumentation oder als fertige Vorlage zum Import. Die Vorlagen enthalten Adresse, Datentyp und Faktor – nach Änderungen an der Liste neu exportieren.</p>
+      <div class="fields"><label class="f" for="mb-host"><span>Adresse des EMS in den Vorlagen</span><input id="mb-host" value=${host} onInput=${e => setHost(e.target.value)} /><span class="help">so, wie das andere System das EMS erreicht (IP oder Name)</span></label></div>
+      <div class="row" style="flex-wrap:wrap;margin-top:8px">${MB_EXPORTS.map(([f, l]) => html`<button disabled=${!d.registers.length} onClick=${() => download(f)}>${l}</button>`)}</div>
+      <details style="margin-top:10px"><summary class="muted small">So geht der Import</summary><ul class="small">
+        <li><strong>Loxone Config:</strong> Peripherie → Modbus Server hinzufügen (IP des EMS, Port ${cfg.port}) → „Vorlage importieren“ bzw. Gerätevorlage auswählen. Werte und Einheiten sind bereits umgerechnet.</li>
+        <li><strong>Home Assistant:</strong> den Inhalt der YAML-Datei in <code>configuration.yaml</code> einfügen (gibt es dort schon einen Abschnitt <code>modbus:</code>, nur den Eintrag ab <code>- name: ems</code> ergänzen) und Home Assistant neu starten.</li>
+        <li><strong>ioBroker:</strong> Modbus-Adapter als Master (TCP) auf IP des EMS und Port ${cfg.port}, Geräte-ID ${cfg.unit_id}; unter „Holding-Register“ die TSV-Datei importieren (bzw. Inhalt einfügen).</li>
+        <li><strong>Andere (SPS, Node-RED, Grafana …):</strong> Liste als CSV/JSON mit Adresse, Datentyp, Wortfolge und Faktor.</li></ul></details></div>
+    ${pick && html`<${MbSourcePicker} onClose=${() => setPick(null)} onAdd=${(src) => { setPick(null); auto("append", src); }} />`}`;
+}
+
+function MbSourcePicker({ onClose, onAdd }) {
+  const [src, setSrc] = useState(null), [sel, setSel] = useState({}), [q, setQ] = useState("");
+  useEffect(() => { api("/api/modbus-server/sources").then(setSrc).catch(e => toast(e.message, true)); }, []);
+  const groups = useMemo(() => { const g = {}; (src || []).filter(s => !q || `${s.label} ${s.group}`.toLowerCase().includes(q.toLowerCase())).forEach(s => (g[s.group] = g[s.group] || []).push(s)); return g; }, [src, q]);
+  const n = Object.values(sel).filter(Boolean).length;
+  return html`<${Dialog} title="Werte für den Modbus-Server auswählen" onClose=${onClose} footer=${html`<span class="muted small">${n} ausgewählt</span><span style="flex:1"></span>
+      <button onClick=${onClose}>Abbrechen</button><button class="primary" disabled=${!n} onClick=${() => onAdd(Object.keys(sel).filter(k => sel[k]))}>Hinzufügen</button>`}>
+    <p class="muted small">Die Adressen werden automatisch im Block der Anlage bzw. des Geräts vergeben und lassen sich danach in der Liste ändern. Bereits vergebene Werte sind mit ihrer Adresse markiert.</p>
+    <input type="search" aria-label="Werte filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:240px;margin-bottom:8px" />
+    ${!src ? html`<p class="muted">Lade …</p>` : Object.entries(groups).map(([g, items]) => html`<h4 style="margin:12px 0 4px">${g}
+        <button class="ghost small" onClick=${() => setSel(s => ({ ...s, ...Object.fromEntries(items.filter(i => i.addr == null).map(i => [i.source, true])) }))}>alle</button></h4>
+      <table class="small"><tbody>${items.map(s => html`<tr><td style="width:28px"><input type="checkbox" aria-label=${s.label} disabled=${s.addr != null} checked=${s.addr != null || !!sel[s.source]} onChange=${e => setSel(x => ({ ...x, [s.source]: e.target.checked }))} /></td>
+        <td>${s.label}</td><td class="r">${s.value == null ? "–" : `${Number(s.value).toLocaleString("de-DE", { maximumFractionDigits: 2 })} ${s.unit}`}</td>
+        <td class="muted">${s.addr != null ? `Register ${s.addr}` : `${s.type}${s.scale !== 1 ? ` × ${String(s.scale).replace(".", ",")}` : ""}`}</td></tr>`)}</tbody></table>`)}
+  </${Dialog}>`;
+}
+
 function Integrations() {
   const [d, reload] = usePoll(() => api("/api/integrations"), 0);
   if (!d) return html`<h1>API & Schnittstellen</h1><p class="muted">Lade …</p>`;
@@ -1064,6 +1178,7 @@ function Integrations() {
       <tr><td><strong>EG-Austria</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy">Wirtschaftlichkeit</a></div></td><td>${st(d.eg_austria)}</td></tr>
       <tr><td><strong>eg.info</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy">Wirtschaftlichkeit</a></div></td><td>${st(d.eg_info)}</td></tr>
       <tr><td><strong>EMS-API (REST)</strong><div class="muted small">für Direktvermarkter, Node-RED, eigene Skripte</div></td><td>${d.api_key_set ? html`<span class="badge"><i class="dot good"></i>API-Key vorhanden</span>` : html`<span class="badge">kein API-Key</span>`}</td></tr>
+      <tr><td><strong>Modbus-Server (Relay)</strong><div class="muted small">Werte für Loxone, ioBroker, Home Assistant, SPS – unter <a href="#/modbusserver">Modbus-Server</a></div></td><td>${d.modbus_server?.running ? html`<span class="badge"><i class="dot good"></i>aktiv, Port ${d.modbus_server.port}</span>` : d.modbus_server?.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge">aus</span>`}</td></tr>
       <tr><td><strong>MQTT / Home Assistant</strong><div class="muted small">unter <a href="#/system">System</a></div></td><td>${d.mqtt ? html`<span class="badge"><i class="dot good"></i>aktiv</span>` : html`<span class="badge">aus</span>`}</td></tr>
     </tbody></table></div>
     <${Smart1Card} st=${d.smart1} reload=${reload} />
@@ -2358,7 +2473,7 @@ function ProfileEditor({ prof, setProf, regsAt, hasScan, onSaved, onDevice }) {
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["control", "Regelung", "⇅", Control, true], ["alerts", "Alarme", "⚑", Alerts, true],
-  ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["system", "System", "⛭", System, true],
+  ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
   ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 

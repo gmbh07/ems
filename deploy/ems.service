@@ -17,6 +17,8 @@ KillSignal=SIGTERM
 
 # Härtung
 NoNewPrivileges=true
+# Modbus-Server des EMS darf Port 502 öffnen (nur diese eine Berechtigung)
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true

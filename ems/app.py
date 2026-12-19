@@ -91,6 +91,8 @@ class EmsApp:
         self._mqtt_task: asyncio.Task | None = None
         from .mqtt import MqttBridge
         self.mqtt = MqttBridge(self)
+        from .modbus_server import ModbusRelay
+        self.modbus_server = ModbusRelay(self)
         self._demo = None            # (server, physics-task, plant)
 
     @property
@@ -169,6 +171,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.eginfo.run(), name="eginfo"))
         self._tasks.append(asyncio.create_task(self.smart1.run(), name="smart1"))
         self._tasks.append(asyncio.create_task(self.forecast.run(), name="forecast"))
+        self._tasks.append(asyncio.create_task(self.modbus_server.run(), name="modbus_server"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:
@@ -196,6 +199,7 @@ class EmsApp:
         for t in [*self._tasks, *([self._mqtt_task] if self._mqtt_task else [])]:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self.modbus_server.stop()
         self.recorder.flush()
         for d in self.devices:
             await d.close()

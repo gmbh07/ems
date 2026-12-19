@@ -48,7 +48,7 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
   Freigabe aller Vorgaben beim Beenden
 
 **Schnittstellen:** Home Assistant (MQTT Discovery, Werte und Vorgaben), REST-API mit API-Key (`/api/docs`), MQTT,
-Prometheus `/metrics`
+Modbus-TCP-Server (Relay mit Vorlagen für Loxone, ioBroker, Home Assistant), Prometheus `/metrics`
 
 ## Unterstützte Geräte
 
@@ -556,6 +556,33 @@ Messungen des EMS werden nie überschrieben; „Import entfernen“ löscht die 
 3. Den Zählern eine Verwendung zuordnen (PV-Erzeugung, Netzbezug, Einspeisung, ggf. Hausverbrauch und Speicher);
    das EMS schlägt sie anhand der Namen vor. Ohne Verbrauchszähler wird der Verbrauch berechnet.
 4. „Importieren ab“ wählen (leer = letzte 365 Tage) und importieren. Danach lädt das EMS alle 6 h nach.
+
+## Modbus-Server – das EMS als zentrales Modbus-Relay (API → Modbus-Server)
+
+Alle Werte, die das EMS einliest, stellt es anderen Systemen per **Modbus TCP** bereit – z. B. Loxone, ioBroker,
+Home Assistant, SPS oder Visualisierungen. So muss nur das EMS die Geräte abfragen; die anderen Systeme lesen
+gesammelt an einer Stelle.
+
+- **Nur lesen:** Funktion 3 (Holding) und 4 (Input) liefern dieselben Register, Schreibbefehle werden abgewiesen.
+- **Port** 502 (Standard) oder ein freier Port wie 1502; Unit-ID einstellbar, auf Wunsch Antwort auf jede Unit-ID.
+- **Werte:** Lebenszeichen (Sekundenzähler) und Geräte online, Anlage (Netz, PV, Speicher, Hausverbrauch,
+  Wallboxen, Heizstäbe, Überschuss, Vorgaben, Ladezustand), Energie der Anlage in kWh, je Gerät Online-Status,
+  Messwerte, gewählte Sensoren und die vom EMS gezählte Energie. Geräte werden über ihre Messreihe zugeordnet: ein
+  über „Ersetzen“ getauschtes Gerät behält seine Register.
+- **Registervergabe:** „Automatisch vergeben“ legt alles in festen Blöcken an (0 System, 100 Anlage, 200 Energie der
+  Anlage, ab 1000 je Gerät 100 Register). „Automatisch ergänzen“ nimmt neue Geräte/Werte auf und behält alle
+  bestehenden Adressen. „Werte auswählen“ übernimmt nur die gewünschten Werte. Adresse, Bezeichnung, Datentyp
+  (int16, uint16, int32, uint32, float32), Faktor und Einheit sind jederzeit änderbar; doppelt belegte Register
+  werden markiert und nicht gespeichert. Einträge von entfernten Geräten bleiben stehen und sind gekennzeichnet.
+- **Kodierung:** Rohwert = Wert × Faktor (gerundet), 32-Bit-Werte standardmäßig mit höherwertigem Wort zuerst.
+  Vorschlag: Leistung int32 × 1 (W), Energie uint32 × 1000 (kWh mit 3 Nachkommastellen), Ladezustand und
+  Temperatur int16 × 10. Ist ein Gerät offline, wird 0 oder wahlweise ein Kennwert (0x8000…, NaN) gesendet.
+- **Export:** Registerliste als CSV und JSON sowie fertige Vorlagen für **Home Assistant** (YAML für
+  `configuration.yaml`), **ioBroker** (Import-Tabelle für den Modbus-Adapter, Holding-Register) und **Loxone**
+  (Modbus-Server-Vorlage als XML, Werte mit Faktor und Einheit bereits umgerechnet).
+
+Adressen sind 0-basiert wie im Modbus-Telegramm (manche Programme zählen ab 1). Damit das EMS ohne Root-Rechte
+Port 502 öffnen darf, enthält die systemd-Einheit `AmbientCapabilities=CAP_NET_BIND_SERVICE` (kommt mit dem Update).
 
 ## Externe Vorgaben (Direktvermarkter, Node-RED, eigene Skripte …)
 
