@@ -278,6 +278,20 @@ function Flow({ site }) {
 }
 
 // ====================================================================== Formulare
+// Dezimalzahl-Eingabe: Komma oder Punkt, Zwischenstände („9,“ oder „-“) bleiben beim Tippen stehen
+const parseDec = (s) => { const t = String(s ?? "").trim().replace(/\s/g, "").replace(",", "."); if (t === "") return null; const n = Number(t); return Number.isFinite(n) ? n : undefined; };
+function DecimalInput({ value, onValue, digits, nullable = true, ...rest }) {
+  const fmt = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? "" : digits != null
+    ? Number(v).toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }) : String(v).replace(".", ",");
+  const [txt, setTxt] = useState(() => fmt(value));
+  const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setTxt(fmt(value)); }, [value, digits]);
+  return html`<input type="text" inputmode="decimal" autocomplete="off" ...${rest} value=${txt}
+    onFocus=${() => { focused.current = true; }} onBlur=${() => { focused.current = false; setTxt(fmt(value)); }}
+    onInput=${e => { const t = e.target.value; setTxt(t); const n = parseDec(t);
+      if (n === null) onValue(nullable ? null : 0); else if (n !== undefined) onValue(digits != null ? Math.round(n * 10 ** digits) / 10 ** digits : n); }} />`;
+}
+
 function Field({ f, value, onChange }) {
   const [path, label, type, o = {}] = f;
   const id = "f_" + path.replace(/\./g, "_");
@@ -286,8 +300,8 @@ function Field({ f, value, onChange }) {
   if (type === "sel") input = html`<select id=${id} value=${value ?? ""} onChange=${e => { const v = e.target.value; onChange(path, o.num ? Number(v) : v === "" && o.nullable ? null : v); }}>
     ${o.nullable && html`<option value="">– keine –</option>`}
     ${o.options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>`;
-  else if (type === "num") input = html`<input id=${id} type="number" step=${o.step || "any"} value=${value ?? ""} placeholder=${o.placeholder || ""}
-    onInput=${e => onChange(path, e.target.value === "" ? (o.nullable === false ? 0 : null) : Number(e.target.value))} />`;
+  else if (type === "num") input = html`<${DecimalInput} id=${id} value=${value} placeholder=${o.placeholder || ""} digits=${o.digits}
+    nullable=${o.nullable !== false} onValue=${v => onChange(path, v)} />`;
   else if (type === "list") input = html`<input id=${id} value=${(value || []).join(", ")} placeholder=${o.placeholder || ""}
     onChange=${e => onChange(path, e.target.value.split(/[;, ]+/).filter(Boolean).map(Number).filter(n => !isNaN(n)))} />`;
   else input = html`<input id=${id} type=${type === "pw" ? "password" : "text"} value=${value ?? ""} autocomplete="off" placeholder=${o.placeholder || ""}
@@ -998,25 +1012,24 @@ function ForecastSetup({ d, setD }) {
   const pick = (h) => { setD({ ...d, address: q, latitude: h.lat, longitude: h.lon }); setHits(null); };
   const planes = d.planes || [];
   const upd = (i, k, v) => setD({ ...d, planes: planes.map((p, j) => j === i ? { ...p, [k]: v } : p) });
-  const num = (v) => v === "" ? 0 : Number(v);
   if (!d.enabled) return null;
   return html`<h3 class="small" style="margin-top:12px">Standort</h3>
     <div class="row"><input aria-label="Adresse" style="flex:1;min-width:220px" value=${q} placeholder="Straße Hausnummer, PLZ Ort"
         onInput=${e => setQ(e.target.value)} onKeyDown=${e => e.key === "Enter" && search()} />
       <button disabled=${busy || q.trim().length < 3} onClick=${search}>${busy ? "Suche …" : "Adresse suchen"}</button></div>
     ${hits && hits.length > 1 && html`<div class="card" style="margin:8px 0;padding:8px">${hits.map(h => html`<div><button class="ghost small" onClick=${() => pick(h)}>${h.name}</button></div>`)}</div>`}
-    <div class="fields"><label class="f"><span>Breitengrad</span><input type="number" step="any" aria-label="Breitengrad" value=${d.latitude ?? ""} onInput=${e => setD({ ...d, latitude: e.target.value === "" ? null : Number(e.target.value) })} /></label>
-      <label class="f"><span>Längengrad</span><input type="number" step="any" aria-label="Längengrad" value=${d.longitude ?? ""} onInput=${e => setD({ ...d, longitude: e.target.value === "" ? null : Number(e.target.value) })} /></label></div>
+    <div class="fields"><label class="f"><span>Breitengrad</span><${DecimalInput} aria-label="Breitengrad" value=${d.latitude} onValue=${v => setD({ ...d, latitude: v })} /></label>
+      <label class="f"><span>Längengrad</span><${DecimalInput} aria-label="Längengrad" value=${d.longitude} onValue=${v => setD({ ...d, longitude: v })} /></label></div>
     <p class="muted small">Die Adresse wird nur zur Suche an OpenStreetMap (Nominatim) gesendet; gespeichert werden die Koordinaten. ${d.latitude != null && html`<a href=${`https://www.openstreetmap.org/?mlat=${d.latitude}&mlon=${d.longitude}#map=17/${d.latitude}/${d.longitude}`} target="_blank" rel="noopener">Auf der Karte prüfen</a>`}</p>
     <h3 class="small" style="margin-top:12px">Dachflächen</h3>
     <div class="scroll"><table><thead><tr><th>Bezeichnung</th><th class="r">kWp</th><th class="r">Neigung °</th><th>Ausrichtung</th><th></th></tr></thead><tbody>
       ${planes.map((p, i) => html`<tr>
         <td><input aria-label="Bezeichnung" value=${p.name} onInput=${e => upd(i, "name", e.target.value)} /></td>
-        <td class="r"><input type="number" aria-label="kWp" style="width:6em" min="0" step="0.01" value=${p.kwp} onInput=${e => upd(i, "kwp", num(e.target.value))} /></td>
-        <td class="r"><input type="number" aria-label="Neigung" style="width:5em" min="0" max="90" value=${p.tilt} onInput=${e => upd(i, "tilt", num(e.target.value))} /></td>
+        <td class="r"><${DecimalInput} aria-label="kWp" style="width:6em;text-align:right" digits=${2} nullable=${false} value=${p.kwp} onValue=${v => upd(i, "kwp", Math.max(0, v))} /></td>
+        <td class="r"><${DecimalInput} aria-label="Neigung" style="width:5em;text-align:right" nullable=${false} value=${p.tilt} onValue=${v => upd(i, "tilt", Math.max(0, Math.min(90, v)))} /></td>
         <td><select aria-label="Ausrichtung" value=${AZ.some(a => a[0] === p.azimuth) ? p.azimuth : "x"} onChange=${e => e.target.value !== "x" && upd(i, "azimuth", Number(e.target.value))}>
             ${AZ.map(([v, l]) => html`<option value=${v}>${l} (${v}°)</option>`)}${!AZ.some(a => a[0] === p.azimuth) && html`<option value="x">${p.azimuth}°</option>`}</select>
-          <input type="number" aria-label="Azimut" style="width:5em;margin-left:4px" min="-180" max="180" value=${p.azimuth} title="0 = Süd, -90 = Ost, 90 = West" onInput=${e => upd(i, "azimuth", num(e.target.value))} /></td>
+          <${DecimalInput} aria-label="Azimut" style="width:5em;margin-left:4px" value=${p.azimuth} nullable=${false} title="0 = Süd, -90 = Ost, 90 = West" onValue=${v => upd(i, "azimuth", Math.max(-180, Math.min(180, v)))} /></td>
         <td class="r"><button class="ghost small" title="Fläche löschen" onClick=${() => confirm(`Fläche „${p.name}“ löschen?`) && setD({ ...d, planes: planes.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
     </tbody></table></div>
     <div class="row" style="margin:8px 0"><button onClick=${() => setD({ ...d, planes: [...planes, { name: planes.length ? `Fläche ${planes.length + 1}` : "Dach", kwp: 0, tilt: 30, azimuth: 0 }] })}>+ Dachfläche</button>
