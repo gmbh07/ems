@@ -1610,7 +1610,8 @@ const GF_FIELDS = (areas) => [
   ["snap", "Nieder-Arbeitspreis (Sommer 10–16 Uhr, Winter 23–5 Uhr)", "bool"],
   ["included_in_import", "Mein Bezugspreis enthält die Netzentgelte je kWh schon", "bool", { help: "dann zählt in der Wirtschaftlichkeit nur die zusätzliche Ersparnis beim Leistungspreis" }],
   ["vat_pct", "Umsatzsteuer", "num", { unit: "%" }],
-  ["meter_fee_eur_month", "Messentgelt je Monat (netto)", "num", { unit: "€", help: "von der Netzrechnung, optional" }],
+  ["meter_fee_eur_month", "Messentgelt je Monat (netto)", "num", { unit: "€", help: "von der Netzrechnung, optional – gleich mit und ohne Anlage, ändert die Ersparnis nicht" }],
+  ["levies_ct", "Abgaben je kWh (netto)", "num", { unit: "ct/kWh", digits: 3, help: "Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust laut Rechnung (2026: 0,10 + 0,583 + 0,037 = 0,72 ct)" }],
   ["auto_update", "Tarifwerte automatisch aktualisieren", "bool", { help: "neue Werte (z. B. die endgültige Verordnung) kommen täglich aus dem Projekt" }],
 ];
 const GF_OWN = [
@@ -1680,6 +1681,7 @@ function ControlGridFees({ user }) {
           <tr><td>Arbeitspreis</td><td class="r">${gfCt(tf.ap, "ct/kWh")}</td></tr>
           <tr><td>Nieder-Arbeitspreis${tf.snap ? "" : " (aus)"}</td><td class="r">${gfCt(tf.ap_low, "ct/kWh")}</td></tr>
           <tr><td>Netzverlustentgelt</td><td class="r">${gfCt(tf.loss, "ct/kWh")}</td></tr>
+          <tr><td>Abgaben je kWh</td><td class="r">${gfCt(tf.levies, "ct/kWh")}</td></tr>
         </tbody></table>
         <p class="muted small">Netto, zuzüglich ${nf1.format(tf.vat_pct)} % USt. Quelle: ${g.table.source || "Tariftabelle"} (${g.table.version}).</p>`}
         ${admin && html`<div class="row"><button class="ghost" disabled=${busy === "refresh"} onClick=${refresh}>${busy === "refresh" ? "Prüfe …" : "Tarifwerte jetzt prüfen"}</button>${g.error && html`<span class="muted small">${g.error}</span>`}</div>`}</div>
@@ -2178,6 +2180,7 @@ function CommunityEditor({ list, onChange }) {
            ["grid_saving_ct", "Netzentgelt-Ersparnis ct/kWh"], ["annual_fee", "Mitgliedsbeitrag €/Jahr"]].map(([k, l]) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${l}
           <input type="number" step="any" style="width:7em" aria-label=${l} value=${c[k]} onInput=${e => upd(i, { [k]: num(e.target.value) })} /></label>`)}
       </div>
+      ${(c.kind === "eeg_local" || c.kind === "eeg_regional") && html`<p class="muted small" style="margin:4px 0 0">Netzentgelt-Ersparnis brutto je kWh aus der Gemeinschaft: ${c.kind === "eeg_local" ? "57" : "28"} % des Netznutzungs-Arbeitspreises plus die entfallenden Abgaben (Elektrizitätsabgabe, Erneuerbaren-Förderbeitrag Arbeit und Verlust). Beispiel Netzebene 7 Steiermark 2026: ${c.kind === "eeg_local" ? "(8,82 × 57 % + 0,72) × 1,2 ≈ 6,9" : "(8,82 − 6,35 + 0,72) × 1,2 ≈ 3,8"} ct. Bürgerenergiegemeinschaften (BEG): 0.</p>`}
       <${ZeroPriceEditor} c=${c} onChange=${patch => upd(i, patch)} />
       <details open=${!!open[i]} onToggle=${e => setOpen({ ...open, [i]: e.target.open })} style="margin-top:8px"><summary class="small">Monatswerte (${c.months.length} erfasst)</summary>
         <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung kWh</th><th class="r">davon verschenkt</th><th class="r">Gutschrift €</th><th class="r">Bezug kWh</th><th class="r">Kosten €</th><th>Quelle · Beleg</th></tr></thead><tbody>

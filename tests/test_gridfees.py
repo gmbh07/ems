@@ -84,6 +84,7 @@ def test_month_with_and_without_plant():
     w, wo = m["with"], m["without"]
     assert w["kwh"] == 2 and w["kwh_low"] == 1 and w["peak_kw"] == 3.0 and w["billed_kw"] == 3.0
     assert wo["peak_kw"] == 11.0
+    assert w["loss_eur"] == pytest.approx(2 * (0.336 + 0.72) * 1.2 / 100, abs=0.006)   # Netzverlust + Abgaben
     assert w["power_eur"] == pytest.approx(3 * 321 * 1.2 / 100, abs=0.01)
     assert wo["power_eur"] == pytest.approx((10 * 321 + 482) * 1.2 / 100, abs=0.01)
     assert m["saving_extra_eur"] == pytest.approx(wo["power_eur"] - w["power_eur"], abs=0.01)

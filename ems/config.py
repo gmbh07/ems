@@ -586,6 +586,8 @@ class GridFeeConfig(BaseModel):
     included_in_import: bool = False         # Bezugspreis enthält die arbeitsabhängigen Netzentgelte schon
     vat_pct: float = Field(20.0, ge=0, le=50)
     meter_fee_eur_month: float = Field(0.0, ge=0, le=100)   # Messentgelt je Monat (netto), falls bekannt
+    # Abgaben je kWh (netto): Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust (Rechnung 2026)
+    levies_ct: float = Field(0.72, ge=0, le=20)
     auto_update: bool = True                 # Tariftabelle regelmäßig aus dem Projekt aktualisieren
     # eigene Werte (ct netto); leer = Wert aus der Tariftabelle
     lp_low_ct: float | None = Field(None, ge=0)        # Monatsleistungspreis bis 10 kW, ct/kW

@@ -172,7 +172,8 @@ class GridFeeService:
         out = {"area": cfg.area, "area_name": a["name"], "system": "new" if new else "transition",
                "loss": pick(cfg.loss_ct, a["loss"]), "threshold_kw": float(t.get("threshold_kw", 10)),
                "min_kw": float(t.get("min_kw", 2)), "snap": cfg.snap, "measured": cfg.measured,
-               "meter_fee_ct": cfg.meter_fee_eur_month * 100, "vat_pct": cfg.vat_pct}
+               "meter_fee_ct": cfg.meter_fee_eur_month * 100, "vat_pct": cfg.vat_pct,
+               "levies": float(cfg.levies_ct)}
         if new:
             f = a["final"]
             out.update(lp_low=pick(cfg.lp_low_ct, f["lp_low"]), lp_high=pick(cfg.lp_high_ct, f["lp_high"]),
@@ -240,7 +241,7 @@ class GridFeeService:
                 peak, pts = live_peak
             lp, kw_bill = self.power_cost(tf, peak)
             ap = res.pop(label + "_ap_ct", 0.0)
-            loss = kwh * tf["loss"]
+            loss = kwh * (tf["loss"] + tf.get("levies", 0.0))    # Netzverlust + Abgaben je kWh
             net = ap + lp + loss + tf["meter_fee_ct"]
             vat = 1 + tf["vat_pct"] / 100
             res[label] = {"kwh": round(kwh, 2), "kwh_low": round(kwh_low, 2), "peak_kw": None if peak is None
@@ -276,6 +277,6 @@ class GridFeeService:
             return None
         lp, kw = self.power_cost(tf, peak_kw)
         ap = kwh_year * ((1 - low_share) * tf["ap"] + low_share * tf["ap_low"])
-        net = 12 * (lp + tf["meter_fee_ct"]) + ap + kwh_year * tf["loss"]
+        net = 12 * (lp + tf["meter_fee_ct"]) + ap + kwh_year * (tf["loss"] + tf.get("levies", 0.0))
         return {"total_eur": round(net * (1 + tf["vat_pct"] / 100) / 100, 2),
                 "power_eur": round(12 * lp * (1 + tf["vat_pct"] / 100) / 100, 2), "billed_kw": kw}

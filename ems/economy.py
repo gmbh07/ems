@@ -192,7 +192,11 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             plan_exp = (b.get("cost_export_revenue", 0.0) / exp_kwh) if exp_kwh > 0.5 else \
                 price("grid_export", mid) / 100                                     # € je kWh
             ip = active_plan(cfg.import_tariffs, date(int(m.month[:4]), int(m.month[5:7]), 15))
-            energy = (ip.energy_ct if ip is not None and ip.energy_ct is not None else price("grid_import", mid)) / 100
+            if ip is not None and ip.energy_ct is not None:
+                energy = ip.energy_ct / 100
+            else:   # Aufschlag (Netzentgelte, Abgaben) fällt auch beim Bezug aus der Gemeinschaft an
+                add = ip.add_ct if ip is not None and ip.kind in ("url", "spot") else 0.0
+                energy = (price("grid_import", mid) - add) / 100
             received, paid = community_amounts(c, m)
             zp = zero_price(c, m.month)
             zero_income = m.export_free_kwh * zp.ct / 100 if zp else 0.0      # vom Empfänger bezahlt
