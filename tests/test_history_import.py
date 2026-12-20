@@ -1,7 +1,7 @@
 """Import historischer Energiedaten aus Datei-Exporten (z. B. Fronius Solar.web) – CSV und Excel."""
 import io
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -170,3 +170,74 @@ def test_grid_operator_long_format_with_mixed_intervals_and_dst(tmp_path):
     assert len(q) == 100 and all(r["avg"] == pytest.approx(1.0) for r in q)
     assert res["keys"] == {"grid_import": 29.8, "grid_export": 10.0}
     assert db.one("SELECT count(*) AS n FROM series WHERE key='site:grid'")["n"] == 300
+
+
+def eda_csv(start_utc, quarters, series, dup=None):
+    """Wie der ausführliche Smart-Meter-Export österreichischer Netzbetreiber: je Messreihe (OBIS, Beschreibung,
+    Gemeinschaft) eigene Zeilen, Zeitzone MEZ/MESZ je Zeitpunkt, Status gemessen/estimiert, Export-Datum vorne.
+    series: [(obis, beschreibung, eeg, wert, ab_viertelstunde)] – erfundene Kennungen."""
+    tz = ZoneInfo(TZ)
+    head = ("Export_Bezeichnung;Export_Datum;Anlage;Zählpunkt;Konfiguration;Energierichtung;Von;Zeitzone;Bis;Zeitzone;"
+            "OBIS;Messintervall;Beschreibung;EEG;Wert;Einheit;Status;")
+    lines = [head]
+
+    def loc(u):
+        d = u.astimezone(tz)
+        return d.strftime("%d.%m.%Y %H:%M:%S"), "MESZ" if d.dst() else "MEZ"
+
+    for obis, text, eeg, val, first in series:
+        for q in range(first, quarters):
+            a = start_utc + timedelta(minutes=15 * q)
+            (va, za), (vb, zb) = loc(a), loc(a + timedelta(minutes=15))
+            row = (f'"Test";01.01.2027 10:00:00;12345;AT0000000000000000000000000000001;IME;Einspeisung;'
+                   f"{va};{za};{vb};{zb};1-1:2.9.0 {obis};QH;{text};{eeg};{val};kWh;gemessen;")
+            lines.append(row)
+            if dup and (obis, eeg, q) == dup:
+                lines.append(row.replace(f";{val};kWh;gemessen;", ";0,500000;kWh;estimiert;"))
+    return "\r\n".join(lines).encode("utf-8-sig")
+
+
+def test_eda_export_with_communities_status_and_dst(tmp_path):
+    """Gesamt-Einspeisung aus G.01, davor aus P.01 (+ Anteile der Gemeinschaften), Herbst-Umstellung über MEZ/MESZ."""
+    eeg1, eeg2 = "AT00000000000000RC0000000000000001", "AT00000000000000RC0000000000000002"
+    start = datetime(2025, 10, 24, 22, 0, tzinfo=timezone.utc)          # 25.10.2025 00:00 MESZ
+    n = 96 + 100                                                         # 25.10. + 26.10. (25 Stunden)
+    data = eda_csv(start, n, [("P.01", "Einspeisung ins Netz", "", "0,050000", 0),
+                              ("G.01", "Einspeisung lt. Messung (gesamt)", "", "0,100000", 96),
+                              ("G.03T", "Einspeisung in EEG", eeg1, "0,010000", 96),
+                              ("G.03T", "Einspeisung in EEG", eeg2, "0,040000", 96)],
+                   dup=("G.03T", eeg1, 120))
+    # ab der Gemeinschaft gilt: ins Netz (0,05) = gesamt (0,10) − Anteile (0,01 + 0,04)
+    info = hi.analyse(hi.read_rows(data))
+    assert info["time_name"] == "Von" and info["long_format"] and info["intervals"] == [900]
+    assert info["rows"] == n
+    cols = info["columns"]
+    total = cols[0]
+    assert total["derived"] and total["key"] == "grid_export" and total["unit"] == "kWh"
+    assert "Netz + Gemeinschaft" in total["name"]
+    assert round(total["sum"], 3) == round(96 * 0.05 + 100 * 0.10, 3)
+    assert [c["key"] for c in cols[1:]] == [None] * 4                    # Einzelreihen nicht doppelt
+    eeg_cols = [c for c in cols if eeg1 in c["name"]]
+    assert len(eeg_cols) == 1 and round(eeg_cols[0]["sum"], 3) == 1.0   # gemessen schlägt estimiert
+    db = Database(tmp_path / "e.db")
+    res = hi.apply(db, info, {total["index"]: {"key": "grid_export", "unit": "kWh"}}, TZ, "eda.csv",
+                   now=datetime(2026, 1, 1).timestamp())
+    assert res["keys"] == {"grid_export": 14.8}
+    tz = ZoneInfo(TZ)
+    a, b = datetime(2025, 10, 26, tzinfo=tz).timestamp(), datetime(2025, 10, 27, tzinfo=tz).timestamp()
+    day = db.query("SELECT wh FROM energy WHERE key='site:grid_export' AND bucket>=? AND bucket<?", (a, b))
+    assert len(day) == 25 and all(r["wh"] == pytest.approx(400) for r in day)
+
+
+def test_eda_export_without_total_and_spring_dst(tmp_path):
+    """Nur „ins Netz“ (keine Gemeinschaft): Spalte wird direkt vorgeschlagen; Frühjahr 01:45 MEZ → 03:00 MESZ."""
+    start = datetime(2026, 3, 28, 23, 0, tzinfo=timezone.utc)           # 29.03.2026 00:00 MEZ
+    info = hi.analyse(hi.read_rows(eda_csv(start, 92, [("P.01", "Einspeisung ins Netz", "", "0,250000", 0)])))
+    assert info["intervals"] == [900] and len(info["columns"]) == 1
+    col = info["columns"][0]
+    assert col["key"] == "grid_export" and not col["derived"]
+    db = Database(tmp_path / "e.db")
+    hi.apply(db, info, {col["index"]: {"key": "grid_export", "unit": "kWh"}}, TZ, "eda.csv",
+             now=datetime(2026, 6, 1).timestamp())
+    rows = db.query("SELECT wh FROM energy WHERE key='site:grid_export'")
+    assert len(rows) == 23 and all(r["wh"] == pytest.approx(1000) for r in rows)

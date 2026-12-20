@@ -23,7 +23,7 @@ import statistics
 import time
 import zipfile
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
@@ -201,6 +201,9 @@ def _norm(s) -> str:
 
 def guess_key(header: str) -> str | None:
     h = _norm(header)
+    m = re.search(r"1-1:([12])\.9\.0", h)                 # OBIS-Kennzahl: 1.9.0 Bezug, 2.9.0 Einspeisung
+    if m:
+        return "grid_import" if m.group(1) == "1" else "grid_export"
     flat = h.replace(" ", "").replace("_", "")
     if "batt" in flat and flat.endswith("grid"):           # Anteil aus dem Netz – schon in laden/entladen enthalten
         return None
@@ -241,12 +244,32 @@ def guess_unit(header: str, values: list[float]) -> str:
 _UNIT_VALUES = {"kwh": "kWh", "wh": "Wh", "kw": "kW", "w": "W"}
 
 
+_CET = ZoneInfo("Europe/Vienna")
+_TZ_VALUES = {"mez": 0, "cet": 0, "winterzeit": 0, "mesz": 1, "cest": 1, "sommerzeit": 1}
+# Status je Wert: gemessen vor geschätzt vor ungültig (bei doppelten Zeilen gilt der bessere)
+_STATUS = {"gemessen": 0, "measured": 0, "real": 0, "ok": 0, "gueltig": 0, "valid": 0, "abgerechnet": 0,
+           "estimiert": 1, "geschaetzt": 1, "estimated": 1, "ersatzwert": 1, "vorlaeufig": 1, "berechnet": 1,
+           "fehlt": 2, "ungueltig": 2, "invalid": 2, "missing": 2}
+
+
+def _time_rank(name) -> int:
+    """Eignung als Zeitspalte nach dem Namen: Beginn > neutral > Ende > Export-/Erstelldatum."""
+    n = _norm(name)
+    if re.search(r"export|erstellt|created|abgerufen|download|abfrage", n):
+        return -2
+    if re.search(r"(^|[^a-z])(bis|ende|end|to)([^a-z]|$)|endzeit|enddatum|zeitende", n):
+        return -1
+    if re.search(r"(^|[^a-z])(von|beginn|start|from|ab)([^a-z]|$)|zeitstempel|timestamp|datum|zeit|time|date", n):
+        return 1
+    return 0
+
+
 def _end_column(names: list[str], raw: list[tuple], tcol: int) -> int | None:
     """Spalte „Bis“/„Ende“: Datum, das in fast jeder Zeile nach der Zeitspalte liegt."""
     sample = raw[:500]
-    for i in range(len(names)):
-        if i == tcol:
-            continue
+    order = sorted((i for i in range(len(names)) if i != tcol and _time_rank(names[i]) > -2),
+                   key=lambda i: (_time_rank(names[i]) != -1, abs(i - tcol)))
+    for i in order:
         ok = 0
         for t, r in sample:
             e = parse_time(r[i]) if len(r) > i else None
@@ -264,19 +287,122 @@ def _unit_column(names: list[str], raw: list[tuple]) -> int | None:
     return None
 
 
-def _group_column(names: list[str], raw: list[tuple], skip: set[int]) -> int | None:
-    """Langformat (z. B. Netzbetreiber: Zählpunkt; Von; Bis; Wert; Einheit): Textspalte mit wenigen Werten."""
-    sample = raw[:5000]
+def _tz_columns(names: list[str], raw: list[tuple]) -> list[int]:
+    """Spalten mit MEZ/MESZ (Winter-/Sommerzeit) – machen die doppelte Stunde im Herbst eindeutig."""
+    out = []
+    for i in range(len(names)):
+        vals = {_norm(r[i]) for _, r in raw[:2000] if len(r) > i and r[i] not in (None, "")}
+        if vals and vals <= set(_TZ_VALUES):
+            out.append(i)
+    return out
+
+
+def _status_column(names: list[str], raw: list[tuple], skip: set) -> int | None:
     for i in range(len(names)):
         if i in skip:
             continue
-        vals = [r[i] for _, r in sample if len(r) > i and r[i] not in (None, "")]
-        if len(vals) < 0.9 * len(sample) or any(parse_num(v) is not None or parse_time(v) for v in vals[:50]):
-            continue
-        distinct = {str(v).strip() for _, r in raw if len(r) > i and (v := r[i]) not in (None, "")}
-        if 1 <= len(distinct) <= 8:
+        vals = {_norm(r[i]) for _, r in raw[:5000] if len(r) > i and r[i] not in (None, "")}
+        if vals and (vals <= set(_STATUS) or (re.search(r"status|qualitaet|quality", _norm(names[i]))
+                                              and len(vals) <= 10 and vals & set(_STATUS))):
             return i
     return None
+
+
+def _from_offset(t: datetime, summer: int) -> datetime:
+    """Ortszeit mit Angabe MEZ/MESZ → Ortszeit Europe/Vienna mit eindeutigem fold."""
+    aware = t.replace(tzinfo=timezone(timedelta(hours=2 if summer else 1)))
+    return aware.astimezone(_CET).replace(tzinfo=None)
+
+
+def _ambiguous(t: datetime) -> bool:
+    """Doppelte Ortszeit (Herbst, 02:00–03:00)?"""
+    return t.replace(tzinfo=_CET, fold=0).utcoffset() > t.replace(tzinfo=_CET, fold=1).utcoffset()
+
+
+def _group_columns(names: list[str], raw: list[tuple], skip: set[int]) -> list[int]:
+    """Langformat (z. B. Netzbetreiber: Zählpunkt; Von; Bis; Wert; Einheit): Textspalten, deren Werte die
+    Messreihe bestimmen (Zählpunkt, OBIS-Kennzahl, Beschreibung, Gemeinschaft …)."""
+    sample = raw[::max(1, len(raw) // 5000)]       # über die ganze Datei verteilt (Reihen stehen oft in Blöcken)
+    cand = []
+    for i in range(len(names)):
+        if i in skip or re.search(r"intervall|interval|aufloesung|resolution|zeitzone|time ?zone|status",
+                                  _norm(names[i])):
+            continue
+        vals = [r[i] for _, r in sample if len(r) > i and r[i] not in (None, "")]
+        if not vals or any(parse_num(v) is not None or parse_time(v) for v in vals[::max(1, len(vals) // 50)]):
+            continue
+        distinct = {str(v).strip() if (v := (r[i] if len(r) > i else None)) is not None else "" for _, r in raw}
+        cand.append((i, len(distinct), len(vals) >= 0.9 * len(sample)))
+    varying = [i for i, n, _ in cand if 2 <= n <= 50]
+    if varying:
+        return varying
+    single = [i for i, n, full in cand if n == 1 and full]
+    named = [i for i in single if re.search(r"zaehlpunkt|messpunkt|obis|kennzahl|beschreibung|richtung",
+                                            _norm(names[i]))]
+    return named or single[:1]                     # beschreibende Spalten bleiben in der Bezeichnung
+
+
+_OBIS = re.compile(r"1-1:([12])\.9\.0\s*([PG])\.0*(\d+)")
+
+
+def _eda_groups(labels: list[str]) -> dict[str, dict[str, list[int]]]:
+    """Messreihen nach OBIS-Kennzahl (österreichische Smart-Meter-Daten): je Richtung (1 Bezug, 2 Einspeisung)
+    G.01 = gesamt lt. Messung, P.01 = Netz bzw. Lieferant, G.02 ff. = Anteile von Energiegemeinschaften."""
+    out: dict[str, dict[str, list[int]]] = {}
+    for j, label in enumerate(labels):
+        m = _OBIS.search(label)
+        if not m:
+            continue
+        d, kind, num = m.group(1), m.group(2), int(m.group(3))
+        g = out.setdefault(d, {"total": [], "net": [], "shares": [], "all": []})
+        g["all"].append(j)
+        if kind == "G" and num == 1:
+            g["total"].append(j)
+        elif kind == "P" and num == 1:
+            g["net"].append(j)
+        elif kind == "G":
+            g["shares"].append(j)
+    return out
+
+
+def _eda_totals(labels: list[str], rows: list[list]) -> dict[str, tuple[str, int]]:
+    """Gesamtwert je Richtung als zusätzliche Spalte: „gesamt lt. Messung“, wo vorhanden, sonst Netz + Anteile
+    der Gemeinschaften (vor dem Beitritt zu einer Gemeinschaft ist „Netz“ schon alles). Die Ergänzung wird nur
+    verwendet, wenn gesamt = Netz + Anteile in den Zeiten mit allen Reihen tatsächlich aufgeht."""
+    out: dict[str, tuple[str, int]] = {}
+    width = 2 + len(labels)
+    for d, g in sorted(_eda_groups(labels).items()):
+        if len(g["total"]) != 1 or len(g["net"]) > 1 or not (g["net"] or g["shares"]):
+            continue
+        tj, nj, sj = 2 + g["total"][0], (2 + g["net"][0]) if g["net"] else None, [2 + j for j in g["shares"]]
+
+        def num(row, i):
+            v = row[i]
+            return None if v is None else parse_num(v)
+
+        diff = base = 0.0
+        n = 0
+        if nj is not None:
+            for row in rows:
+                tv, nv = num(row, tj), num(row, nj)
+                if tv is None or nv is None:
+                    continue
+                diff += abs(tv - nv - sum(num(row, i) or 0.0 for i in sj))
+                base += abs(tv)
+                n += 1
+        verified = n > 0 and diff <= 0.01 * base + 0.0005 * n
+        idx = width + len(out)
+        for row in rows:
+            tv = num(row, tj)
+            if tv is None and nj is not None and (nv := num(row, nj)) is not None:
+                shares = [x for i in sj if (x := num(row, i)) is not None]
+                tv = nv + sum(shares) if verified else (nv if not shares else None)
+            while len(row) < idx:
+                row.append(None)
+            row.append(tv)
+        what = "Bezug" if d == "1" else "Einspeisung"
+        out[d] = (f"{what} gesamt (lt. Messung, davor {'Netz + Gemeinschaft' if verified else 'Netz'})", idx)
+    return out
 
 
 def analyse(rows: list[list]) -> dict:
@@ -284,15 +410,19 @@ def analyse(rows: list[list]) -> dict:
     rows = [r for r in rows if r and any(c not in (None, "") for c in r)]
     if not rows:
         raise ValueError("Keine Daten in der Datei")
-    # Zeitspalte und erste Datenzeile: Spalte, in der die meisten Zeilen ein Datum enthalten
-    best = None
-    for col in range(min(4, max(len(r) for r in rows))):
+    # Zeitspalte und erste Datenzeile: Spalte, in der die meisten Zeilen ein Datum enthalten. Gibt es mehrere
+    # (z. B. Export-Datum, Von, Bis), entscheidet der Spaltenname.
+    width = max(len(r) for r in rows[:400])
+    cands = []
+    for col in range(min(16, width)):
         hits = [i for i, r in enumerate(rows[:400]) if len(r) > col and parse_time(r[col])]
-        if len(hits) >= 2 and (best is None or len(hits) > len(best[1])):
-            best = (col, hits)
-    if best is None:
+        if len(hits) >= 2:
+            hrow = rows[hits[0] - 1] if hits[0] >= 1 else []
+            cands.append((col, hits, _time_rank(hrow[col] if len(hrow) > col else "")))
+    if not cands:
         raise ValueError("Keine Spalte mit Datum/Uhrzeit gefunden")
-    tcol, hits = best
+    most = max(len(h) for _, h, _ in cands)
+    tcol, hits, _ = max((c for c in cands if len(c[1]) >= 0.8 * most), key=lambda c: (c[2], len(c[1]), -c[0]))
     first = hits[0]
     head = rows[first - 1] if first >= 1 else []
     head2 = rows[first - 2] if first >= 2 else []
@@ -311,41 +441,83 @@ def analyse(rows: list[list]) -> dict:
         raise ValueError("Keine Datenzeilen gefunden")
     ecol = _end_column(names, raw, tcol)
     ucol = _unit_column(names, raw)
-    gcol = _group_column(names, raw, {c for c in (tcol, ecol, ucol) if c is not None})
+    tzcols = _tz_columns(names, raw)
+    tz_t = next((c for c in tzcols if c > tcol and (ecol is None or ecol < tcol or c < ecol)), None)
+    if tz_t is None and ecol is None and tzcols:
+        tz_t = tzcols[0]
+    tz_e = next((c for c in tzcols if ecol is not None and c > ecol and c != tz_t), None)
+    scol = _status_column(names, raw, {tcol, ecol, ucol, *tzcols})
+    skip = {c for c in (tcol, ecol, ucol, scol, *tzcols) if c is not None}
+    gcols = _group_columns(names, raw, skip)
 
-    # Zeilen mit Ende; doppelte Ortszeit (Umstellung auf Winterzeit) → zweites Auftreten fold=1
+    def gkey(r) -> tuple:
+        return tuple(str(r[c]).strip() if len(r) > c and r[c] is not None else "" for c in gcols)
+
+    def status_rank(r) -> int:
+        return _STATUS.get(_norm(r[scol]), 1) if scol is not None and len(r) > scol and r[scol] else 0
+
+    # Zeilen mit Ende; doppelte Ortszeit (Umstellung auf Winterzeit): mit Zeitzonen-Spalte (MEZ/MESZ) eindeutig,
+    # sonst zweites Auftreten = Winterzeit (fold=1)
     seen: set = set()
     recs = []
     for t, r in raw:
-        g = str(r[gcol]).strip() if gcol is not None and len(r) > gcol else ""
-        if (g, t) in seen:
-            t = t.replace(fold=1)
-        seen.add((g, t))
+        g = gkey(r)
         e = parse_time(r[ecol]) if ecol is not None and len(r) > ecol else None
-        if e is not None and t.fold:
-            e = e.replace(fold=1) if (e - t) < timedelta(hours=2) else e
+        if tz_t is not None:
+            if (v := _TZ_VALUES.get(_norm(r[tz_t]) if len(r) > tz_t else "")) is not None:
+                t = _from_offset(t, v)
+            if e is not None and tz_e is not None and \
+                    (v := _TZ_VALUES.get(_norm(r[tz_e]) if len(r) > tz_e else "")) is not None:
+                e = _from_offset(e, v)
+        else:
+            k = (g, t, r[scol] if scol is not None and len(r) > scol else None)
+            if k in seen and _ambiguous(t):
+                t = t.replace(fold=1)
+            seen.add(k)
+            if e is not None and t.fold:
+                e = e.replace(fold=1) if (e - t) < timedelta(hours=2) else e
         recs.append((t, r, e, g))
 
     units: dict[int, str] = {}
-    if gcol is not None:
-        # Langformat → je Gruppe (Zählpunkt) eine Spalte
-        valcols = [i for i in range(len(names)) if i not in (tcol, ecol, ucol, gcol)
+    derived: set[int] = set()
+    suppressed: set[int] = set()
+    gcol = gcols[0] if gcols else None
+    if gcols:
+        # Langformat → je Messreihe (Zählpunkt, OBIS-Kennzahl, Gemeinschaft …) eine Spalte
+        valcols = [i for i in range(len(names)) if i not in skip and i not in gcols
                    and sum(parse_num(r[i]) is not None for _, r, _, _ in recs[:500] if len(r) > i) >= 0.5 * min(500, len(recs))]
+        if len(valcols) > 1:
+            named = [i for i in valcols if re.search(r"wert|value|menge|energie|energy|kwh|amount", _norm(names[i]))]
+            valcols = named if len(named) == 1 else \
+                [i for i in valcols if len({parse_num(r[i]) for _, r, _, _ in recs[:2000] if len(r) > i}) > 1]
         if len(valcols) != 1:
-            gcol = None
+            gcols, gcol = [], None
         else:
             vc = valcols[0]
             groups = list(dict.fromkeys(g for *_, g in recs))
-            gname = names[gcol]
-            new_names = [names[tcol], names[ecol] if ecol is not None else "Ende"] + [f"{names[vc]} – {gname} {g}" for g in groups]
+            gindex = {g: j for j, g in enumerate(groups)}
+            if len(gcols) == 1:
+                labels = [f"{names[vc]} – {names[gcols[0]]} {g[0]}" for g in groups]
+            else:                                   # Beschreibung zuerst, dann die übrigen Kennspalten
+                order = sorted(range(len(gcols)), key=lambda k: not re.search(
+                    r"beschreibung|bezeichnung|description|text|name", _norm(names[gcols[k]])))
+                labels = [" · ".join(g[k] for k in order if g[k]) or "Wert" for g in groups]
+            new_names = [names[tcol], names[ecol] if ecol is not None else "Ende"] + labels
             table: dict = {}
+            ranks: dict = {}
             unit_count: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
             for t, r, e, g in recs:
-                row = table.setdefault((t, t.fold, e), [t, e] + [None] * len(groups))
-                j = groups.index(g)
+                key = (t, t.fold, e)
+                row = table.setdefault(key, [t, e] + [None] * len(groups))
+                j = gindex[g]
+                rk = status_rank(r)
+                if ranks.get((key, j), 99) < rk:     # gemessen schlägt geschätzt (doppelte Zeile)
+                    continue
+                ranks[(key, j)] = rk
                 row[2 + j] = r[vc] if len(r) > vc else None
                 if ucol is not None and len(r) > ucol and r[ucol]:
                     unit_count[2 + j][_UNIT_VALUES.get(str(r[ucol]).strip().lower(), "")] += 1
+            del ranks
             for j, cnt in unit_count.items():
                 u = max(cnt, key=cnt.get)
                 if u:
@@ -353,6 +525,12 @@ def analyse(rows: list[list]) -> dict:
             names = new_names
             recs = [(row[0], row, row[1], "") for row in table.values()]
             tcol, ecol, ucol = 0, 1, None
+            # Smart-Meter-Daten mit Energiegemeinschaft: Gesamtwert je Richtung ergänzen
+            for d, (label, idx) in _eda_totals(labels, [row for _, row, _, _ in recs]).items():
+                names.append(label)
+                derived.add(idx)
+                suppressed.update(_eda_groups(labels).get(d, {}).get("all", []))
+                units[idx] = next((units[2 + j] for j in _eda_groups(labels)[d]["all"] if 2 + j in units), "kWh")
     if gcol is None and ucol is not None:
         u = _UNIT_VALUES.get(str(raw[0][1][ucol]).strip().lower())
         if u:
@@ -361,13 +539,21 @@ def analyse(rows: list[list]) -> dict:
     recs.sort(key=lambda x: (x[0].replace(tzinfo=None), x[0].fold))
     data = [(t, r, e) for t, r, e, _ in recs]
     if ecol is not None:
-        durs = [(e - t).total_seconds() for t, _, e in data if e]
+        durs = [(lambda x: x[1] - x[0])(_span_ts(t, e, None)) for t, _, e in data if e]
         interval = statistics.median(durs) if durs else 3600.0
     else:
         deltas = [(b[0] - a[0]).total_seconds() for a, b in zip(data, data[1:]) if b[0] > a[0]]
         interval = statistics.median(deltas) if deltas else 3600.0
     monthly = interval >= 27 * 86400
-    intervals = sorted({int((e - t).total_seconds()) for t, _, e in data if e}) if ecol is not None else [int(interval)]
+    if ecol is not None:
+        cnt: dict[int, int] = defaultdict(int)
+        for d in durs:
+            cnt[int(d)] += 1
+        # Tag mit Zeitumstellung (23/25 h) nicht als eigenes Intervall anzeigen
+        intervals = sorted(k for k, c in cnt.items()
+                           if not (c <= 4 and any(cnt.get(k + x, 0) > c for x in (-3600, 3600))))
+    else:
+        intervals = [int(interval)]
     cols = []
     long_format = gcol is not None
     for i, name in enumerate(names):
@@ -376,10 +562,12 @@ def analyse(rows: list[list]) -> dict:
         vals = [v for v in (parse_num(r[i]) if len(r) > i else None for _, r, _ in data) if v is not None]
         if len(vals) < max(1, len(data) // 20) or (not long_format and len(vals) < len(data[:2000]) // 4):
             continue
-        cols.append({"index": i, "name": name, "key": guess_key(name), "unit": units.get(i) or guess_unit(name, vals[:2000]),
-                     "sample": vals[:3], "sum": round(sum(vals), 3)})
+        key = None if (i - 2) in suppressed and i not in derived else guess_key(name)
+        cols.append({"index": i, "name": name, "key": key, "unit": units.get(i) or guess_unit(name, vals[:2000]),
+                     "sample": vals[:3], "sum": round(sum(vals), 3), "derived": i in derived})
     if not cols:
         raise ValueError("Keine Spalten mit Zahlen gefunden")
+    cols.sort(key=lambda c: not c["derived"])         # berechnete Gesamtwerte zuerst
     # Speicher sparen: bis zum Import nur noch die Zahlenspalten als float behalten
     keep = {c["index"] for c in cols}
     for _t, r, _e in data:
@@ -403,19 +591,16 @@ def _span(t: datetime, interval: float, monthly: bool) -> tuple[datetime, dateti
     return t, t + timedelta(seconds=interval)
 
 
-def _seconds(a: datetime, b: datetime, tz: ZoneInfo | None = None) -> float:
-    if tz is None:
-        return (b - a).total_seconds()
-    return b.replace(tzinfo=tz).timestamp() - a.replace(tzinfo=tz).timestamp()
-
-
-def _hours(a: datetime, b: datetime) -> list[datetime]:
-    h = a.replace(minute=0, second=0, microsecond=0)
-    out = []
-    while h < b:
-        out.append(h)
-        h += timedelta(hours=1)
-    return out
+def _span_ts(a: datetime, b: datetime, tz: ZoneInfo | None) -> tuple[float, float]:
+    """Intervall als Unix-Zeitstempel. Über die Zeitumstellung zählt die echte Dauer; steht eine kurze Zeile
+    ohne Zeitzonen-Angabe am Ende der Sommerzeit (Ende „03:00“ statt der zweiten „02:00“), gilt die kürzere."""
+    tz = tz or _CET
+    ta, tb = a.replace(tzinfo=tz).timestamp(), b.replace(tzinfo=tz).timestamp()
+    naive = (b - a).total_seconds()
+    short = min(naive, tb - ta)
+    if naive > 0 and abs((tb - ta) - naive) == 3600 and 0 < short <= 3600:
+        tb = ta + short
+    return ta, tb
 
 
 def _pv_weight(h: datetime) -> float:
@@ -423,7 +608,8 @@ def _pv_weight(h: datetime) -> float:
     return math.sin(math.pi * x) if 0 < x < 1 else 0.0
 
 
-def to_records(info: dict, mapping: dict[int, dict], end_stamp: bool = False) -> list[dict]:
+def to_records(info: dict, mapping: dict[int, dict], end_stamp: bool = False,
+               tz: ZoneInfo | None = None) -> list[dict]:
     """Datenzeilen → [{t: datetime (Intervallbeginn), sec: Intervall, key: Wh}]"""
     interval, monthly = info["interval_s"], info["monthly"]
     out = []
@@ -440,7 +626,8 @@ def to_records(info: dict, mapping: dict[int, dict], end_stamp: bool = False) ->
             if v is None or not m.get("key"):
                 continue
             u = m.get("unit", "Wh")
-            sec = _seconds(a, b)
+            ta, tb = _span_ts(a, b, tz)
+            sec = tb - ta
             wh = v * (1000 if u in ("kWh", "kW") else 1) * (sec / 3600 if u in ("W", "kW") else 1)
             rec[m["key"]] = rec.get(m["key"], 0.0) + max(0.0, wh)
         if "home" not in rec and "pv" in rec and ("grid_import" in rec or "grid_export" in rec):
@@ -455,23 +642,23 @@ def hourly(records: list[dict], tz: ZoneInfo) -> dict[str, dict[int, float]]:
     """Wh je Schlüssel und Stunde (UTC-Zeitstempel des Stundenbeginns); längere Intervalle werden verteilt."""
     out: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
     for rec in records:
-        a, b = rec["t"], rec["end"]
-        hrs = _hours(a, b)
+        ta, tb = _span_ts(rec["t"], rec["end"], tz)
+        h0 = int(ta) // 3600 * 3600
+        hrs = list(range(h0, math.ceil(tb), 3600)) or [h0]
         for k, wh in rec.items():
             if k in ("t", "end", "_derived"):
                 continue
             if len(hrs) <= 1:
                 weights = [1.0]
             elif k in ("pv", "grid_export"):                 # Einspeisung nur, wenn die Sonne scheint
-                weights = [_pv_weight(h) for h in hrs]
+                weights = [_pv_weight(datetime.fromtimestamp(h, tz)) for h in hrs]
                 if not sum(weights):
                     weights = [1.0] * len(hrs)
             else:
                 weights = [1.0] * len(hrs)
             tot = sum(weights)
             for h, w in zip(hrs, weights):
-                ts = int(h.replace(tzinfo=tz).timestamp()) // 3600 * 3600
-                out[k][ts] += wh * w / tot
+                out[k][h] += wh * w / tot
     # Verbrauch aus der Bilanz, wenn die Datei keinen enthält
     if "home" not in out and "pv" in out and ("grid_import" in out or "grid_export" in out):
         for ts in set(out["pv"]) | set(out.get("grid_import", {})):
@@ -487,10 +674,11 @@ def fine_series(records: list[dict], tz: ZoneInfo) -> dict[str, dict[int, float]
     series: dict[str, dict[int, float]] = defaultdict(dict)
     q: dict[str, dict[int, list]] = {"imp": defaultdict(lambda: [0.0, 0.0]), "home": defaultdict(lambda: [0.0, 0.0])}
     for rec in records:
-        sec = (rec["end"] - rec["t"]).total_seconds()
+        ta, tb = _span_ts(rec["t"], rec["end"], tz)
+        sec = tb - ta
         if sec > 900 or sec <= 0:
             continue
-        ts0 = int(rec["t"].replace(tzinfo=tz).timestamp())
+        ts0 = int(ta)
         p = {k: v * 3600 / sec for k, v in rec.items() if k not in ("t", "end", "_derived")}
         home = p.get("home")
         if home is None and "pv" in p and ("grid_import" in p or "grid_export" in p):
@@ -533,7 +721,7 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
     tz = ZoneInfo(tz_name)
     now = time.time() if now is None else now
     limit = int(now // 3600 * 3600) - 3600                 # laufende Stunde gehört dem EMS
-    records = to_records(info, mapping, end_stamp)
+    records = to_records(info, mapping, end_stamp, tz)
     hours = hourly(records, tz)
     fine = fine_series(records, tz)
     if not hours:
