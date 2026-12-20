@@ -172,3 +172,15 @@ def test_community_grid_saving_automatic_and_pending_months(db):
     # eigener Wert hat Vorrang
     eg.grid_saving_ct = 1.0
     assert calculate(db, cfg, price, TZ, now, Fees())["communities"][0]["grid_saving"] == pytest.approx(1.5)
+
+
+def test_feed_in_income_grid_and_communities():
+    from ems.economy import feed_in_income
+    buckets = {"2025-12": {"grid_export": 50_000, "cost_export_revenue": 9.0},
+               "2026-01": {"grid_export": 100_000, "cost_export_revenue": 8.0},
+               "2026-02": {"grid_export": 200_000, "cost_export_revenue": 16.0}}
+    eg = [{"export_by_month": {"2026-02": 5.0}, "export_kwh_by_month": {"2026-02": 50.0}}]
+    f = feed_in_income(buckets, eg, "2026-01", "2026-02")
+    # Februar: 50 von 200 kWh an die Gemeinschaft → Tarif-Erlös 16 × 0,75 = 12, Gemeinschaft 5
+    assert (f["total"], f["grid"], f["communities"], f["kwh"], f["community_kwh"]) == (25.0, 20.0, 5.0, 300.0, 50.0)
+    assert f["avg_ct"] == round(100 * 25 / 300, 2)

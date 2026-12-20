@@ -211,7 +211,8 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
         tot = {"name": c.name, "kind": c.kind, "from_date": c.from_date, "to_date": c.to_date, "import_kwh": 0.0,
                "export_kwh": 0.0, "paid": 0.0, "received": 0.0, "zero_kwh": 0.0, "zero_income": 0.0, "effect": 0.0,
                "months": len(c.months), "grid_saving": 0.0, "grid_saving_auto": not c.grid_saving_ct,
-               "pending": community_pending(c, today) if today else []}
+               "pending": community_pending(c, today) if today else [], "export_by_month": {},
+               "export_kwh_by_month": {}}
         for m in c.months:
             b = buckets.get(m.month, {})
             mid = datetime(int(m.month[:4]), int(m.month[5:7]), 15, 12, tzinfo=tz).timestamp()
@@ -233,8 +234,10 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
                 gs = gridfees.community_saving_ct(date(int(m.month[:4]), int(m.month[5:7]), 1), c.kind, c.grid_scope)
             grid_saving = m.import_kwh * (gs or 0.0) / 100
             tot["grid_saving"] += grid_saving
-            eff = (received + zero_income - m.export_kwh * plan_exp) + \
-                (m.import_kwh * energy + grid_saving - paid)
+            eff_exp = received + zero_income - m.export_kwh * plan_exp   # Einspeisung: Gemeinschaft statt Tarif
+            tot["export_by_month"][m.month] = tot["export_by_month"].get(m.month, 0.0) + received + zero_income
+            tot["export_kwh_by_month"][m.month] = tot["export_kwh_by_month"].get(m.month, 0.0) + m.export_kwh
+            eff = eff_exp + (m.import_kwh * energy + grid_saving - paid)
             per[m.month] = per.get(m.month, 0.0) + eff
             tot["import_kwh"] += m.import_kwh
             tot["export_kwh"] += m.export_kwh
@@ -245,6 +248,31 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             tot["effect"] += eff
         summary.append({k: round(v, 2) if isinstance(v, float) else v for k, v in tot.items()})
     return per, summary
+
+
+def feed_in_income(buckets: dict[str, dict], eg_summary: list[dict], m_first: str, m_last: str) -> dict:
+    """Erträge aus allen Einspeisungen (Netz-Tarif bzw. OeMAG/tatsächlich ausbezahlt und Energiegemeinschaften) von
+    m_first bis m_last (JJJJ-MM). Was an eine Gemeinschaft geht, zählt mit deren Gutschrift statt mit dem Tarif."""
+    kwh = grid = comm = comm_kwh = 0.0
+    for k, b in buckets.items():
+        if m_first <= k <= m_last:
+            kwh += b.get("grid_export", 0.0) / 1000
+            grid += b.get("cost_export_revenue", 0.0)
+    for c in eg_summary:
+        for k, eur in c.get("export_by_month", {}).items():
+            if m_first <= k <= m_last:
+                comm += eur
+    for k, b in buckets.items():                        # Tarif-Erlös der an Gemeinschaften gelieferten kWh abziehen
+        if not (m_first <= k <= m_last):
+            continue
+        exp = b.get("grid_export", 0.0) / 1000
+        ce = sum(c.get("export_kwh_by_month", {}).get(k, 0.0) for c in eg_summary)
+        if exp > 0.5 and ce > 0:
+            grid -= b.get("cost_export_revenue", 0.0) * min(1.0, ce / exp)
+            comm_kwh += min(ce, exp)
+    total = grid + comm
+    return {"total": round(total, 2), "grid": round(grid, 2), "communities": round(comm, 2), "kwh": round(kwh, 1),
+            "community_kwh": round(comm_kwh, 1), "avg_ct": round(100 * total / kwh, 2) if kwh > 0.5 else None}
 
 
 def community_pending(c, today: date) -> list[str]:
@@ -518,6 +546,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
             if sum(x.export_kwh for cc in cfg.communities for x in cc.months if x.month == month) > e_kwh * 1.02 + 1:
                 hints.append(f"{month}: An die Gemeinschaften gemeldete Einspeisung ist größer als die gemessene "
                              f"({e_kwh:.0f} kWh) – Werte prüfen.")
+    feed = feed_in_income(buckets, eg_summary, m0.strftime("%Y-%m"), today.strftime("%Y-%m"))
     paid = measured_total + cfg.benefit_before - sum(m["costs"] for m in months if not m["future"]) + \
         next((m["costs"] * (1 - (today.day - 1) / 30.4) for m in months if m["t"] == today.strftime("%Y-%m")), 0.0)
     r_m = irr(flows)
@@ -537,6 +566,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         "invest_until_now": round(sum(x.amount - x.subsidy for x in invs if date.fromisoformat(x.date) <= today), 2),
         "measured_benefit": round(measured_total, 2),
         "returned": round(paid, 2),                       # Vorteil − laufende Kosten bis heute
+        "feed_in": feed,                                  # Erträge aus allen Einspeisungen bis heute
         "amortized_pct": round(100 * paid / total_inv, 1) if total_inv > 0 else None,
         "annual_benefit": round(rate, 2) if rate is not None else None,
         "annual_basis": basis,

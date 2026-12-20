@@ -513,7 +513,7 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Zwei-Faktor-Anmeldung wird nicht unterstützt. Die Schnittstelle ist nicht offiziell dokumentiert und kann sich ändern.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen
-die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Amortisationsdatum,
+die Messwerte, danach der Vorteil der letzten 365 Tage. Die Seite zeigt Rückfluss bis heute, Einspeiseerträge bis heute (Erlös aller Einspeisungen seit der ersten Investition: Einspeisetarif bzw. OeMAG/tatsächlich ausbezahlt plus Gutschriften der Energiegemeinschaften, mit kWh und Durchschnittspreis), Amortisationsdatum,
 Rendite p. a. und internen Zinsfuß über den Betrachtungszeitraum, ein Diagramm Investition gegen Rückfluss und eine
 Tabelle je Jahr. Eine Erweiterung erhöht die Investitionslinie ab ihrem Datum und verschiebt die Amortisation.
 
