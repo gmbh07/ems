@@ -100,11 +100,45 @@ class EmsApp:
         from .vehicles import VehicleManager
         self.vehicles = VehicleManager(self)
         self.ctrl.flex_ctl.overrides = self.vehicles.overrides
+        from .gridfees import GridFeeService
+        self.gridfees = GridFeeService(self.db, lambda: self.cfg.grid_fees, lambda: self.cfg.site.timezone)
+        self.ctrl.quarter.on_complete = self._quarter_done
         self.ctrl.hooks.append(self.vehicles.hook)
         OCPP.authorize = lambda token, typ, cp_id: self.vehicles.authorize(token, typ, self._cp_name(cp_id))
         OCPP.require_card = lambda: self.vehicles.settings.get("auth_mode") == "list"
         self._demo = None            # (server, physics-task, plant)
         self._s1_config = None       # zuletzt eingelesene smart1-Konfiguration (Übernahme-Vorschläge)
+
+    def _quarter_done(self, ts: int, import_kw: float, home_kw: float, covered: float) -> None:
+        """Abgeschlossene Viertelstunde in die Statistik (Netzentgelt: höchste Viertelstunde je Monat)."""
+        from .gridfees import Q15_HOME, Q15_IMPORT
+        rows = [(Q15_IMPORT, ts, import_kw, import_kw, import_kw), (Q15_HOME, ts, home_kw, home_kw, home_kw)]
+        try:
+            self.db._pool.submit(self.db.executemany, "INSERT OR REPLACE INTO series(key,ts,avg,min,max) "
+                                 "VALUES(?,?,?,?,?)", rows)
+        except RuntimeError:
+            self.db.executemany("INSERT OR REPLACE INTO series(key,ts,avg,min,max) VALUES(?,?,?,?,?)", rows)
+
+    def _load_month_peak(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from .gridfees import Q15_IMPORT
+        try:
+            tz = ZoneInfo(self.cfg.site.timezone)
+        except Exception:
+            tz = None
+        now = datetime.now(tz)
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+        r = self.db.one("SELECT ts, avg FROM series WHERE key=? AND ts>=? ORDER BY avg DESC LIMIT 1",
+                        (Q15_IMPORT, int(start)))
+        self.ctrl.quarter.set_peak(now.strftime("%Y-%m"), r["avg"] if r else 0.0, r["ts"] if r else None)
+
+    async def _gridfee_loop(self) -> None:
+        await asyncio.sleep(60)
+        while True:
+            if self.cfg.grid_fees.enabled and self.cfg.grid_fees.auto_update:
+                await self.gridfees.refresh()
+            await asyncio.sleep(86400)
 
     def _cp_name(self, cp_id: str) -> str:
         d = next((d for d in self.devices if getattr(d.driver, "cp_id", None) == cp_id),
@@ -180,7 +214,9 @@ class EmsApp:
             await self.set_demo(True, save=False)
         elif any(r["demo"] for r in self.db.list_devices(include_deleted=True)):
             await self.set_demo(False, save=False)    # z. B. nach "ems demo off"
+        self._load_month_peak()
         self._tasks.append(asyncio.create_task(self.ctrl.run(), name="controller"))
+        self._tasks.append(asyncio.create_task(self._gridfee_loop(), name="gridfees"))
         self._tasks.append(asyncio.create_task(self.prices.run(), name="prices"))
         self._tasks.append(asyncio.create_task(self.market.run(), name="market"))
         self._tasks.append(asyncio.create_task(self.egaustria.run(), name="egaustria"))

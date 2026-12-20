@@ -524,6 +524,23 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
 
+### Netzentgelte & Peak Shaving (Regelung → Netzentgelte)
+
+Ab 01.01.2027 gilt in Österreich die neue Systemnutzungsentgelte-Grundsatzverordnung (SNE-G-V, BGBl. II Nr. 299/2026). Für Haushalte (Netzebene 7) zählt dann:
+
+- **Leistungspreis je Monat** auf die **höchste Viertelstunde** des Netzbezugs (15-Minuten-Mittelwert), zweistufig bis 10 kW / darüber, mindestens 2 kW.
+- **Arbeitspreis** je kWh mit **Nieder-Arbeitspreis** im Sommer 10–16 Uhr (April–September) und im Winter 23–5 Uhr (Oktober–März), dazu das Netzverlustentgelt.
+- **Übergangszeit** je Netzbereich (Kärnten bis 30.06.2027, Salzburg bis 30.09.2027, Kleinwalsertal bis 30.06.2028, sonst bis 31.12.2027 – laut Entwurf der Novelle): nicht leistungsgemessene Kunden zahlen eine Pauschale je Zählpunkt, leistungsgemessene einen einheitlichen Leistungspreis.
+
+Im EMS:
+
+- **Netzbereich aus der Adresse**: „Netzbereich ermitteln“ nimmt die Postleitzahl (Standard: Adresse der PV-Prognose) und ordnet sie dem Netzbereich zu (Bundesland bzw. Stadtnetze Graz, Linz, Innsbruck, Klagenfurt). Grenzgebiete bitte mit der Netzrechnung vergleichen.
+- **Häkchen „Neue Netzentgelte gelten bereits“**: Nicht jeder Netzbetreiber stellt sofort um. Erst anhaken, wenn die Netzrechnung den zweistufigen Leistungspreis zeigt; „gilt ab“ leer = Ende der Übergangszeit des Netzbereichs.
+- **Tarifwerte**: `ems/data/netzentgelte.json`, derzeit aus dem **Begutachtungsentwurf der SNE-T-V 2027** (E-Control, 29.10.2026). Mit „automatisch aktualisieren“ holt das EMS täglich die Tabelle aus diesem Repository – sobald die endgültigen Werte eingetragen sind, kommen sie ohne Update. Eigene Werte von der Netzrechnung haben Vorrang.
+- **15-Minuten-Messung**: Der Netzbezug (und zum Vergleich der Verbrauch) wird je Viertelstunde (00/15/30/45) gemittelt und dauerhaft gespeichert (Verlauf: „Netzbezug 15-min-Mittel“).
+- **Peak Shaving**: Mit einer Bezugsgrenze (Regelung → Übersicht → Anlage) und „als 15-Minuten-Mittelwert“ rechnet das EMS laufend aus, wie viel in der aktuellen Viertelstunde noch bezogen werden darf. Kurze Spitzen sind erlaubt; reicht es nicht, entlädt der Speicher, lädt nicht aus dem Netz, und Wallboxen, Heizstäbe und Schalter werden nach Priorität gedrosselt. „Auf Monatsspitze anheben“ hebt die Grenze auf die bisher höchste Viertelstunde des Monats – darunter zu drosseln spart nichts mehr.
+- **Wirtschaftlichkeit**: Je Monat werden die Netzentgelte mit Anlage und „ohne PV/Speicher“ (gesamter Verbrauch aus dem Netz, dessen höchste Viertelstunde) verglichen. Die Ersparnis fließt in Rückfluss und Jahresvorteil ein. Enthält der eigene Bezugspreis die Netzentgelte je kWh schon, zählt nur der Leistungsanteil zusätzlich.
+
 ### PV-Prognose (Regelung → Prognose)
 
 Aus der **Adresse** (Suche über OpenStreetMap/Nominatim, gespeichert werden nur die Koordinaten) und den

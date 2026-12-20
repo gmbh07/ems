@@ -200,7 +200,8 @@ class Recorder:
         if time.time() - self._last_cleanup > 86400:
             self._last_cleanup = time.time()
             cutoff = time.time() - self.history_days * 86400
-            self.db.execute("DELETE FROM series WHERE ts < ?", (cutoff,))
+            # Viertelstunden-Bezug (Netzentgelt-Abrechnung) bleibt erhalten – klein und für Monatsvergleiche nötig
+            self.db.execute("DELETE FROM series WHERE ts < ? AND key NOT LIKE '%\\_q15' ESCAPE '\\'", (cutoff,))
 
     def flush_async(self) -> None:
         energy, series = self._take()

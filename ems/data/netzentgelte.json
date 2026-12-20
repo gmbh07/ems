@@ -1,0 +1,301 @@
+{
+ "version": "2027-entwurf-20261029",
+ "status": "Entwurf",
+ "source": "SNE-T-V 2027, Begutachtungsentwurf der E-Control vom 29.10.2026 (Netzebene 7, § 5 und § 11); Übergangszeiträume: Entwurf der Novelle der SNE-G-V (§ 6 Abs. 3a); Struktur: SNE-G-V, BGBl. II Nr. 299/2026",
+ "valid_from": "2027-01-01",
+ "units": "ct netto; lp_* = Monatsleistungspreis ct/kW; ap* = ct/kWh; loss = Netzverlustentgelt ct/kWh; flat_year = ct/Jahr",
+ "threshold_kw": 10,
+ "min_kw": 2,
+ "snap": {
+  "months": [
+   4,
+   5,
+   6,
+   7,
+   8,
+   9
+  ],
+  "from": 10,
+  "to": 16
+ },
+ "winap": {
+  "months": [
+   10,
+   11,
+   12,
+   1,
+   2,
+   3
+  ],
+  "from": 23,
+  "to": 5
+ },
+ "areas": {
+  "burgenland": {
+   "name": "Burgenland",
+   "transition_end": "2027-12-31",
+   "loss": 0.0,
+   "final": {
+    "lp_low": 340,
+    "lp_high": 510,
+    "ap": 6.6,
+    "ap_low": 5.28
+   },
+   "transition": {
+    "lp": 638,
+    "ap": 5.83,
+    "ap_low": 4.66,
+    "flat_year": 8280,
+    "ap_unmeasured": 8.44,
+    "ap_low_unmeasured": 6.75
+   }
+  },
+  "kaernten": {
+   "name": "Kärnten",
+   "transition_end": "2027-06-30",
+   "loss": 0.652,
+   "final": {
+    "lp_low": 351,
+    "lp_high": 527,
+    "ap": 7.83,
+    "ap_low": 6.26
+   },
+   "transition": {
+    "lp": 992,
+    "ap": 5.97,
+    "ap_low": 4.78,
+    "flat_year": 8280,
+    "ap_unmeasured": 10.58,
+    "ap_low_unmeasured": 8.46
+   }
+  },
+  "klagenfurt": {
+   "name": "Klagenfurt",
+   "transition_end": "2027-12-31",
+   "loss": 0.627,
+   "final": {
+    "lp_low": 250,
+    "lp_high": 375,
+    "ap": 5.7,
+    "ap_low": 4.56
+   },
+   "transition": {
+    "lp": 737,
+    "ap": 4.05,
+    "ap_low": 3.24,
+    "flat_year": 8280,
+    "ap_unmeasured": 6.28,
+    "ap_low_unmeasured": 5.02
+   }
+  },
+  "niederoesterreich": {
+   "name": "Niederösterreich",
+   "transition_end": "2027-12-31",
+   "loss": 0.265,
+   "final": {
+    "lp_low": 261,
+    "lp_high": 392,
+    "ap": 6.11,
+    "ap_low": 4.89
+   },
+   "transition": {
+    "lp": 420,
+    "ap": 5.99,
+    "ap_low": 4.79,
+    "flat_year": 8280,
+    "ap_unmeasured": 7.53,
+    "ap_low_unmeasured": 6.02
+   }
+  },
+  "oberoesterreich": {
+   "name": "Oberösterreich",
+   "transition_end": "2027-12-31",
+   "loss": 0.559,
+   "final": {
+    "lp_low": 241,
+    "lp_high": 362,
+    "ap": 5.41,
+    "ap_low": 4.33
+   },
+   "transition": {
+    "lp": 447,
+    "ap": 4.77,
+    "ap_low": 3.82,
+    "flat_year": 8280,
+    "ap_unmeasured": 6.44,
+    "ap_low_unmeasured": 5.15
+   }
+  },
+  "linz": {
+   "name": "Linz",
+   "transition_end": "2027-12-31",
+   "loss": 0.314,
+   "final": {
+    "lp_low": 257,
+    "lp_high": 386,
+    "ap": 5.28,
+    "ap_low": 4.22
+   },
+   "transition": {
+    "lp": 575,
+    "ap": 3.46,
+    "ap_low": 2.77,
+    "flat_year": 8280,
+    "ap_unmeasured": 5.98,
+    "ap_low_unmeasured": 4.78
+   }
+  },
+  "salzburg": {
+   "name": "Salzburg",
+   "transition_end": "2027-09-30",
+   "loss": 0.494,
+   "final": {
+    "lp_low": 210,
+    "lp_high": 315,
+    "ap": 5.19,
+    "ap_low": 4.15
+   },
+   "transition": {
+    "lp": 584,
+    "ap": 3.82,
+    "ap_low": 3.06,
+    "flat_year": 8280,
+    "ap_unmeasured": 6.42,
+    "ap_low_unmeasured": 5.14
+   }
+  },
+  "steiermark": {
+   "name": "Steiermark",
+   "transition_end": "2027-12-31",
+   "loss": 0.336,
+   "final": {
+    "lp_low": 321,
+    "lp_high": 482,
+    "ap": 6.59,
+    "ap_low": 5.27
+   },
+   "transition": {
+    "lp": 547,
+    "ap": 6.47,
+    "ap_low": 5.18,
+    "flat_year": 8280,
+    "ap_unmeasured": 8.31,
+    "ap_low_unmeasured": 6.65
+   }
+  },
+  "graz": {
+   "name": "Graz",
+   "transition_end": "2027-12-31",
+   "loss": 0.707,
+   "final": {
+    "lp_low": 228,
+    "lp_high": 342,
+    "ap": 5.17,
+    "ap_low": 4.14
+   },
+   "transition": {
+    "lp": 405,
+    "ap": 4.39,
+    "ap_low": 3.51,
+    "flat_year": 8280,
+    "ap_unmeasured": 5.4,
+    "ap_low_unmeasured": 4.32
+   }
+  },
+  "tirol": {
+   "name": "Tirol",
+   "transition_end": "2027-12-31",
+   "loss": 0.514,
+   "final": {
+    "lp_low": 245,
+    "lp_high": 368,
+    "ap": 4.98,
+    "ap_low": 3.98
+   },
+   "transition": {
+    "lp": 582,
+    "ap": 3.61,
+    "ap_low": 2.89,
+    "flat_year": 8280,
+    "ap_unmeasured": 6.68,
+    "ap_low_unmeasured": 5.34
+   }
+  },
+  "innsbruck": {
+   "name": "Innsbruck",
+   "transition_end": "2027-12-31",
+   "loss": 0.623,
+   "final": {
+    "lp_low": 326,
+    "lp_high": 489,
+    "ap": 6.74,
+    "ap_low": 5.39
+   },
+   "transition": {
+    "lp": 726,
+    "ap": 5.92,
+    "ap_low": 4.74,
+    "flat_year": 8280,
+    "ap_unmeasured": 8.32,
+    "ap_low_unmeasured": 6.66
+   }
+  },
+  "vorarlberg": {
+   "name": "Vorarlberg",
+   "transition_end": "2027-12-31",
+   "loss": 0.495,
+   "final": {
+    "lp_low": 200,
+    "lp_high": 300,
+    "ap": 3.77,
+    "ap_low": 3.02
+   },
+   "transition": {
+    "lp": 481,
+    "ap": 2.57,
+    "ap_low": 2.06,
+    "flat_year": 8280,
+    "ap_unmeasured": 4.2,
+    "ap_low_unmeasured": 3.36
+   }
+  },
+  "wien": {
+   "name": "Wien",
+   "transition_end": "2027-12-31",
+   "loss": 0.588,
+   "final": {
+    "lp_low": 246,
+    "lp_high": 369,
+    "ap": 5.58,
+    "ap_low": 4.46
+   },
+   "transition": {
+    "lp": 663,
+    "ap": 4.04,
+    "ap_low": 3.23,
+    "flat_year": 8280,
+    "ap_unmeasured": 6.61,
+    "ap_low_unmeasured": 5.29
+   }
+  },
+  "kleinwalsertal": {
+   "name": "Kleinwalsertal",
+   "transition_end": "2028-06-30",
+   "loss": 0.35,
+   "final": {
+    "lp_low": 583,
+    "lp_high": 875,
+    "ap": 11.1,
+    "ap_low": 8.88
+   },
+   "transition": {
+    "lp": 1431,
+    "ap": 10.72,
+    "ap_low": 8.58,
+    "flat_year": 8280,
+    "ap_unmeasured": 16.67,
+    "ap_low_unmeasured": 13.34
+   }
+  }
+ }
+}

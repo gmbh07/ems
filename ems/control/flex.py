@@ -137,7 +137,8 @@ class FlexController:
     # ------------------------------------------------------------------ Hauptfunktion
     def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
                 now: float | None = None, battery_headroom_w: float = 0.0,
-                exclude: set | None = None) -> FlexResult:
+                exclude: set | None = None, import_limit_w: float | None = None,
+                battery_discharge_w: float = 0.0) -> FlexResult:
         """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus).
         exclude: Geräte, die die Logik steuert – sie nehmen an der Überschussverteilung nicht teil."""
         now = time.monotonic() if now is None else now
@@ -224,6 +225,13 @@ class FlexController:
 
         # 3. Lastmanagement (Grenzen je Zähler)
         res.limits = self._load_management(res.plans, devices, now)
+        # Bezugsgrenze (Peak Shaving, Viertelstunde): was der Speicher nicht abdecken kann, bei den Verbrauchern
+        # mit der niedrigsten Priorität einsparen
+        if import_limit_w is not None and grid is not None:
+            delta = sum(p.planned_w - p.current_w for p in res.plans)
+            excess = grid + delta - max(0.0, battery_discharge_w) - import_limit_w
+            if excess > 0:
+                self._shed(res.plans, excess, "Bezugsgrenze", now)
 
         for p in res.plans:
             p.device.flex = {"mode": self._mode(p.device), "planned_w": round(p.planned_w),

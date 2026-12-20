@@ -423,3 +423,23 @@ async def test_meter_phase_currents_and_daily_extremes(client, ems, monkeypatch)
     r = (await client.get("/api/history/daily", params={"key": "dev:m1:m:current_l2", "days": 2})).json()
     assert r[0]["max"] == 4.0 and r[0]["min"] == 0.4
     assert (await client.get("/api/history/daily", params={"key": "dev:m1:power"})).json()[0]["max"] == 1000.0
+
+
+async def test_gridfees_api_and_quarter_statistics(client, ems):
+    """Netzentgelte: Netzbereich aus Adresse, Einstellungen, Viertelstunden in der Statistik, Wirtschaftlichkeit."""
+    from ems.gridfees import Q15_IMPORT
+    await login_admin(client)
+    g = (await client.get("/api/gridfees")).json()
+    assert g["table"]["valid_from"] == "2027-01-01" and any(a["id"] == "wien" for a in g["areas"])
+    r = await client.post("/api/gridfees/detect", json={"address": "Stephansplatz 1, 1010 Wien"}, headers=H)
+    assert r.json()["area"] == "wien"
+    assert (await client.post("/api/gridfees/detect", json={"address": "12"}, headers=H)).status_code == 400
+    cfg = {**g["config"], "enabled": True, "area": "wien", "new_system": True}
+    assert (await client.put("/api/settings/grid_fees", json=cfg, headers=H)).status_code == 200
+    g = (await client.get("/api/gridfees")).json()
+    assert g["new_from"] == "2028-01-01" and g["tariff"]["system"] == "transition"
+    ems._quarter_done(1_800_000_000, 4.5, 6.0, 900)
+    ems.db._pool.submit(lambda: None).result()
+    assert ems.db.one("SELECT avg FROM series WHERE key=?", (Q15_IMPORT,))["avg"] == 4.5
+    assert "months" in (await client.get("/api/gridfees/months")).json()
+    assert (await client.get("/api/economy")).status_code == 200

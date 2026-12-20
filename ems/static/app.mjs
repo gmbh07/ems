@@ -51,6 +51,7 @@ const METRIC = {
   battery_voltage: "Speicher Spannung", battery_current: "Speicher Strom", battery_temperature: "Speicher Temperatur", battery_soh: "Speicher Gesundheit (SOH)",
   battery_capacity_wh: "Speicher Kapazität", battery_charge_wh: "Speicher geladen gesamt", battery_discharge_wh: "Speicher entladen gesamt",
   battery_cell_v_min: "Zellspannung min.", battery_cell_v_max: "Zellspannung max.", sg_state: "SG-Ready Zustand",
+  import_q15: "Netzbezug 15-min-Mittel", home_q15: "Verbrauch 15-min-Mittel",
   soc: "Ladezustand", grid: "Netz", pv: "PV", battery: "Speicher", home: "Hausverbrauch", ev: "Wallboxen", heater: "Heizstäbe",
 };
 // Speicherdetails der Hybrid-Wechselrichter: eigener aufklappbarer Bereich in der Geräteansicht
@@ -316,7 +317,9 @@ const SETTINGS = {
     ["name", "Name der Anlage", "text"],
     ["timezone", "Zeitzone", "text", { help: "z. B. Europe/Berlin oder Europe/Vienna – für Tages- und Monatswerte" }],
     ["max_export_w", "Einspeisegrenze", "num", { unit: "W", help: "leer = keine Grenze, 0 = Nulleinspeisung" }],
-    ["max_import_w", "Bezugsgrenze (Peak Shaving)", "num", { unit: "W", help: "leer = keine Grenze; der Speicher entlädt bei höherem Bezug" }],
+    ["max_import_w", "Bezugsgrenze (Peak Shaving)", "num", { unit: "W", help: "leer = keine Grenze; der Speicher entlädt, Verbraucher werden gedrosselt. Mehr unter Regelung → Netzentgelte" }],
+    ["peak_quarter", "Bezugsgrenze als 15-Minuten-Mittelwert", "bool", { help: "wie der Netzbetreiber ab 2027 abrechnet: kurze Spitzen sind erlaubt, solange der Viertelstunden-Mittelwert unter der Grenze bleibt", show: d => d.max_import_w != null }],
+    ["peak_auto_raise", "Grenze auf bisherige Monatsspitze anheben", "bool", { help: "ist die höchste Viertelstunde des Monats schon höher, spart Drosseln darunter nichts mehr", show: d => d.max_import_w != null }],
     ["control_point_w", "Regelpunkt (Einspeisung)", "num", { unit: "W", placeholder: "20", help: "Auf diese kleine Einspeisung wird geregelt (10–30 W), damit kein Netzbezug entsteht" }],
     ["priority_soc", "Speicher zuerst laden bis SOC", "num", { unit: "%", help: "Phase 1: bis zu diesem Ladestand lädt der Speicher allen Überschuss; Verbraucher bekommen nur, was er nicht mehr aufnehmen kann. Danach Phase 2: Offset aktiv, Verbraucher nach Priorität (Wallbox vor Heizstab vor Schalter)" }],
     ["priority_soc_hysteresis", "Hysterese Speicher-Vorrang", "num", { unit: "%", placeholder: "2", help: "zurück in Phase 1 erst, wenn der SOC so weit unter den Wert fällt" }],
@@ -1427,7 +1430,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 
 // ---------------------------------------------------------------- Regelung: Unterseiten
 const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
-  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"]];
+  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"]];
 function ControlTabs({ active }) {
   return html`<nav class="ctabs" aria-label="Regelung">${CONTROL_TABS.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
 }
@@ -1593,6 +1596,107 @@ function ControlWallbox({ user }) {
         <li>Lastmanagement (Grenzen am Zähler, Geräte → Zähler): zuerst wird die niedrigste Priorität bis zum Mindeststrom gedrosselt, dann abgeschaltet.</li>
         <li>Wird ein Fahrzeug erkannt (Ladekarte, Plug & Charge oder von Hand), gelten Priorität, Modus, Strom und Ziel-SOC aus seinem <a href="#/vehicles">Fahrzeugprofil</a>.</li>
         <li>Speicher-Vorrang und „Speicher darf Auto stützen“ unter <a href="#/control">Regelung → Übersicht → Anlage</a>.</li>
+      </ul></div>`;
+}
+
+// ---------------------------------------------------------------- Netzentgelte (SNE-G-V ab 2027) + 15-Minuten-Leistung
+const gfCt = (v, u = "ct") => v == null ? "–" : `${nf2.format(v)} ${u}`;
+const gfKw = (v) => v == null ? "–" : `${nf2.format(v)} kW`;
+const GF_FIELDS = (areas) => [
+  ["area", "Netzbereich", "sel", { nullable: true, options: areas.map(a => [a.id, a.name]) }],
+  ["new_system", "Neue Netzentgelte (Leistungspreis auf die höchste Viertelstunde) gelten bereits", "bool", { help: "Die SNE-G-V gilt ab 01.01.2027, viele Netzbetreiber stellen aber erst nach einer Übergangszeit um. Erst wenn die Netzrechnung den zweistufigen Leistungspreis zeigt, anhaken." }],
+  ["new_system_from", "gilt ab", "text", { placeholder: "JJJJ-MM-TT", nullable: true, show: d => d.new_system, help: "leer = Ende der Übergangszeit des Netzbereichs" }],
+  ["measured", "Übergangszeit: Zähler mit Leistungsmessung (Lastprofil)", "bool", { show: d => !d.new_system, help: "sonst Pauschale je Zählpunkt statt Leistungspreis" }],
+  ["snap", "Nieder-Arbeitspreis (Sommer 10–16 Uhr, Winter 23–5 Uhr)", "bool"],
+  ["included_in_import", "Mein Bezugspreis enthält die Netzentgelte je kWh schon", "bool", { help: "dann zählt in der Wirtschaftlichkeit nur die zusätzliche Ersparnis beim Leistungspreis" }],
+  ["vat_pct", "Umsatzsteuer", "num", { unit: "%" }],
+  ["meter_fee_eur_month", "Messentgelt je Monat (netto)", "num", { unit: "€", help: "von der Netzrechnung, optional" }],
+  ["auto_update", "Tarifwerte automatisch aktualisieren", "bool", { help: "neue Werte (z. B. die endgültige Verordnung) kommen täglich aus dem Projekt" }],
+];
+const GF_OWN = [
+  ["lp_low_ct", "Leistungspreis bis 10 kW", "num", { unit: "ct/kW·Monat", nullable: true }],
+  ["lp_high_ct", "Leistungspreis über 10 kW", "num", { unit: "ct/kW·Monat", nullable: true }],
+  ["ap_ct", "Arbeitspreis", "num", { unit: "ct/kWh", nullable: true }],
+  ["ap_low_ct", "Nieder-Arbeitspreis", "num", { unit: "ct/kWh", nullable: true }],
+  ["loss_ct", "Netzverlustentgelt", "num", { unit: "ct/kWh", nullable: true }],
+  ["flat_eur_year", "Übergangszeit: Pauschale", "num", { unit: "€/Jahr", nullable: true }],
+  ["transition_lp_ct", "Übergangszeit: Leistungspreis", "num", { unit: "ct/kW·Monat", nullable: true }],
+  ["transition_ap_ct", "Übergangszeit: Arbeitspreis", "num", { unit: "ct/kWh", nullable: true }],
+  ["transition_ap_low_ct", "Übergangszeit: Nieder-Arbeitspreis", "num", { unit: "ct/kWh", nullable: true }],
+];
+
+function QuarterTiles({ q, t, limit }) {
+  const left = q?.start ? Math.max(0, q.start + 900 - Date.now() / 1000) : null;
+  return html`<div class="tiles">
+    <div class="tile"><div class="label">Laufende Viertelstunde</div><div class="value">${gfKw(q?.current_kw)}</div><div class="sub">Mittelwert bisher${left != null ? ` · noch ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")} min` : ""}</div></div>
+    <div class="tile"><div class="label">Hochrechnung</div><div class="value">${gfKw(q?.projected_kw)}</div><div class="sub">wenn der Bezug so bleibt</div></div>
+    <div class="tile"><div class="label">Monatsspitze</div><div class="value">${gfKw(q?.month_peak_kw || null)}</div><div class="sub">${q?.month_peak_ts ? new Date(q.month_peak_ts * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }) : "höchste Viertelstunde im Monat"}</div></div>
+    <div class="tile"><div class="label">Bezugsgrenze</div><div class="value">${limit == null ? "keine" : W(t?.import_limit_w)}</div><div class="sub">${limit == null ? "unter Anlage einstellen" : `Grenze ${W(t?.import_limit_base_w)} als 15-min-Mittel`}</div></div>
+  </div>`;
+}
+
+function ControlGridFees({ user }) {
+  const admin = user?.role === "admin";
+  const [g, reload] = usePoll(() => api("/api/gridfees"), 0);
+  const [mo, reloadM] = usePoll(() => api("/api/gridfees/months"), 300000);
+  const [st] = usePoll(() => api("/api/status"), 3000);
+  const [s, reloadS] = useSettings();
+  const [d, setD] = useState(null);
+  const [addr, setAddr] = useState("");
+  const [busy, setBusy] = useState("");
+  const [hint, setHint] = useState("");
+  useEffect(() => { if (g) { setD(g.config); setAddr(a => a || g.address || ""); } }, [g]);
+  if (!g || !d) return html`<h1>Netzentgelte</h1><${ControlTabs} active="control-gridfees" /><p class="muted">Lade …</p>`;
+  const dirty = JSON.stringify(d) !== JSON.stringify(g.config);
+  const area = g.areas.find(a => a.id === d.area);
+  const save = async () => { setBusy("save"); try { await api("/api/settings/grid_fees", { method: "PUT", body: d }); toast("Gespeichert"); reload(); reloadM(); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
+  const detect = async () => { setBusy("detect"); try { const r = await api("/api/gridfees/detect", { method: "POST", body: { address: addr } }); setD({ ...d, postcode: r.postcode, area: r.area, enabled: true }); setHint(`${r.postcode}: ${r.area_name} – ${r.hint}`); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
+  const refresh = async () => { setBusy("refresh"); try { const r = await api("/api/gridfees/refresh", { method: "POST" }); toast(r.ok ? (r.changed ? `Neue Tarifwerte (${r.version})` : "Tarifwerte sind aktuell") : r.error, !r.ok); reload(); reloadM(); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
+  const tf = g.tariff, cur = "€";
+  const months = mo?.months || [];
+  return html`<h1>Netzentgelte</h1><${ControlTabs} active="control-gridfees" />
+    <${QuarterTiles} q=${st?.quarter || g.quarter} t=${st?.targets} limit=${s?.site?.max_import_w} />
+    ${g.table.status && g.table.status !== "endgültig" && html`<div class="alert warn">Tarifwerte: ${g.table.status} (${g.table.version}). Sobald die endgültige Tarifverordnung veröffentlicht ist, kommen die Werte automatisch – eigene Werte von der Netzrechnung haben immer Vorrang.</div>`}
+    <div class="grid g2">
+      <div class="card"><h2>Anschluss</h2>
+        <label class="check"><input type="checkbox" checked=${d.enabled} disabled=${!admin} onChange=${e => setD({ ...d, enabled: e.target.checked })} /><span>Netzentgelte berechnen (Österreich, Netzebene 7)</span></label>
+        <div class="fields"><label class="f" for="gf-addr"><span>Adresse oder Postleitzahl</span>
+          <div class="row" style="gap:8px"><input id="gf-addr" style="flex:1" value=${addr} placeholder="z. B. Hauptplatz 1, 8010 Graz" onInput=${e => setAddr(e.target.value)} />
+            <button disabled=${!admin || busy === "detect"} onClick=${detect}>${busy === "detect" ? "Suche …" : "Netzbereich ermitteln"}</button></div>
+          <span class="help">${hint || (d.postcode ? `Postleitzahl ${d.postcode}${g.detected && g.detected !== d.area ? " – passt laut Postleitzahl eher zu " + (g.areas.find(a => a.id === g.detected)?.name || g.detected) : ""}` : "Standard: Adresse der PV-Prognose. Der Netzbereich wird nach Postleitzahl zugeordnet – bitte mit der Netzrechnung vergleichen.")}</span></label></div>
+        <${Fields} fields=${GF_FIELDS(g.areas)} data=${d} onChange=${(p, v) => admin && setD(set(d, p, v))} />
+        ${area && html`<p class="muted small">Übergangszeit ${area.name}: bis ${fmtDate(area.transition_end)}${d.new_system ? ` · neue Netzentgelte ab ${fmtDate(d.new_system_from || g.planned_new_from)}` : ""}</p>`}
+        <details><summary>Eigene Werte von der Netzrechnung (netto)</summary><p class="muted small">Leer = Wert aus der Tariftabelle.</p>
+          <${Fields} fields=${GF_OWN} data=${d} onChange=${(p, v) => admin && setD(set(d, p, v))} /></details>
+        ${admin && html`<div class="row"><button class="primary" disabled=${!dirty || busy === "save"} onClick=${save}>Speichern</button>${dirty && html`<button class="ghost" onClick=${() => setD(g.config)}>Verwerfen</button>`}</div>`}</div>
+      <div class="card"><h2>Gültige Werte</h2>
+        ${!tf ? html`<p class="muted">${!g.config.enabled ? "Netzentgelt-Berechnung ist aus." : !g.config.area ? "Netzbereich wählen." : "Keine Werte für diesen Tag."}</p>` : html`
+        <p class="small">${tf.area_name} · ${tf.system === "new" ? "neue Netzentgelte (Leistungspreis für alle)" : "Übergangszeit"} · Stand ${fmtDate(g.tariff_day)}</p>
+        <table><tbody>
+          ${tf.system === "new" ? html`<tr><td>Leistungspreis bis ${nf1.format(tf.threshold_kw)} kW</td><td class="r">${gfCt(tf.lp_low, "ct/kW·Monat")}</td></tr>
+            <tr><td>Leistungspreis darüber</td><td class="r">${gfCt(tf.lp_high, "ct/kW·Monat")}</td></tr>
+            <tr><td>Mindestleistung</td><td class="r">${gfKw(tf.min_kw)}</td></tr>` : tf.flat_month != null ? html`<tr><td>Pauschale je Zählpunkt</td><td class="r">${money(tf.flat_month * 12 / 100)} / Jahr</td></tr>`
+            : html`<tr><td>Leistungspreis (gemessen)</td><td class="r">${gfCt(tf.lp, "ct/kW·Monat")}</td></tr>`}
+          <tr><td>Arbeitspreis</td><td class="r">${gfCt(tf.ap, "ct/kWh")}</td></tr>
+          <tr><td>Nieder-Arbeitspreis${tf.snap ? "" : " (aus)"}</td><td class="r">${gfCt(tf.ap_low, "ct/kWh")}</td></tr>
+          <tr><td>Netzverlustentgelt</td><td class="r">${gfCt(tf.loss, "ct/kWh")}</td></tr>
+        </tbody></table>
+        <p class="muted small">Netto, zuzüglich ${nf1.format(tf.vat_pct)} % USt. Quelle: ${g.table.source || "Tariftabelle"} (${g.table.version}).</p>`}
+        ${admin && html`<div class="row"><button class="ghost" disabled=${busy === "refresh"} onClick=${refresh}>${busy === "refresh" ? "Prüfe …" : "Tarifwerte jetzt prüfen"}</button>${g.error && html`<span class="muted small">${g.error}</span>`}</div>`}</div>
+    </div>
+    <div class="card"><h2>Netzentgelte je Monat</h2>
+      ${!months.length ? html`<p class="muted">Noch keine Monate mit gültigen Netzentgelten (ab ${fmtDate(g.table.valid_from)}, Netzbereich und Häkchen „berechnen“ nötig).</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Bezug</th><th class="r">höchste ¼ h</th><th class="r">verrechnet</th><th class="r">Netzentgelt</th><th class="r">ohne PV/Speicher</th><th class="r">Ersparnis</th></tr></thead><tbody>
+        ${months.map(m => html`<tr><td>${m.month}<div class="muted small">${m.system === "new" ? "Leistungspreis" : "Übergang"}</div></td><td class="r">${kWh(m.with.kwh * 1000)}</td><td class="r">${gfKw(m.with.peak_kw)}<div class="muted small">ohne: ${gfKw(m.without.peak_kw)}</div></td>
+          <td class="r">${m.with.billed_kw == null ? "Pauschale" : kw(m.with.billed_kw)}</td><td class="r">${money(m.with.total_eur, cur)}<div class="muted small">Leistung ${money(m.with.power_eur, cur)}</div></td><td class="r">${money(m.without.total_eur, cur)}</td>
+          <td class="r" style=${m.saving_eur > 0 ? "color:var(--good-text)" : ""}>${money(m.saving_eur, cur)}</td></tr>`)}
+      </tbody></table></div><p class="muted small">„Ohne PV/Speicher“ = derselbe Verbrauch komplett aus dem Netz, mit dessen höchster Viertelstunde. Die Ersparnis fließt in die <a href="#/economy">Wirtschaftlichkeit</a> ein${g.config.included_in_import ? " – nur der Leistungsanteil, weil der Bezugspreis die Arbeitspreise schon enthält" : ""}.</p>`}</div>
+    <div class="card"><h2>So hält das EMS die Netzentgelte niedrig</h2>
+      <ul class="small" style="margin:0;padding-left:18px;line-height:1.6">
+        <li>Ab 2027 zählt je Monat die <strong>höchste Viertelstunde</strong> des Netzbezugs (Mittelwert über 15 Minuten, ab 00, 15, 30, 45). Ein einziger Ausreißer kostet den ganzen Monat.</li>
+        <li>Das EMS misst den Bezug je Viertelstunde mit und speichert ihn in der Statistik (Verlauf: „Netzbezug 15-min-Mittel“).</li>
+        <li>Mit einer <strong>Bezugsgrenze</strong> (Regelung → Übersicht → Anlage) entlädt der Speicher, lädt nicht aus dem Netz und Wallboxen, Heizstäbe und Schalter werden nach Priorität gedrosselt, sobald der Viertelstunden-Mittelwert die Grenze überschreiten würde.</li>
+        <li>Kurze Spitzen (Herd, Wasserkocher) sind erlaubt, solange der Mittelwert passt. Ist die Monatsspitze schon höher, wird die Grenze darauf angehoben – weiter drosseln spart dann nichts.</li>
+        <li>Bis 10 kW gilt der niedrigere Leistungspreis, darüber der höhere; abgerechnet werden mindestens 2 kW.</li>
       </ul></div>`;
 }
 
@@ -2290,6 +2394,9 @@ function Economy({ user }) {
     <div class="card"><h2>Amortisationsverlauf</h2><${LineChart} series=${chart} unit="€" height=${280} />
       <p class="muted small">Die Anlage ist amortisiert, wo der Rückfluss (Vorteil − laufende Kosten) die Investitionslinie kreuzt. Erweiterungen erhöhen die Investitionslinie zu ihrem Datum.</p></div>
     <${SplitTable} e=${e} />
+    ${e.grid_fees?.length > 0 && html`<div class="card"><h2>Netzentgelte</h2><div class="scroll"><table><thead><tr><th>Monat</th><th class="r">höchste ¼ h</th><th class="r">Netzentgelt</th><th class="r">ohne PV/Speicher</th><th class="r">im Vorteil</th></tr></thead><tbody>
+      ${[...e.grid_fees].reverse().map(m => html`<tr><td>${m.month}</td><td class="r">${m.with.peak_kw == null ? "–" : `${nf2.format(m.with.peak_kw)} kW`}</td><td class="r">${money(m.with.total_eur, cur)}</td><td class="r">${money(m.without.total_eur, cur)}</td><td class="r">${money(m.saving_extra_eur, cur)}</td></tr>`)}
+    </tbody></table></div><p class="muted small">Ersparnis bei den Netzentgelten (SNE-G-V) durch PV, Speicher und Peak Shaving – zusätzlich zur Ersparnis über den Bezugspreis. Einstellungen unter <a href="#/control-gridfees">Regelung → Netzentgelte</a>.</p></div>`}
     <details class="card"><summary>Tabelle je Jahr</summary><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">Investition</th><th class="r">Vorteil gemessen</th><th class="r">Vorteil Prognose</th><th class="r">Lauf. Kosten</th><th class="r">Saldo kumuliert</th></tr></thead><tbody>
       ${e.years.map(y => html`<tr><td>${y.year}${y.future ? html` <span class="muted small">Prognose</span>` : ""}</td><td class="r">${y.invest ? money(y.invest, cur) : "–"}</td><td class="r">${y.benefit ? money(y.benefit, cur) : "–"}</td><td class="r">${y.projected ? money(y.projected, cur) : "–"}</td><td class="r">${y.costs ? money(y.costs, cur) : "–"}</td>
         <td class="r" style=${y.cum >= 0 ? "color:var(--good-text)" : ""}>${money(y.cum, cur)}</td></tr>`)}
@@ -3185,7 +3292,7 @@ const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
-  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
+  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
   ["colors", "Farben", "◐", Colors, true, "system"],
 ];

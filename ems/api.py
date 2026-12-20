@@ -889,7 +889,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite."""
         from .economy import calculate
         ems.recorder.flush()
-        res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time())
+        res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time(),
+                           ems.gridfees)
         res["currency"] = ems.cfg.prices.currency
         res["market"] = ems.market.status
         res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
@@ -1110,6 +1111,69 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def delete_price_entry(key: str, ts: int):
         ems.prices.delete(key, ts)
         return {"ok": True}
+
+    # ------------------------------------------------------------------ Netzentgelte (SNE-G-V ab 2027)
+    def _gridfee_view() -> dict:
+        from .gridfees import area_from_postcode
+        g, cfg = ems.gridfees, ems.cfg.grid_fees
+        t = g.table
+        today = datetime.now(ZoneInfo(ems.cfg.site.timezone)).date()
+        day = max(today, date.fromisoformat(t["valid_from"]))
+        area = t["areas"].get(cfg.area or "")
+        q = ems.ctrl.quarter
+        nf = g.new_from(cfg)
+        return {"config": cfg.model_dump(), "areas": g.areas(), "table": {k: t.get(k) for k in (
+                    "version", "status", "source", "valid_from", "threshold_kw", "min_kw", "snap", "winap")},
+                "area": area, "detected": area_from_postcode(cfg.postcode)[0] if cfg.postcode else None,
+                "tariff": g.tariff(day, cfg), "tariff_day": day.isoformat(),
+                "new_from": nf.isoformat() if nf else None,
+                "planned_new_from": (date.fromisoformat(area["transition_end"]) + timedelta(days=1)).isoformat()
+                if area and area.get("transition_end") else None,
+                "quarter": q.status(ems.ctrl.site.get("grid_power")),
+                "checked": g.checked, "error": g.error,
+                "address": ems.cfg.forecast.address}
+
+    @app.get("/api/gridfees", dependencies=[Depends(viewer)])
+    def gridfees_get():
+        return _gridfee_view()
+
+    @app.post("/api/gridfees/detect", dependencies=[Depends(admin)])
+    async def gridfees_detect(body: dict):
+        """Netzbereich aus Adresse bzw. Postleitzahl ermitteln (ohne Adresse: Adresse der PV-Prognose)."""
+        from .gridfees import area_from_postcode, postcode_from_address
+        text = str(body.get("address") or ems.cfg.forecast.address or "")
+        plz = postcode_from_address(text)
+        if plz is None and len(text.strip()) >= 3:
+            try:      # Adresse ohne Postleitzahl: über die Adresssuche ergänzen
+                hits = await ems.forecast.geocode(text)
+                plz = next((p for p in (postcode_from_address(h["name"]) for h in hits) if p), None)
+            except Exception:
+                plz = None
+        if plz is None:
+            raise HTTPException(400, "Keine Postleitzahl gefunden – Adresse mit Postleitzahl eingeben")
+        area, hint = area_from_postcode(plz)
+        if area is None:
+            raise HTTPException(400, hint)
+        name = ems.gridfees.table["areas"][area]["name"]
+        return {"postcode": plz, "area": area, "area_name": name, "hint": hint}
+
+    @app.post("/api/gridfees/refresh", dependencies=[Depends(admin)])
+    async def gridfees_refresh():
+        r = await ems.gridfees.refresh()
+        return {**r, **_gridfee_view()}
+
+    @app.get("/api/gridfees/months", dependencies=[Depends(viewer)])
+    def gridfees_months(months: int = Query(13, ge=1, le=60)):
+        ems.recorder.flush()
+        tz = ZoneInfo(ems.cfg.site.timezone)
+        today = datetime.now(tz).date()
+        first = today.replace(day=1)
+        for _ in range(months - 1):
+            first = (first - timedelta(days=1)).replace(day=1)
+        q = ems.ctrl.quarter
+        live = (q.month_peak_kw, q.month_peak_ts) if q.month_peak_kw else None
+        rows = ems.gridfees.months(first, today, live)
+        return {"months": list(reversed(rows)), "estimate": None}
 
     @app.get("/api/history/daily", dependencies=[Depends(viewer)])
     def history_daily(key: str, days: int = Query(31, ge=1, le=800)):

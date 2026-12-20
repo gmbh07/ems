@@ -315,7 +315,7 @@ def community_fee(cfg: EconomyConfig, ms: date, me: date) -> float:
     return fee
 
 
-def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
+def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=None) -> dict:
     """Wirtschaftlichkeitsrechnung. price(key, ts) -> ct/kWh (Preise aus „Strompreise“, nur für den Bezug)."""
     tz = ZoneInfo(tz_name)
     invs = sorted(cfg.investments, key=lambda i: i.date)
@@ -351,6 +351,17 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
             measured[k] = measured.get(k, 0.0) + v
             measured_total += v
 
+    # Netzentgelte (ab 2027): Ersparnis durch PV/Speicher/Peak Shaving gegenüber „ohne Anlage“
+    gf_months = []
+    if gridfees is not None:
+        try:
+            gf_months = gridfees.months(m0, today)
+        except Exception:                                   # noqa: BLE001 – fehlende Daten nicht fatal
+            gf_months = []
+        for g in gf_months:
+            measured[g["month"]] = measured.get(g["month"], 0.0) + g["saving_extra_eur"]
+            measured_total += g["saving_extra_eur"]
+
     # Vorteil je Jahr für die Prognose
     rate, basis, days = None, None, 0.0
     hints = []
@@ -368,7 +379,12 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
                 ms_ = date.fromisoformat(k + "-01")
                 a, b_ = ts(ms_), ts(_month_add(ms_, 1))
                 eg += v * max(0.0, min(b_, now) - max(a, w0)) / (b_ - a)
-            rate = (_benefit(rep.get("costs")) + eg) / days * 365
+            gf = 0.0                                        # Netzentgelt-Ersparnis im Zeitraum (anteilig)
+            for g in gf_months:
+                ms_ = date.fromisoformat(g["month"] + "-01")
+                a, b_ = ts(ms_), ts(_month_add(ms_, 1))
+                gf += g["saving_extra_eur"] * max(0.0, min(b_, now) - max(a, w0)) / max(1.0, min(b_, now) - a)
+            rate = (_benefit(rep.get("costs")) + eg + gf) / days * 365
             basis = "gemessen, letzte 365 Tage" if days >= 360 else \
                 f"hochgerechnet aus {days:.0f} Tagen – saisonabhängig, nach einem vollen Jahr genauer"
     if rate is None:
@@ -476,6 +492,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float) -> dict:
         "export_months": export_months(cfg, data, price, tz_name, first, today),
         "split": split_months(cfg, buckets, first, today),
         "communities": eg_summary,
+        "grid_fees": gf_months,
         "months": months,
         "years": list(years.values()),
     }

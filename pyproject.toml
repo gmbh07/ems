@@ -30,7 +30,7 @@ ems-sim = "sim.simulator:main"
 include = ["ems", "ems.*", "sim"]
 
 [tool.setuptools.package-data]
-ems = ["profiles/*.yaml", "static/*", "static/**/*"]
+ems = ["profiles/*.yaml", "static/*", "static/**/*", "data/*.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

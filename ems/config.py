@@ -158,6 +158,9 @@ class SiteConfig(BaseModel):
     surplus_offset_w: float = 0.0       # Mindesteinspeisung ab priority_soc: wird vom Überschuss abgezogen
     control_point_w: float = 20.0       # Regelpunkt: so viel Einspeisung wird gehalten, um Netzbezug zu vermeiden
     priority_soc_hysteresis: float = 2.0  # Rückfall in Phase 1 erst unter priority_soc - Hysterese
+    # Peak Shaving nach Viertelstundenmittel (Netzentgelt: höchste Viertelstunde im Monat zählt)
+    peak_quarter: bool = True           # Bezugsgrenze auf den 15-Minuten-Mittelwert statt auf jeden Augenblick
+    peak_auto_raise: bool = True        # Grenze auf die bisherige Monatsspitze anheben (darunter bringt nichts mehr)
 
 
 class PvControlConfig(BaseModel):
@@ -571,6 +574,36 @@ class EconomyConfig(BaseModel):
         return [out[k] for k in sorted(out)]
 
 
+class GridFeeConfig(BaseModel):
+    """Netzentgelte (Österreich, Netzebene 7) nach SNE-G-V / SNE-T-V ab 2027."""
+    enabled: bool = False
+    postcode: str = ""                       # Postleitzahl des Anschlusses (aus der Adresse ermittelt)
+    area: str | None = None                  # Netzbereich (Schlüssel der Tariftabelle)
+    new_system: bool = False                 # neue Netzentgelte (Leistungspreis, höchste Viertelstunde) gelten
+    new_system_from: str | None = None       # ab Datum; leer = Ende des Übergangszeitraums laut Tabelle
+    measured: bool = False                   # Übergangszeit: leistungsgemessener Kunde (sonst Pauschale)
+    snap: bool = True                        # Nieder-Arbeitspreis SNAP/WiNAP (braucht Viertelstundenwerte)
+    included_in_import: bool = False         # Bezugspreis enthält die arbeitsabhängigen Netzentgelte schon
+    vat_pct: float = Field(20.0, ge=0, le=50)
+    meter_fee_eur_month: float = Field(0.0, ge=0, le=100)   # Messentgelt je Monat (netto), falls bekannt
+    auto_update: bool = True                 # Tariftabelle regelmäßig aus dem Projekt aktualisieren
+    # eigene Werte (ct netto); leer = Wert aus der Tariftabelle
+    lp_low_ct: float | None = Field(None, ge=0)        # Monatsleistungspreis bis 10 kW, ct/kW
+    lp_high_ct: float | None = Field(None, ge=0)       # Monatsleistungspreis über 10 kW, ct/kW
+    ap_ct: float | None = Field(None, ge=0)            # Arbeitspreis ct/kWh
+    ap_low_ct: float | None = Field(None, ge=0)        # SNAP/WiNAP ct/kWh
+    loss_ct: float | None = Field(None, ge=0)          # Netzverlustentgelt ct/kWh
+    flat_eur_year: float | None = Field(None, ge=0)    # Übergangszeit, nicht gemessen: Pauschale €/Jahr
+    transition_lp_ct: float | None = Field(None, ge=0)  # Übergangszeit, gemessen: ct/kW je Monat
+    transition_ap_ct: float | None = Field(None, ge=0)
+    transition_ap_low_ct: float | None = Field(None, ge=0)
+
+    @field_validator("new_system_from")
+    @classmethod
+    def _from(cls, v):
+        return _iso(v) if v else None
+
+
 class Config(BaseModel):
     site: SiteConfig = Field(default_factory=SiteConfig)
     pv_control: PvControlConfig = Field(default_factory=PvControlConfig)
@@ -583,6 +616,7 @@ class Config(BaseModel):
     prices: PriceConfig = Field(default_factory=PriceConfig)
     economy: EconomyConfig = Field(default_factory=EconomyConfig)
     forecast: ForecastConfig = Field(default_factory=ForecastConfig)
+    grid_fees: GridFeeConfig = Field(default_factory=GridFeeConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -601,7 +635,7 @@ class Config(BaseModel):
 SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
-    "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig,
+    "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
 }
 
 

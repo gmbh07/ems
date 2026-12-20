@@ -103,3 +103,18 @@ def test_own_tariffs_feed_in_not_taken_from_prices(db):
     days_hi = (date(2026, 6, 17) - date(2025, 12, 17)).days
     exp = (days_hi * 3 * 0.10 + (365 - days_hi) * 3 * 0.05)
     assert r["measured_benefit"] == pytest.approx((10 * 0.25 - 2 * 0.25) * 365 + exp, rel=0.01)
+
+
+def test_grid_fee_saving_counts_in_benefit(db):
+    """Netzentgelt-Ersparnis (SNE-G-V) fließt in den gemessenen Vorteil und den Jahresvorteil ein."""
+    class Fees:
+        def months(self, first, last):
+            return [{"month": m, "saving_extra_eur": 10.0} for m in ("2026-10", "2026-11")]
+    base = [Investment(date="2025-12-01", label="PV", category="pv", amount=8000)]
+    now = ts("2026-12-17", 13)
+    cfg = EconomyConfig(investments=base, export_prices=FEED)
+    r0 = calculate(db, cfg, price, TZ, now)
+    r1 = calculate(db, cfg, price, TZ, now, Fees())
+    assert r1["measured_benefit"] == pytest.approx(r0["measured_benefit"] + 20, abs=0.01)
+    assert r1["annual_benefit"] == pytest.approx(r0["annual_benefit"] + 20, abs=0.5)
+    assert len(r1["grid_fees"]) == 2

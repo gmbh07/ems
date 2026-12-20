@@ -96,6 +96,9 @@ class Controller:
         self.forecast_info: dict | None = None
         self._fc_plan: tuple[float, dict] | None = None
         self.logic = None                 # LogicEngine (frei verknüpfbare Bausteine), von der Anwendung gesetzt
+        from .peak import QuarterMeter
+        self.quarter = QuarterMeter(tz=cfg.site.timezone)   # Viertelstunden-Bezug (Netzentgelt, Peak Shaving)
+        self.import_limit_w: float | None = None              # in diesem Zyklus erlaubter Bezug (Peak Shaving)
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -124,13 +127,18 @@ class Controller:
     async def cycle(self) -> None:
         await asyncio.gather(*(d.poll() for d in self.devices))
         self.site = self._site_values()
+        self.quarter.tz = self.cfg.site.timezone
+        self.quarter.update(self.site.get("grid_power"), self.site.get("load_power"))
+        self.import_limit_w = self._import_limit()
         bc0 = self.cfg.battery_control
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
         logic = self.logic if self.logic is not None and self.logic.enabled else None
         self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed(),
                                           battery_headroom_w=self._batt_charge_reserve,
-                                          exclude=set(logic.controlled) if logic else None)
+                                          exclude=set(logic.controlled) if logic else None,
+                                          import_limit_w=self.import_limit_w,
+                                          battery_discharge_w=self._discharge_headroom())
         logic_targets: dict = {}
         if self.logic is not None:
             try:
@@ -225,6 +233,37 @@ class Controller:
             "devices_total": len(self.devices),
             "timestamp": time.time(),
         }
+
+    # ------------------------------------------------------------------ Peak Shaving
+    def _import_limit(self) -> float | None:
+        """Erlaubter Netzbezug in diesem Augenblick. Mit Viertelstunden-Bewertung darf kurz mehr bezogen werden,
+        solange der 15-Minuten-Mittelwert unter der Grenze bleibt. Mit „anheben“ zählt die bisherige Monatsspitze
+        (eine niedrigere Viertelstunde spart dann kein Netzentgelt mehr)."""
+        site = self.cfg.site
+        if site.max_import_w is None:
+            return None
+        limit = float(site.max_import_w)
+        if site.peak_auto_raise and self.quarter.month_peak_kw:
+            limit = max(limit, self.quarter.month_peak_kw * 1000.0)
+        self.targets["import_limit_base_w"] = round(limit)
+        if site.peak_quarter:
+            limit = self.quarter.allowed_w(limit)
+        self.targets["import_limit_w"] = round(limit)
+        return limit
+
+    def _discharge_headroom(self) -> float:
+        """Wie viel der Speicher den Netzbezug noch senken kann (Laden stoppen + maximal entladen)."""
+        if self.cfg.battery_control.mode == "off":
+            return 0.0
+        out = 0.0
+        for d in self.devices:
+            if not d.can_control_battery:
+                continue
+            soc = d.v("battery_soc")
+            out += max(0.0, d.v("battery_power") or 0.0)
+            if soc is None or soc > d.cfg.battery.min_soc:
+                out += d.max_discharge
+        return out
 
     # ------------------------------------------------------------------ Batterie
     def _battery_mode_targets(self, block_discharge: bool = False) -> dict[str, int | None]:
@@ -427,8 +466,9 @@ class Controller:
             return release, 0.0
 
         # Bezugsgrenze (Peak Shaving): bei zu hohem Netzbezug Batterie entladen bzw. weniger laden
-        if self.cfg.site.max_import_w is not None and grid is not None:
-            excess = grid + (total - actual) - self.cfg.site.max_import_w
+        # (auch Netzladen des Speichers wird so begrenzt)
+        if self.import_limit_w is not None and grid is not None:
+            excess = grid + (total - actual) - self.import_limit_w
             if excess > 0:
                 total -= excess
         # Einspeisegrenze: übernimmt die Batterie nur, wenn keine PV-Abregelung die Grenze halten kann
@@ -553,6 +593,7 @@ class Controller:
                 "max_export_w": self.cfg.site.max_export_w,
                 "max_import_w": self.cfg.site.max_import_w,
             },
+            "quarter": self.quarter.status(self.site.get("grid_power")),
             "external": self.external.to_dict(self.cfg.external.timeout_s),
             "battery_note": self.battery_note,
             "forecast": self.forecast_info,
