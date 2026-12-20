@@ -1,7 +1,7 @@
 """Import historischer Energiedaten aus Datei-Exporten (z. B. Fronius Solar.web) – CSV und Excel."""
 import io
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -241,3 +241,90 @@ def test_eda_export_without_total_and_spring_dst(tmp_path):
              now=datetime(2026, 6, 1).timestamp())
     rows = db.query("SELECT wh FROM energy WHERE key='site:grid_export'")
     assert len(rows) == 23 and all(r["wh"] == pytest.approx(1000) for r in rows)
+
+
+def _eda_two_months():
+    """28.02.–01.03.2026: P.01 0,05 + EEG1 0,01 + EEG2 0,04 = G.01 0,10 je Viertelstunde (erfundene IDs)."""
+    eeg1, eeg2 = "AT00000000000000RC0000000000000001", "AT00000000000000RC0000000000000002"
+    start = datetime(2026, 2, 27, 23, 0, tzinfo=timezone.utc)           # 28.02.2026 00:00 MEZ
+    data = eda_csv(start, 192, [("P.01", "Einspeisung ins Netz", "", "0,050000", 0),
+                                ("G.01", "Einspeisung lt. Messung (gesamt)", "", "0,100000", 0),
+                                ("G.03T", "Einspeisung in EEG", eeg1, "0,010000", 0),
+                                ("G.03T", "Einspeisung in EEG", eeg2, "0,040000", 0)])
+    return hi.analyse(hi.read_rows(data)), eeg1, eeg2
+
+
+def test_community_shares_to_monthly_values():
+    info, eeg1, eeg2 = _eda_two_months()
+    shares = {c["community_id"]: c for c in info["columns"] if c.get("community_id")}
+    assert set(shares) == {eeg1, eeg2} and all(c["direction"] == "export" for c in shares.values())
+    months, first = hi.community_months(info, shares[eeg2]["index"], "kWh")
+    assert months == {"2026-02": 3.84, "2026-03": 3.84} and first == "2026-02-28"
+    comms = [{"name": "EEG Sonne", "kind": "eeg_local", "from_date": "2026-03-01",
+              "months": [{"month": "2026-03", "export_kwh": 3.5, "export_eur": 0.35, "source": "portal"}]}]
+    assign = [{"community": "EEG Sonne", "community_id": eeg2, "direction": "export", "months": months,
+               "first": first},
+              {"community": "Nachbarn", "new": True, "community_id": eeg1, "direction": "export",
+               "months": hi.community_months(info, shares[eeg1]["index"])[0], "first": "2026-02-28"}]
+    out, st = hi.merge_communities(comms, assign, date(2026, 3, 20))
+    sonne, nachbarn = out
+    assert sonne["meter_ids"] == [eeg2] and sonne["from_date"] == "2026-02-28"
+    assert {m["month"]: (m["export_kwh"], m["source"]) for m in sonne["months"]} == \
+        {"2026-02": (3.84, "meter"), "2026-03": (3.5, "portal")}             # Portal-Monat bleibt
+    assert nachbarn["meter_ids"] == [eeg1] and len(nachbarn["months"]) == 2 and st["created"] == ["Nachbarn"]
+    assert st["months"] == 3 and st["skipped"] == 1
+    # überschreiben: nur die kWh, Betrag bleibt
+    out, st = hi.merge_communities(out, assign[:1], date(2026, 3, 20), overwrite=True)
+    m = next(m for m in out[0]["months"] if m["month"] == "2026-03")
+    assert m["export_kwh"] == 3.84 and m["export_eur"] == 0.35 and st["updated"] == 1
+    # künftige Monate werden nicht eingetragen
+    out, st = hi.merge_communities(comms, assign[:1], date(2026, 2, 28))
+    assert [m["month"] for m in out[0]["months"]] == ["2026-02", "2026-03"] and st["months"] == 1
+    with pytest.raises(ValueError):
+        hi.merge_communities(comms, [{**assign[0], "community": "Gibt es nicht"}], date(2026, 3, 20))
+
+
+async def test_api_import_writes_communities(tmp_path):
+    import httpx
+
+    from ems.api import create_app
+    from ems.app import EmsApp
+    from ems.config import Config
+
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"control_interval_s": 0.3, "timezone": TZ},
+           "system": {"demo_port": 5333},
+           "economy": {"communities": [{"name": "EEG Sonne", "kind": "eeg_local", "from_date": "2026-01-01"}]}}
+    app = EmsApp(Config.model_validate(raw), raw)
+    await app.start()
+    H = {"X-Requested-With": "ems"}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(app)), base_url="http://t",
+                                     headers=H) as c:
+            assert (await c.post("/api/auth/setup", json={"username": "admin", "password": "geheim123"})).status_code == 200
+            eeg1, eeg2 = "AT00000000000000RC0000000000000001", "AT00000000000000RC0000000000000002"
+            start = datetime(2026, 2, 27, 23, 0, tzinfo=timezone.utc)
+            data = eda_csv(start, 192, [("G.01", "Einspeisung lt. Messung (gesamt)", "", "0,100000", 0),
+                                        ("P.01", "Einspeisung ins Netz", "", "0,050000", 0),
+                                        ("G.03T", "Einspeisung in EEG", eeg1, "0,010000", 0),
+                                        ("G.03T", "Einspeisung in EEG", eeg2, "0,040000", 0)])
+            r = await c.post("/api/history/import/preview", content=data,
+                             headers={"Content-Type": "application/octet-stream", "X-Filename": "eda.csv"})
+            pv = r.json()
+            assert r.status_code == 200 and pv["communities"][0]["name"] == "EEG Sonne"
+            sh = {x["community_id"]: x["index"] for x in pv["columns"] if x.get("community_id")}
+            r = await c.post("/api/history/import", json={
+                "token": pv["token"], "columns": [],
+                "communities": [{"index": sh[eeg2], "community": "EEG Sonne"},
+                                {"index": sh[eeg1], "community": "Nachbarn", "new": True}]})
+            assert r.status_code == 200, r.text
+            assert r.json()["communities"]["months"] == 4 and r.json()["energy"] == 0
+            comms = {x.name: x for x in app.cfg.economy.communities}
+            assert comms["EEG Sonne"].meter_ids == [eeg2] and comms["Nachbarn"].meter_ids == [eeg1]
+            assert [(m.month, m.export_kwh, m.source) for m in comms["EEG Sonne"].months] == \
+                [("2026-02", 3.84, "meter"), ("2026-03", 3.84, "meter")]
+            # beim nächsten Import wird die Gemeinschaft über die ID erkannt
+            r = await c.post("/api/history/import/preview", content=data,
+                             headers={"Content-Type": "application/octet-stream", "X-Filename": "eda.csv"})
+            assert eeg2 in next(x for x in r.json()["communities"] if x["name"] == "EEG Sonne")["meter_ids"]
+    finally:
+        await app.stop()

@@ -365,11 +365,11 @@ def _eda_groups(labels: list[str]) -> dict[str, dict[str, list[int]]]:
     return out
 
 
-def _eda_totals(labels: list[str], rows: list[list]) -> dict[str, tuple[str, int]]:
+def _eda_totals(labels: list[str], rows: list[list]) -> dict[str, tuple[str, int, bool]]:
     """Gesamtwert je Richtung als zusätzliche Spalte: „gesamt lt. Messung“, wo vorhanden, sonst Netz + Anteile
     der Gemeinschaften (vor dem Beitritt zu einer Gemeinschaft ist „Netz“ schon alles). Die Ergänzung wird nur
     verwendet, wenn gesamt = Netz + Anteile in den Zeiten mit allen Reihen tatsächlich aufgeht."""
-    out: dict[str, tuple[str, int]] = {}
+    out: dict[str, tuple[str, int, bool]] = {}
     width = 2 + len(labels)
     for d, g in sorted(_eda_groups(labels).items()):
         if len(g["total"]) != 1 or len(g["net"]) > 1 or not (g["net"] or g["shares"]):
@@ -401,7 +401,7 @@ def _eda_totals(labels: list[str], rows: list[list]) -> dict[str, tuple[str, int
                 row.append(None)
             row.append(tv)
         what = "Bezug" if d == "1" else "Einspeisung"
-        out[d] = (f"{what} gesamt (lt. Messung, davor {'Netz + Gemeinschaft' if verified else 'Netz'})", idx)
+        out[d] = (f"{what} gesamt (lt. Messung, davor {'Netz + Gemeinschaft' if verified else 'Netz'})", idx, verified)
     return out
 
 
@@ -481,6 +481,7 @@ def analyse(rows: list[list]) -> dict:
     units: dict[int, str] = {}
     derived: set[int] = set()
     suppressed: set[int] = set()
+    shares: dict[int, dict] = {}
     gcol = gcols[0] if gcols else None
     if gcols:
         # Langformat → je Messreihe (Zählpunkt, OBIS-Kennzahl, Gemeinschaft …) eine Spalte
@@ -522,15 +523,25 @@ def analyse(rows: list[list]) -> dict:
                 u = max(cnt, key=cnt.get)
                 if u:
                     units[j] = u
+            ccol = next((k for k, c in enumerate(gcols) if re.search(r"eeg|gemeinschaft|community|teilnahme",
+                                                                      _norm(names[c]))), None)
             names = new_names
             recs = [(row[0], row, row[1], "") for row in table.values()]
             tcol, ecol, ucol = 0, 1, None
             # Smart-Meter-Daten mit Energiegemeinschaft: Gesamtwert je Richtung ergänzen
-            for d, (label, idx) in _eda_totals(labels, [row for _, row, _, _ in recs]).items():
+            eda = _eda_groups(labels)
+            for d, (label, idx, verified) in _eda_totals(labels, [row for _, row, _, _ in recs]).items():
                 names.append(label)
                 derived.add(idx)
-                suppressed.update(_eda_groups(labels).get(d, {}).get("all", []))
-                units[idx] = next((units[2 + j] for j in _eda_groups(labels)[d]["all"] if 2 + j in units), "kWh")
+                suppressed.update(eda[d]["all"])
+                units[idx] = next((units[2 + j] for j in eda[d]["all"] if 2 + j in units), "kWh")
+                if not verified:
+                    continue
+                for j in eda[d]["shares"]:              # Anteil je Gemeinschaft → Monatswerte der Gemeinschaft
+                    cid = groups[j][ccol] if ccol is not None else ""
+                    if not cid:
+                        cid = next((v for v in groups[j] if re.search(r"RC\d|^AT\w{20,}$", v)), labels[j])
+                    shares[2 + j] = {"community_id": cid, "direction": "export" if d == "2" else "import"}
     if gcol is None and ucol is not None:
         u = _UNIT_VALUES.get(str(raw[0][1][ucol]).strip().lower())
         if u:
@@ -564,7 +575,7 @@ def analyse(rows: list[list]) -> dict:
             continue
         key = None if (i - 2) in suppressed and i not in derived else guess_key(name)
         cols.append({"index": i, "name": name, "key": key, "unit": units.get(i) or guess_unit(name, vals[:2000]),
-                     "sample": vals[:3], "sum": round(sum(vals), 3), "derived": i in derived})
+                     "sample": vals[:3], "sum": round(sum(vals), 3), "derived": i in derived, **shares.get(i, {})})
     if not cols:
         raise ValueError("Keine Spalten mit Zahlen gefunden")
     cols.sort(key=lambda c: not c["derived"])         # berechnete Gesamtwerte zuerst
@@ -705,6 +716,80 @@ def fine_series(records: list[dict], tz: ZoneInfo) -> dict[str, dict[int, float]
             if sec >= 450:                            # ausreichend abgedeckte Viertelstunde
                 series[key][qs] = round(wh / (sec / 3600) / 1000, 4)
     return series
+
+
+# ---------------------------------------------------------------------------------------------- Energiegemeinschaften
+def community_months(info: dict, index: int, unit: str = "kWh") -> tuple[dict[str, float], str | None]:
+    """kWh je Monat (Ortszeit, Intervallbeginn) einer Spalte und erster Tag mit Energie."""
+    factor = {"kWh": 1.0, "Wh": 0.001}.get(unit)
+    if factor is None:
+        raise ValueError("Für Gemeinschaften nur Energiewerte (kWh/Wh)")
+    out: dict[str, float] = defaultdict(float)
+    first = None
+    for t, r, _e in info["_data"]:
+        v = parse_num(r[index]) if len(r) > index else None
+        if v is None:
+            continue
+        out[t.strftime("%Y-%m")] += v * factor
+        if v > 0 and (first is None or t.date().isoformat() < first):
+            first = t.date().isoformat()
+    return {k: round(v, 3) for k, v in sorted(out.items())}, first
+
+
+def merge_communities(communities: list[dict], assign: list[dict], today, overwrite: bool = False
+                      ) -> tuple[list[dict], dict]:
+    """Monatswerte aus den Messdaten in die Energiegemeinschaften der Einstellungen eintragen.
+
+    assign: [{community: Name, community_id, direction: export|import, months: {JJJJ-MM: kWh}, first: JJJJ-MM-TT,
+              new: bool}]. Neue Monate bekommen die Herkunft „meter“. Monate aus Portal, PDF-Abrechnung oder von Hand
+    bleiben unverändert, außer overwrite (dann nur die kWh dieser Richtung)."""
+    out = [dict(c, months=[dict(m) for m in c.get("months", [])], meter_ids=list(c.get("meter_ids", [])))
+           for c in communities]
+    stats = {"months": 0, "updated": 0, "skipped": 0, "created": [], "kwh": {}}
+    month_now = today.strftime("%Y-%m")
+    for a in assign:
+        name = str(a.get("community") or "").strip()
+        if not name:
+            continue
+        c = next((x for x in out if x.get("name") == name), None)
+        if c is None:
+            if not a.get("new"):
+                raise ValueError(f"Gemeinschaft „{name}“ gibt es nicht")
+            c = {"name": name, "kind": "eeg_local", "from_date": a.get("first") or f"{min(a['months'])}-01",
+                 "months": [], "meter_ids": []}
+            out.append(c)
+            stats["created"].append(name)
+        cid = a.get("community_id")
+        for x in out:                                  # eine ID gehört genau einer Gemeinschaft
+            if x is not c and cid in x.get("meter_ids", []):
+                x["meter_ids"].remove(cid)
+        if cid and cid not in c["meter_ids"]:
+            c["meter_ids"].append(cid)
+        if a.get("first") and a["first"] < (c.get("from_date") or "9999"):
+            c["from_date"] = a["first"]
+        field = "export_kwh" if a.get("direction", "export") == "export" else "import_kwh"
+        months = {m["month"]: m for m in c["months"]}
+        total = 0.0
+        for mo, kwh in a["months"].items():
+            if mo > month_now:
+                continue
+            cur = months.get(mo)
+            if cur is None:
+                if kwh <= 0:
+                    continue
+                months[mo] = {"month": mo, "import_kwh": 0.0, "export_kwh": 0.0, "source": "meter", field: kwh}
+                stats["months"] += 1
+            elif cur.get("source", "manual") == "meter" or overwrite:
+                if abs((cur.get(field) or 0.0) - kwh) > 0.0005:
+                    cur[field] = kwh
+                    stats["updated"] += 1
+            else:
+                stats["skipped"] += 1
+                continue
+            total += kwh
+        c["months"] = sorted(months.values(), key=lambda m: m["month"])
+        stats["kwh"][name] = round(stats["kwh"].get(name, 0.0) + total, 1)
+    return out, stats
 
 
 # ---------------------------------------------------------------------------------------------- Datenbank

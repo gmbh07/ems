@@ -502,7 +502,8 @@ class CommunityMonth(BaseModel):
     export_free_kwh: float = Field(0.0, ge=0)              # davon verschenkt (Tarif „Zero“, 0 ct)
     export_eur: float | None = None                        # Gutschrift laut Abrechnung (leer = berechnet)
     refs: list[str] = Field(default_factory=list)          # übernommene Rechnungs-/Gutschriftnummern
-    source: Literal["manual", "pdf", "portal"] = "manual"  # Herkunft; das Portal überschreibt nur eigene Werte
+    # Herkunft; das Portal überschreibt nur eigene Werte; meter = Messdaten des Netzbetreibers (Import)
+    source: Literal["manual", "pdf", "portal", "meter"] = "manual"
 
     @field_validator("month")
     @classmethod
@@ -528,6 +529,7 @@ class EnergyCommunity(BaseModel):
     annual_fee: float = Field(0.0, ge=0)                    # Mitgliedsbeitrag je Jahr
     portal_id: int | None = None                            # Gemeinschaft im EG-Austria-Portal
     eginfo_id: int | None = None                            # Gemeinschaft auf eg.info (energiegemeinschaft.info)
+    meter_ids: list[str] = Field(default_factory=list)      # Gemeinschafts-IDs in den Smart-Meter-Daten (Import)
     # Weiterverrechnung der verschenkten Energie (Zero) an den Empfänger
     zero_recipient: str = Field("", max_length=200)          # Name/Anschrift des Empfängers (für die Aufstellung)
     zero_prices: list[ZeroPrice] = Field(default_factory=list)  # Zero-Tarif je Zeitraum (ohne USt.)

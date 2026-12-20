@@ -587,7 +587,8 @@ function LimitRow({ l, dev }) {
 function HistoryImport({ onDone }) {
   const [pv, setPv] = useState(null);          // Vorschau
   const [cols, setCols] = useState([]);
-  const [opt, setOpt] = useState({ replace: false, end_stamp: false });
+  const [comm, setComm] = useState({});        // Spalte → { community, new }
+  const [opt, setOpt] = useState({ replace: false, end_stamp: false, community_overwrite: false });
   const [busy, setBusy] = useState("");
   const [list, reload] = usePoll(() => api("/api/history/imports"), 0);
   const pick = async (e) => {
@@ -599,13 +600,20 @@ function HistoryImport({ onDone }) {
         headers: { "X-Requested-With": "ems", "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(f.name).slice(0, 200) } });
       const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
       setPv(j); setCols(j.columns.map(c => ({ index: c.index, key: c.key || "", unit: c.unit })));
+      // Anteile der Energiegemeinschaften: bekannte Gemeinschafts-ID → Gemeinschaft vorschlagen
+      const pre = {};
+      j.columns.filter(c => c.community_id).forEach(c => { const m = (j.communities || []).find(x => (x.meter_ids || []).includes(c.community_id)); pre[c.index] = { community: m ? m.name : "", new: false }; });
+      setComm(pre);
     } catch (err) { toast(err.message, true); } finally { setBusy(""); }
   };
   const run = async () => {
     setBusy("import");
     try {
-      const r = await api("/api/history/import", { method: "POST", body: { token: pv.token, columns: cols.filter(c => c.key), ...opt } });
-      toast(`Importiert: ${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} Stunden mit eigenen Werten übersprungen` : ""}`);
+      const communities = Object.entries(comm).filter(([, v]) => v.community.trim()).map(([index, v]) => ({ index: Number(index), community: v.community.trim(), new: v.new }));
+      const r = await api("/api/history/import", { method: "POST", body: { token: pv.token, columns: cols.filter(c => c.key), communities, ...opt } });
+      const cs = r.communities;
+      toast(["Importiert", used.length && `${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} Stunden mit eigenen Werten übersprungen` : ""}`,
+        cs && `Gemeinschaften: ${cs.months} Monate neu, ${cs.updated} aktualisiert${cs.skipped ? `, ${cs.skipped} aus Portal/Abrechnung beibehalten` : ""}`].filter(Boolean).join(" · ").replace(" · ", ": "));
       setPv(null); reload(); onDone && onDone();
     } catch (err) { toast(err.message, true); } finally { setBusy(""); }
   };
@@ -614,6 +622,8 @@ function HistoryImport({ onDone }) {
   const ivl = (s) => s >= 27 * 86400 ? "Monatswerte" : s >= 86400 ? "Tageswerte" : s >= 3600 ? `${Math.round(s / 3600)}-Stunden-Werte` : `${Math.round(s / 60)}-Minuten-Werte`;
   const used = cols.filter(c => c.key).map(c => c.key);
   const dup = used.length !== new Set(used).size;
+  const shareCols = (pv?.columns || []).filter(c => c.community_id);
+  const commUsed = Object.values(comm).filter(v => v.community.trim()).length;
   return html`<details class="card"><summary>Historische Daten importieren (Fronius Solar.web, Smart-Meter-Export des Netzbetreibers)</summary>
     <p class="small">In Solar.web unter <strong>Analyse</strong> den Zeitraum wählen und <strong>Daten exportieren</strong> (Excel oder CSV) – am besten mit 5-Minuten-Werten (Tagesansicht bzw. „Detail“), dann stimmen auch Stundenkosten, Nieder-Arbeitspreis und die höchste Viertelstunde für die Netzentgelte. Tages- oder Monatswerte gehen auch; sie werden auf die Stunden verteilt. Ebenso der Viertelstunden-Export aus dem Smart-Meter-Portal des Netzbetreibers (Zählpunkt; Von; Bis; Wert) – je Zählpunkt bzw. Messreihe eine Spalte. Bei Daten mit Energiegemeinschaft (OBIS-Kennzahlen G.01, P.01, G.03) wird der Gesamtwert automatisch gebildet und vorgeschlagen.</p>
     <label class="btn"><input type="file" accept=".csv,.txt,.xlsx" style="display:none" onChange=${pick} />${busy === "lesen" ? "Lese …" : "Datei wählen …"}</label>
@@ -629,7 +639,17 @@ function HistoryImport({ onDone }) {
       ${!used.includes("home") && used.includes("pv") && html`<p class="muted small">Ohne Verbrauchsspalte wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet.</p>`}
       <label class="check"><input type="checkbox" checked=${opt.replace} onChange=${e => setOpt({ ...opt, replace: e.target.checked })} /><span>Auch Stunden überschreiben, die das EMS selbst gemessen hat <span class="muted small">– sonst nur Lücken füllen</span></span></label>
       ${!pv.has_end && html`<label class="check"><input type="checkbox" checked=${opt.end_stamp} onChange=${e => setOpt({ ...opt, end_stamp: e.target.checked })} /><span>Zeitstempel ist das Ende des Intervalls</span></label>`}
-      <div class="row"><button class="primary" disabled=${!used.length || dup || !!busy} onClick=${run}>${busy === "import" ? "Importiere …" : "Importieren"}</button><button class="ghost" onClick=${() => setPv(null)}>Abbrechen</button></div></div>`}
+      ${shareCols.length > 0 && html`<h3 style="margin-top:14px">Energiegemeinschaften</h3>
+        <p class="small muted" style="margin-top:0">Die Anteile je Gemeinschaft als Monatswerte (kWh) in Wirtschaftlichkeit → Energiegemeinschaften eintragen. Die Gemeinschafts-ID wird gespeichert und beim nächsten Import wieder erkannt.</p>
+        <div class="scroll"><table><thead><tr><th>Gemeinschafts-ID</th><th>Richtung</th><th class="r">Summe</th><th>Eintragen bei</th></tr></thead><tbody>
+          ${shareCols.map(c => { const v = comm[c.index] || { community: "", new: false }; const set1 = (x) => setComm({ ...comm, [c.index]: { ...v, ...x } });
+            return html`<tr><td class="small">${c.community_id}</td><td>${c.direction === "export" ? "Einspeisung an" : "Bezug aus"} der Gemeinschaft</td><td class="r small" style="white-space:nowrap">${nf1.format(c.sum)} kWh</td>
+              <td><select aria-label=${`Gemeinschaft für ${c.community_id}`} value=${v.new ? "#new" : v.community} onChange=${e => e.target.value === "#new" ? set1({ new: true, community: `Gemeinschaft …${c.community_id.slice(-6)}` }) : set1({ new: false, community: e.target.value })}>
+                <option value="">– nicht eintragen –</option>${(pv.communities || []).map(x => html`<option value=${x.name}>${x.name}</option>`)}<option value="#new">+ neue Gemeinschaft …</option></select>
+                ${v.new && html`<input aria-label="Name der neuen Gemeinschaft" style="margin-left:6px" value=${v.community} onInput=${e => set1({ community: e.target.value })} />`}</td></tr>`; })}
+        </tbody></table></div>
+        <label class="check"><input type="checkbox" checked=${opt.community_overwrite} onChange=${e => setOpt({ ...opt, community_overwrite: e.target.checked })} /><span>Auch Monate überschreiben, die aus dem Portal, einer Abrechnung oder von Hand stammen <span class="muted small">– nur die kWh, Beträge bleiben</span></span></label>`}
+      <div class="row"><button class="primary" disabled=${(!used.length && !commUsed) || dup || !!busy} onClick=${run}>${busy === "import" ? "Importiere …" : "Importieren"}</button><button class="ghost" onClick=${() => setPv(null)}>Abbrechen</button></div></div>`}
     ${list?.length > 0 && html`<h3 style="margin-top:14px">Bisherige Importe</h3><div class="scroll"><table><thead><tr><th>Datei</th><th>Zeitraum</th><th class="r">Stundenwerte</th><th></th></tr></thead><tbody>
       ${list.map(i => html`<tr><td>${i.name}<div class="muted small">${new Date(i.ts * 1000).toLocaleString("de-DE")}</div></td><td class="small">${(i.start || "").slice(0, 10)} – ${(i.end || "").slice(0, 10)}</td><td class="r">${i.energy}${i.skipped ? html`<div class="muted small">${i.skipped} übersprungen</div>` : ""}</td>
         <td class="r"><button class="ghost small" onClick=${() => undo(i)}>Rückgängig</button></td></tr>`)}</tbody></table></div>`}
@@ -2396,7 +2416,7 @@ function CommunityEditor({ list, onChange }) {
             const f = (k, nullable) => html`<input type="number" step="any" style="width:6.5em" aria-label=${`${k} ${mo}`} placeholder=${nullable ? "berechnet" : "0"} value=${m[k] ?? ""}
               onInput=${e => setMonth(i, mo, { [k]: e.target.value === "" ? (nullable ? null : 0) : num(e.target.value), source: "manual" })} />`;
             return html`<tr><td>${monthName(mo + "-01")}</td><td class="r">${f("export_kwh")}</td><td class="r">${f("export_free_kwh")}</td><td class="r">${f("export_eur", true)}</td>
-              <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? (c.eginfo_id ? "eg.info" : "Portal") : m.source === "pdf" ? "PDF" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
+              <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? (c.eginfo_id ? "eg.info" : "Portal") : m.source === "pdf" ? "PDF" : m.source === "meter" ? "Messdaten" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
         </tbody></table></div>
         <p class="muted small">Beträge leer = aus kWh und Preisen berechnet (Einspeisung: (Preis × (1 + USt. auf Vergütung) − Gebühr × (1 + USt.)) je bezahlter kWh; Bezug: (Preis + Gebühr) × (1 + USt.)). Mit Betrag laut Abrechnung zählt genau dieser.</p></details>
     </div>`)}`;
