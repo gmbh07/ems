@@ -95,6 +95,18 @@ def test_month_with_and_without_plant():
     assert s.month(date(2027, 1, 1), (5.0, h12))["with"]["peak_kw"] == 5.0
 
 
+def test_month_without_consumption_uses_import_plus_own_pv():
+    s, db, c = service(new_system=True, new_system_from="2027-01-01", included_in_import=True)
+    tz = ZoneInfo(TZ)
+    h12 = int(datetime(2027, 1, 10, 12, tzinfo=tz).timestamp())
+    h13 = h12 + 3600
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", [
+        ("site:grid_import", h12, 1000), ("site:grid_export", h12, 500),             # nur Netzwerte
+        ("site:grid_import", h13, 200), ("site:pv", h13, 3000), ("site:grid_export", h13, 1000)])
+    m = s.month(date(2027, 1, 1))
+    assert m["with"]["kwh"] == 1.2 and m["without"]["kwh"] == 1.0 + 0.2 + 2.0
+
+
 async def test_refresh_uses_newer_table_only():
     s, db, _ = service()
     newer = {**s.builtin, "version": "2027-final", "status": "endgültig"}

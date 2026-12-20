@@ -272,6 +272,26 @@ class GridFeeService:
             "SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<? ORDER BY bucket", (key, int(start),
                                                                                                    int(end)))]
 
+    def _home_hourly(self, start: float, end: float) -> list[tuple[int, float]]:
+        """Verbrauch je Stunde; fehlt er (z. B. nur Netzwerte aus einer Rechnung importiert), Bezug + selbst genutzter
+        PV-Strom – wie in der Kostenrechnung."""
+        rows = self.db.query("SELECT key, bucket, wh FROM energy WHERE key IN ('site:home','site:grid_import',"
+                             "'site:grid_export','site:pv','site:battery_charge','site:battery_discharge') "
+                             "AND bucket>=? AND bucket<?", (int(start), int(end)))
+        hours: dict[int, dict[str, float]] = {}
+        for r in rows:
+            hours.setdefault(r["bucket"], {})[r["key"][5:]] = r["wh"]
+        out = []
+        for ts in sorted(hours):
+            e = hours[ts]
+            if "home" in e:
+                out.append((ts, e["home"]))
+            elif "grid_import" in e:
+                own = max(0.0, e.get("pv", 0.0) - e.get("grid_export", 0.0) - e.get("battery_charge", 0.0)) + \
+                    e.get("battery_discharge", 0.0)
+                out.append((ts, e["grid_import"] + own))
+        return out
+
     def _peak(self, key: str, start: float, end: float) -> tuple[float | None, int | None]:
         r = self.db.one("SELECT ts, avg FROM series WHERE key=? AND ts>=? AND ts<? ORDER BY avg DESC LIMIT 1",
                         (key, int(start), int(end)))
@@ -290,7 +310,7 @@ class GridFeeService:
         res = {"month": ms.strftime("%Y-%m"), "system": tf["system"], "area": tf["area_name"]}
         for label, ekey, pkey in (("with", "site:grid_import", Q15_IMPORT), ("without", "site:home", Q15_HOME)):
             kwh = kwh_low = 0.0
-            for ts, wh in self._hourly(ekey, a, b):
+            for ts, wh in (self._home_hourly(a, b) if label == "without" else self._hourly(ekey, a, b)):
                 day = datetime.fromtimestamp(ts, tz)
                 tfd = self.tariff(day.date(), cfg) or tf
                 low = tfd["snap"] and low_tariff(day, tfd["windows"])

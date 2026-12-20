@@ -328,3 +328,91 @@ async def test_api_import_writes_communities(tmp_path):
             assert eeg2 in next(x for x in r.json()["communities"] if x["name"] == "EEG Sonne")["meter_ids"]
     finally:
         await app.stop()
+
+
+TARIFF_CSV = ("Von;Bis;Bezugspreis brutto [ct/kWh];Einspeisevergütung [ct/kWh]\n"
+              "01.03.2020 00:00;01.10.2020 00:00;18,50;\n"
+              "01.10.2020 00:00;01.01.2021 00:00;18,50;6,00\n"
+              "01.01.2021 00:00;01.04.2021 00:00;19,25;6,00\n"
+              "01.04.2021 00:00;01.05.2021 00:00;19,25;\n").encode("utf-8")
+
+
+def test_price_columns_become_tariff_periods():
+    info = hi.analyse(hi.read_rows(TARIFF_CSV))
+    assert info["has_end"]                               # Zeiträume länger als ein Monat: Spalte „Bis“
+    cols = {c["key"]: c for c in info["columns"]}
+    assert cols["price_import"]["unit"] == "ct/kWh" and cols["price_export"]["unit"] == "ct/kWh"
+    mapping = {c["index"]: {"key": c["key"], "unit": c["unit"]} for c in info["columns"]}
+    per = hi.price_periods(info, mapping)
+    assert per["price_import"] == [{"from_date": "2020-03-01", "to_date": "2020-12-31", "ct": 18.5},
+                                   {"from_date": "2021-01-01", "to_date": "2021-04-30", "ct": 19.25}]
+    assert per["price_export"] == [{"from_date": "2020-10-01", "to_date": "2021-03-31", "ct": 6.0}]
+    # €/kWh wird in ct umgerechnet; Preisspalten schreiben keine Energie
+    mapping[cols["price_import"]["index"]]["unit"] = "€/kWh"
+    assert hi.price_periods(info, mapping)["price_import"][0]["ct"] == 1850.0
+    assert all(set(r) == {"t", "end"} for r in hi.to_records(info, mapping))
+    # Geldbeträge sind keine Preise
+    assert hi.guess_key("Einspeisevergütung [€]") is None and hi.guess_key("Strompreis") == "price_import"
+
+
+def test_merge_tariffs_replaces_previous_import():
+    own = {"from_date": "2019-01-01", "to_date": None, "kind": "fixed", "ct": 20.0, "label": "Mein Tarif"}
+    old = {"from_date": "2020-01-01", "to_date": "2020-12-31", "kind": "fixed", "ct": 1.0, "label": "Import: a.csv"}
+    plans, n, removed = hi.merge_tariffs([own, old], [{"from_date": "2020-03-01", "to_date": "2020-12-31", "ct": 18.5}],
+                                         "Import: a.csv")
+    assert (n, removed) == (1, 1)
+    assert [(p["label"], p["ct"]) for p in plans] == [("Mein Tarif", 20.0), ("Import: a.csv", 18.5)]
+
+
+def test_costs_without_consumption_value():
+    from ems.prices import costs
+    price = lambda key, ts: 20.0 if key == "grid_import" else 5.0
+    # nur Netzwerte (z. B. aus einer Rechnung): Verbrauch = Bezug + selbst genutzte PV
+    _, tot = costs({0: {"grid_import": 1000.0, "grid_export": 2000.0}, 3600: {"grid_import": 500.0, "pv": 3000.0,
+                                                                            "grid_export": 1000.0}}, price)
+    assert tot["without_pv"] == round((1000 + 500 + 2000) / 1000 * 0.20, 2)
+    assert tot["benefit"] == round(tot["without_pv"] - (1500 / 1000 * 0.20 - 3000 / 1000 * 0.05), 2)
+
+
+async def test_api_import_writes_tariffs(tmp_path):
+    import httpx
+
+    from ems.api import create_app
+    from ems.app import EmsApp
+    from ems.config import Config
+
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"control_interval_s": 0.3, "timezone": TZ},
+           "system": {"demo_port": 5334},
+           "economy": {"import_tariffs": [{"from_date": "2015-01-01", "kind": "fixed", "ct": 25.0, "label": "Alt"}]}}
+    app = EmsApp(Config.model_validate(raw), raw)
+    await app.start()
+    H = {"X-Requested-With": "ems"}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(app)), base_url="http://t",
+                                     headers=H) as c:
+            assert (await c.post("/api/auth/setup", json={"username": "admin", "password": "geheim123"})).status_code == 200
+            for _ in range(2):                          # zweiter Import derselben Datei ersetzt die Tarife
+                r = await c.post("/api/history/import/preview", content=TARIFF_CSV,
+                                 headers={"Content-Type": "application/octet-stream", "X-Filename": "tarife.csv"})
+                pv = r.json()
+                assert r.status_code == 200 and "price_import" in pv["price_keys"]
+                cols = [{"index": x["index"], "key": x["key"], "unit": x["unit"]} for x in pv["columns"]]
+                r = await c.post("/api/history/import", json={"token": pv["token"], "columns": cols})
+                assert r.status_code == 200, r.text
+            t = r.json()["tariffs"]
+            assert (t["import"], t["export"], t["replaced"], r.json()["energy"]) == (2, 1, 3, 0)
+            imp = app.cfg.economy.import_tariffs
+            assert [(p.label, p.from_date, p.to_date, p.ct) for p in imp] == [
+                ("Alt", "2015-01-01", None, 25.0), ("Import: tarife.csv", "2020-03-01", "2020-12-31", 18.5),
+                ("Import: tarife.csv", "2021-01-01", "2021-04-30", 19.25)]
+            assert [(p.from_date, p.to_date, p.ct) for p in app.cfg.economy.export_tariffs
+                    if p.label == "Import: tarife.csv"] == [("2020-10-01", "2021-03-31", 6.0)]
+            # falsche Einheit für eine Preisspalte wird nicht übernommen
+            r = await c.post("/api/history/import/preview", content=TARIFF_CSV,
+                             headers={"Content-Type": "application/octet-stream", "X-Filename": "tarife.csv"})
+            pv = r.json()
+            r = await c.post("/api/history/import", json={"token": pv["token"], "columns": [
+                {"index": pv["columns"][0]["index"], "key": "price_import", "unit": "kWh"}]})
+            assert r.status_code == 400
+    finally:
+        await app.stop()

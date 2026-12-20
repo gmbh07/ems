@@ -506,6 +506,8 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
     total_inv = sum(x.amount - x.subsidy for x in invs)
     annual_cost = cfg.annual_costs + 12 * community_fee(cfg, today.replace(day=1), _month_add(today, 1))
     for k, why in sorted(price.missing.items()):
+        if why.startswith("kein Einspeisetarif") and buckets.get(k, {}).get("grid_export", 0.0) < 500:
+            continue                                        # Monat ohne nennenswerte Einspeisung (z. B. vor der PV)
         if k <= today.strftime("%Y-%m"):
             hints.append(f"{k}: {why} – betroffene Stunden sind mit 0 ct bewertet.")
             if len(hints) > 12:

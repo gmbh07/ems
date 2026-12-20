@@ -31,6 +31,9 @@ MAX_BYTES = 200 * 1024 * 1024
 KEYS = {"grid_import": "Netzbezug", "grid_export": "Einspeisung", "pv": "PV-Erzeugung", "home": "Verbrauch",
         "battery_charge": "Speicher laden", "battery_discharge": "Speicher entladen"}
 UNITS = ("Wh", "kWh", "W", "kW")
+# Preisspalten (z. B. aus Rechnungen): werden nicht als Energie geschrieben, sondern als Tarife je Zeitraum
+PRICE_KEYS = {"price_import": "Bezugspreis (Tarif)", "price_export": "Einspeisevergütung (Tarif)"}
+PRICE_UNITS = ("ct/kWh", "€/kWh")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY, ts REAL, name TEXT, info TEXT);
 CREATE TABLE IF NOT EXISTS import_rows(import_id INTEGER NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL,
@@ -201,6 +204,12 @@ def _norm(s) -> str:
 
 def guess_key(header: str) -> str | None:
     h = _norm(header)
+    # Preis je kWh (z. B. „Bezugspreis [ct/kWh]“); Geldbeträge wie „Einspeisevergütung [€]“ sind keine Preise
+    per_kwh = re.search(r"(ct|cent|€|eur)\s*/\s*kwh", h)
+    named = re.search(r"preis|tarif|verguetung", h) and not re.search(
+        r"[\[(]\s*(€|eur|euro)\s*[\])]|ertrag|einsparung|kosten|betrag|summe", h)
+    if per_kwh or named:
+        return "price_export" if re.search(r"einspeis|verguetung|export|feed", h) else "price_import"
     m = re.search(r"1-1:([12])\.9\.0", h)                 # OBIS-Kennzahl: 1.9.0 Bezug, 2.9.0 Einspeisung
     if m:
         return "grid_import" if m.group(1) == "1" else "grid_export"
@@ -240,6 +249,15 @@ def guess_unit(header: str, values: list[float]) -> str:
     return "kWh" if values and max(values) < 200 else "Wh"
 
 
+def price_unit(header: str, values: list[float]) -> str:
+    h = _norm(header)
+    if re.search(r"(€|eur)\s*/\s*kwh", h):
+        return "€/kWh"
+    if re.search(r"(ct|cent)\s*/\s*kwh", h):
+        return "ct/kWh"
+    return "€/kWh" if values and max(abs(v) for v in values) < 1 else "ct/kWh"
+
+
 # ---------------------------------------------------------------------------------------------- Tabelle erkennen
 _UNIT_VALUES = {"kwh": "kWh", "wh": "Wh", "kw": "kW", "w": "W"}
 
@@ -265,16 +283,22 @@ def _time_rank(name) -> int:
 
 
 def _end_column(names: list[str], raw: list[tuple], tcol: int) -> int | None:
-    """Spalte „Bis“/„Ende“: Datum, das in fast jeder Zeile nach der Zeitspalte liegt."""
+    """Spalte „Bis“/„Ende“: Datum, das in fast jeder Zeile nach der Zeitspalte liegt. Längere Zeiträume als ein
+    Monat (z. B. Abrechnungs- oder Tarifzeiträume) nur bei einer Spalte namens „Bis“/„Ende“ mit wechselnden Werten."""
     sample = raw[:500]
     order = sorted((i for i in range(len(names)) if i != tcol and _time_rank(names[i]) > -2),
                    key=lambda i: (_time_rank(names[i]) != -1, abs(i - tcol)))
     for i in order:
-        ok = 0
+        named = _time_rank(names[i]) == -1
+        ok, long, seen = 0, False, set()
         for t, r in sample:
             e = parse_time(r[i]) if len(r) > i else None
-            ok += bool(e and e > t and (e - t) <= timedelta(days=31))
-        if sample and ok >= 0.9 * len(sample):
+            seen.add(e)
+            if e and e > t and (e - t) <= timedelta(days=31):
+                ok += 1
+            elif e and e > t and named and (e - t) <= timedelta(days=400):
+                ok, long = ok + 1, True
+        if sample and ok >= 0.9 * len(sample) and (not long or len(seen) > 0.5 * len(sample)):
             return i
     return None
 
@@ -574,7 +598,8 @@ def analyse(rows: list[list]) -> dict:
         if len(vals) < max(1, len(data) // 20) or (not long_format and len(vals) < len(data[:2000]) // 4):
             continue
         key = None if (i - 2) in suppressed and i not in derived else guess_key(name)
-        cols.append({"index": i, "name": name, "key": key, "unit": units.get(i) or guess_unit(name, vals[:2000]),
+        unit = price_unit(name, vals[:2000]) if key in PRICE_KEYS else units.get(i) or guess_unit(name, vals[:2000])
+        cols.append({"index": i, "name": name, "key": key, "unit": unit,
                      "sample": vals[:3], "sum": round(sum(vals), 3), "derived": i in derived, **shares.get(i, {})})
     if not cols:
         raise ValueError("Keine Spalten mit Zahlen gefunden")
@@ -634,7 +659,7 @@ def to_records(info: dict, mapping: dict[int, dict], end_stamp: bool = False,
         rec = {"t": a, "end": b}
         for i, m in mapping.items():
             v = parse_num(r[i]) if len(r) > i else None
-            if v is None or not m.get("key"):
+            if v is None or m.get("key") not in KEYS:
                 continue
             u = m.get("unit", "Wh")
             ta, tb = _span_ts(a, b, tz)
@@ -790,6 +815,53 @@ def merge_communities(communities: list[dict], assign: list[dict], today, overwr
         c["months"] = sorted(months.values(), key=lambda m: m["month"])
         stats["kwh"][name] = round(stats["kwh"].get(name, 0.0) + total, 1)
     return out, stats
+
+
+def price_periods(info: dict, mapping: dict[int, dict]) -> dict[str, list[dict]]:
+    """Preisspalten → Zeiträume je Tag mit gleichem Preis: {price_import: [{from_date, to_date, ct}]}.
+    Eine Zeile gilt von ihrem Beginn bis vor ihr Ende (bzw. das nächste Intervall); aufeinanderfolgende Tage mit
+    gleichem Preis werden zusammengefasst. Leere Zellen = kein Preis für diesen Zeitraum."""
+    interval, monthly = info["interval_s"], info["monthly"]
+    out: dict[str, list[dict]] = {}
+    for i, m in mapping.items():
+        key = m.get("key")
+        if key not in PRICE_KEYS:
+            continue
+        factor = 100.0 if m.get("unit") == "€/kWh" else 1.0
+        spans = []
+        for t, r, e in info["_data"]:
+            v = parse_num(r[i]) if len(r) > i else None
+            if v is None:
+                continue
+            a, b = (t, e) if e is not None else _span(t, interval, monthly)
+            last = (b - timedelta(seconds=1)).date() if b > a else a.date()
+            spans.append((a.date(), last, round(v * factor, 4)))
+        spans.sort()
+        merged: list[dict] = []
+        for a, b, ct in spans:
+            prev = merged[-1] if merged else None
+            if prev and prev["ct"] == ct and a <= prev["_to"] + timedelta(days=1):
+                prev["_to"] = max(prev["_to"], b)
+                continue
+            if prev and a <= prev["_to"]:              # Überschneidung: die spätere Zeile gilt ab ihrem Beginn
+                prev["_to"] = a - timedelta(days=1)
+                if prev["_to"] < prev["_from"]:
+                    merged.pop()
+            merged.append({"_from": a, "_to": b, "ct": ct})
+        out[key] = [{"from_date": x["_from"].isoformat(), "to_date": x["_to"].isoformat(), "ct": x["ct"]}
+                    for x in merged]
+    return out
+
+
+def merge_tariffs(plans: list[dict], periods: list[dict], label: str) -> tuple[list[dict], int, int]:
+    """Zeiträume als manuelle Tarife eintragen. Tarife eines früheren Imports derselben Datei (gleiche Bezeichnung)
+    werden ersetzt; andere Tarife bleiben – im Zeitraum eines importierten Tarifs gilt er, weil er später beginnt
+    (sonst gilt der von Hand eingetragene)."""
+    kept = [p for p in plans if p.get("label") != label]
+    removed = len(plans) - len(kept)
+    new = [{"from_date": p["from_date"], "to_date": p["to_date"], "kind": "fixed", "ct": p["ct"], "label": label}
+           for p in periods]
+    return sorted(kept + new, key=lambda p: p.get("from_date") or ""), len(new), removed
 
 
 # ---------------------------------------------------------------------------------------------- Datenbank

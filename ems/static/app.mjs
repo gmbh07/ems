@@ -613,8 +613,9 @@ function HistoryImport({ onDone }) {
     try {
       const communities = Object.entries(comm).filter(([, v]) => v.community.trim()).map(([index, v]) => ({ index: Number(index), community: v.community.trim(), new: v.new }));
       const r = await api("/api/history/import", { method: "POST", body: { token: pv.token, columns: cols.filter(c => c.key), communities, ...opt } });
-      const cs = r.communities;
-      toast(["Importiert", used.length && `${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} Stunden mit eigenen Werten übersprungen` : ""}`,
+      const cs = r.communities, ts = r.tariffs;
+      toast(["Importiert", energyUsed.length && `${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} Stunden mit eigenen Werten übersprungen` : ""}`,
+        ts && `Tarife: ${ts.import} Bezug, ${ts.export} Einspeisung${ts.replaced ? ` (${ts.replaced} vom letzten Import ersetzt)` : ""}`,
         cs && `Gemeinschaften: ${cs.months} Monate neu, ${cs.updated} aktualisiert${cs.skipped ? `, ${cs.skipped} aus Portal/Abrechnung beibehalten` : ""}`].filter(Boolean).join(" · ").replace(" · ", ": "));
       setPv(null); reload(); onDone && onDone();
     } catch (err) { toast(err.message, true); } finally { setBusy(""); }
@@ -623,7 +624,11 @@ function HistoryImport({ onDone }) {
     try { await api(`/api/history/imports/${i.id}`, { method: "DELETE" }); toast("Import entfernt"); reload(); onDone && onDone(); } catch (err) { toast(err.message, true); } };
   const ivl = (s) => s >= 27 * 86400 ? "Monatswerte" : s >= 86400 ? "Tageswerte" : s >= 3600 ? `${Math.round(s / 3600)}-Stunden-Werte` : `${Math.round(s / 60)}-Minuten-Werte`;
   const used = cols.filter(c => c.key).map(c => c.key);
+  const isPrice = (k) => (pv?.price_keys || []).includes(k);
+  const energyUsed = used.filter(k => !isPrice(k));
   const dup = used.length !== new Set(used).size;
+  const setKey = (i, key) => setCols(cols.map((x, j) => j !== i ? x : { ...x, key,
+    unit: isPrice(key) === (pv.price_units || []).includes(x.unit) ? x.unit : isPrice(key) ? "ct/kWh" : "kWh" }));
   const shareCols = (pv?.columns || []).filter(c => c.community_id);
   const commUsed = Object.values(comm).filter(v => v.community.trim()).length;
   return html`<details class="card"><summary>Historische Daten importieren (Fronius Solar.web, Smart-Meter-Export des Netzbetreibers)</summary>
@@ -632,12 +637,13 @@ function HistoryImport({ onDone }) {
     ${pv && html`<div style="margin-top:10px">
       <p class="small"><strong>${pv.name}</strong>: ${pv.rows} Zeilen, ${(pv.intervals?.length > 1 ? pv.intervals : [pv.interval_s]).map(ivl).join(" und ")}, ${pv.start.replace("T", " ")} bis ${pv.end.replace("T", " ")}${pv.own_hours ? html` · <strong>${pv.own_hours} Stunden</strong> hat das EMS schon selbst gemessen` : ""}</p>
       <div class="scroll"><table><thead><tr><th>Spalte in der Datei</th><th>Beispiel</th><th>Summe</th><th>Übernehmen als</th><th>Einheit</th></tr></thead><tbody>
-        ${pv.columns.map((c, i) => html`<tr><td>${c.derived ? html`<strong>${c.name}</strong> <span class="badge">berechnet</span>` : c.name}</td><td class="small muted">${c.sample.map(v => nf1.format(v)).join(" · ")}</td><td class="r small">${nf1.format(c.sum)}</td>
-          <td><select aria-label=${`Zuordnung ${c.name}`} value=${cols[i].key} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, key: e.target.value } : x))}><option value="">– nicht übernehmen –</option>${Object.entries(pv.keys).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
-          <td><select aria-label=${`Einheit ${c.name}`} value=${cols[i].unit} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))}>${pv.units.map(u => html`<option value=${u}>${u === "W" || u === "kW" ? `${u} (Leistung)` : `${u} (Energie)`}</option>`)}</select></td></tr>`)}
+        ${pv.columns.map((c, i) => html`<tr><td>${c.derived ? html`<strong>${c.name}</strong> <span class="badge">berechnet</span>` : c.name}</td><td class="small muted">${c.sample.map(v => nf1.format(v)).join(" · ")}</td><td class="r small">${isPrice(cols[i].key) ? "–" : nf1.format(c.sum)}</td>
+          <td><select aria-label=${`Zuordnung ${c.name}`} value=${cols[i].key} onChange=${e => setKey(i, e.target.value)}><option value="">– nicht übernehmen –</option>${Object.entries(pv.keys).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
+          <td><select aria-label=${`Einheit ${c.name}`} value=${cols[i].unit} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))}>${(isPrice(cols[i].key) ? pv.price_units || [] : pv.units).map(u => html`<option value=${u}>${isPrice(cols[i].key) ? `${u} (Preis)` : u === "W" || u === "kW" ? `${u} (Leistung)` : `${u} (Energie)`}</option>`)}</select></td></tr>`)}
       </tbody></table></div>
       ${dup && html`<div class="alert warn">Jede Größe nur einer Spalte zuordnen.</div>`}
       ${pv.columns.some(c => c.derived) && html`<p class="muted small">„berechnet“: gesamte Menge laut Zähler; vor dem Beitritt zu einer Energiegemeinschaft bzw. wo die Gesamtreihe fehlt, aus „ins Netz“ + Anteile der Gemeinschaften. Die Einzelreihen nicht zusätzlich übernehmen, sonst zählt die Energie doppelt.</p>`}
+      ${used.some(isPrice) && html`<p class="muted small">Preisspalten (brutto, je kWh) werden als Tarife eingetragen – je Zeitraum mit gleichem Preis ein manueller Tarif unter Wirtschaftlichkeit → Tarife bzw. Einspeisevergütung, Bezeichnung „Import: Dateiname“. Ein erneuter Import derselben Datei ersetzt diese Tarife; „Rückgängig“ entfernt nur die Energiewerte, die Tarife bleiben. Leere Zellen = kein Preis.</p>`}
       ${!used.includes("home") && used.includes("pv") && html`<p class="muted small">Ohne Verbrauchsspalte wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet.</p>`}
       <label class="check"><input type="checkbox" checked=${opt.replace} onChange=${e => setOpt({ ...opt, replace: e.target.checked })} /><span>Auch Stunden überschreiben, die das EMS selbst gemessen hat <span class="muted small">– sonst nur Lücken füllen</span></span></label>
       ${!pv.has_end && html`<label class="check"><input type="checkbox" checked=${opt.end_stamp} onChange=${e => setOpt({ ...opt, end_stamp: e.target.checked })} /><span>Zeitstempel ist das Ende des Intervalls</span></label>`}

@@ -1260,7 +1260,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         own = db.one("SELECT count(DISTINCT bucket) AS n FROM energy WHERE key IN ('site:grid_import','site:pv') "
                      "AND bucket>=? AND bucket<?", (int(a), int(b)))["n"]
         comms = [{"name": c.name, "kind": c.kind, "meter_ids": c.meter_ids} for c in ems.cfg.economy.communities]
-        return {"token": token, "name": name, "keys": hi.KEYS, "units": hi.UNITS, "own_hours": own,
+        return {"token": token, "name": name, "keys": {**hi.KEYS, **hi.PRICE_KEYS}, "units": hi.UNITS,
+                "price_keys": list(hi.PRICE_KEYS), "price_units": hi.PRICE_UNITS, "own_hours": own,
                 "communities": comms, **hi.public(info)}
 
     @app.post("/api/history/import", dependencies=[Depends(admin)])
@@ -1269,11 +1270,13 @@ def create_app(ems: EmsApp) -> FastAPI:
         st = getattr(ems, "_history_import", None)
         if not st or st["token"] != body.get("token") or time.time() - st["ts"] > 3600:
             raise HTTPException(409, "Datei bitte erneut auswählen")
-        mapping = {}
+        mapping, prices = {}, {}
         for c in body.get("columns") or []:
             if c.get("key") in hi.KEYS and c.get("unit") in hi.UNITS:
                 mapping[int(c["index"])] = {"key": c["key"], "unit": c["unit"]}
-        if len({m["key"] for m in mapping.values()}) != len(mapping):
+            elif c.get("key") in hi.PRICE_KEYS and c.get("unit") in hi.PRICE_UNITS:
+                prices[int(c["index"])] = {"key": c["key"], "unit": c["unit"]}
+        if len({m["key"] for m in (*mapping.values(), *prices.values())}) != len(mapping) + len(prices):
             raise HTTPException(400, "Jede Größe nur einer Spalte zuordnen")
         info = st["info"]
         shares = {c["index"]: c for c in info["columns"] if c.get("community_id")}
@@ -1286,29 +1289,48 @@ def create_app(ems: EmsApp) -> FastAPI:
             months, first = hi.community_months(info, col["index"], col.get("unit") or "kWh")
             assign.append({"community": name, "new": bool(a.get("new")), "community_id": col["community_id"],
                            "direction": col["direction"], "months": months, "first": first})
-        if not mapping and not assign:
+        if not mapping and not assign and not prices:
             raise HTTPException(400, "Keine Spalte zugeordnet")
         res: dict = {"energy": 0, "skipped": 0, "keys": {}}
-        eco = None
+        eco, cst, tst = None, None, None
         try:
-            if assign:                                 # erst prüfen, damit ein Fehler nichts halb importiert
+            # Einstellungen (Gemeinschaften, Tarife) erst prüfen, damit ein Fehler nichts halb importiert
+            changes: dict = {}
+            if assign:
                 tz = ZoneInfo(ems.cfg.site.timezone)
                 comms, cst = hi.merge_communities([c.model_dump() for c in ems.cfg.economy.communities], assign,
                                                   datetime.now(tz).date(), bool(body.get("community_overwrite")))
-                eco = type(ems.cfg.economy).model_validate({**ems.cfg.economy.model_dump(), "communities": comms})
+                changes["communities"] = comms
+            if prices:
+                label = f"Import: {st['name']}"[:100]
+                tst = {"import": 0, "export": 0, "replaced": 0, "label": label}
+                for key, periods in hi.price_periods(info, prices).items():
+                    field = "import_tariffs" if key == "price_import" else "export_tariffs"
+                    plans, n, removed = hi.merge_tariffs(
+                        [p.model_dump() for p in getattr(ems.cfg.economy, field)], periods, label)
+                    changes[field] = plans
+                    tst["import" if key == "price_import" else "export"] = n
+                    tst["replaced"] += removed
+            if changes:
+                eco = type(ems.cfg.economy).model_validate({**ems.cfg.economy.model_dump(), **changes})
             if mapping:
                 res = await db.run(hi.apply, db, info, mapping, ems.cfg.site.timezone, st["name"],
                                    bool(body.get("replace")), bool(body.get("end_stamp")))
             if eco is not None:
                 await ems.set_settings("economy", eco.model_dump())
-                res["communities"] = cst
+                if cst is not None:
+                    res["communities"] = cst
+                if tst is not None:
+                    res["tariffs"] = tst
         except (ValueError, ValidationError) as exc:
             raise HTTPException(400, str(exc))
         ems._history_import = None
         parts = []
         if mapping:
             parts.append(f"{res['energy']} Stundenwerte, {res['skipped']} Stunden mit eigenen Werten übersprungen")
-        if eco is not None:
+        if tst is not None:
+            parts.append(f"Tarife: {tst['import']} Bezug, {tst['export']} Einspeisung")
+        if cst is not None:
             parts.append(f"Energiegemeinschaften: {cst['months']} Monate neu, {cst['updated']} aktualisiert, "
                          f"{cst['skipped']} aus Portal/Abrechnung beibehalten")
         msg = f"{st['name']}: " + "; ".join(parts)
