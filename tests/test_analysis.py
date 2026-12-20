@@ -1,0 +1,67 @@
+"""Energie → Vergleich & Analyse (erfundene Werte)."""
+import math
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from ems import analysis
+from ems.config import PvPlane
+from ems.db import Database
+
+TZ = "Europe/Vienna"
+
+
+def fill(db, start: date, end: date, kwp_fn, weak=(), gap=()):
+    """Je Tag eine Stunde mittags mit PV, Verbrauch, Bezug, Einspeisung (Wh)."""
+    tz = ZoneInfo(TZ)
+    rows, d = [], start
+    while d < end:
+        if (d.year, d.month) not in gap:
+            season = 0.5 - 0.5 * math.cos(2 * math.pi * (d.timetuple().tm_yday - 10) / 365)
+            pv = kwp_fn(d) * (1 + 4 * season) * 1000 * (0.4 if (d.year, d.month) in weak else 1.0)
+            home = 12000.0
+            own = min(pv, home) * 0.5
+            ts = int(datetime(d.year, d.month, d.day, 12, tzinfo=tz).timestamp())
+            rows += [("site:pv", ts, pv), ("site:home", ts, home), ("site:grid_export", ts, pv - own),
+                     ("site:grid_import", ts, home - own)]
+        d += timedelta(days=1)
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", rows)
+
+
+def test_compare_periods(tmp_path):
+    db = Database(str(tmp_path / "a.db"))
+    fill(db, date(2024, 1, 1), date(2026, 1, 1), lambda d: 5)
+    res = analysis.compare(db, [{"label": "Juni 24", "start": "2024-06-01", "end": "2024-07-01"},
+                                {"start": "2025-06-01", "end": "2025-07-01"}], TZ)
+    a, b = res
+    assert a["label"] == "Juni 24" and b["label"] == "2025-06-01 – 2025-06-30"
+    assert a["days"] == 30 and a["covered_days"] == 30 and a["kwh"]["home"] == 360.0
+    assert a["kwh"]["self_used"] == round(a["kwh"]["pv"] - a["kwh"]["grid_export"], 1)
+    assert 0 < a["autarky"] < 100 and a["costs"] is None
+    try:
+        analysis.compare(db, [{"start": "2025-02-01", "end": "2025-01-01"}], TZ)
+        raise AssertionError("Ende vor Beginn")
+    except ValueError:
+        pass
+
+
+def test_analyse_finds_gap_weak_month_and_expansion(tmp_path):
+    db = Database(str(tmp_path / "a.db"))
+    fill(db, date(2019, 1, 1), date(2026, 12, 1), lambda d: 6 if d.year < 2022 else 14,
+         weak={(2021, 6)}, gap={(2020, 3)})
+    res = analysis.analyse(db, TZ, date(2026, 12, 20))
+    titles = [f["title"] for f in res["findings"]]
+    assert "Datenlücken" in titles and "März 2020" in res["findings"][0]["text"]
+    assert "PV schwach im Juni 2021" in titles
+    assert sum(t.startswith("PV schwach") for t in titles) == 1      # Erweiterung 2022 erzeugt keine Fehlalarme
+    assert "Mehr Erzeugung ab 2022" in titles
+    assert any(t == "Letzte 12 Monate" for t in titles) and any(t == "Speicherpotenzial" for t in titles)
+    y = {r["year"]: r for r in res["years"]}
+    assert y[2023]["complete"] and y[2020]["coverage_pct"] < 95 and not y[2026]["complete"]
+    # mit Modulflächen: Ertrag je kWp, Sprung wird erkannt, wenn die Erweiterung fehlt
+    res = analysis.analyse(db, TZ, date(2026, 12, 20), [PvPlane(kwp=14)])
+    assert res["kwp_known"] and any("sprunghaft" in f["title"] for f in res["findings"])
+    planes = [PvPlane(kwp=6, valid_to="2021-12-31"), PvPlane(kwp=14, valid_from="2022-01-01")]
+    res = analysis.analyse(db, TZ, date(2026, 12, 20), planes)
+    titles = [f["title"] for f in res["findings"]]
+    assert "Spezifischer Ertrag" in titles and not any("sprunghaft" in t for t in titles)
+    assert {r["year"]: r["specific"] for r in res["years"]}[2023] > 0

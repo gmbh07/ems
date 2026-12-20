@@ -867,6 +867,38 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["currency"] = ems.cfg.prices.currency
         return res
 
+    def _tariff_price():
+        from .economy import load_data, tariff_price
+        return tariff_price(ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, load_data(db, ems.cfg.economy),
+                            getattr(ems.gridfees, "kwh_ct", None), ems.prices.grid_part)
+
+    @app.post("/api/analysis/compare", dependencies=[Depends(viewer)])
+    async def analysis_compare(body: dict):
+        """Zeiträume vergleichen: {periods: [{label, start: JJJJ-MM-TT, end: JJJJ-MM-TT (ausschließlich)}]}"""
+        from . import analysis
+        periods = body.get("periods") or []
+        if not isinstance(periods, list) or not 1 <= len(periods) <= 12:
+            raise HTTPException(400, "1 bis 12 Zeiträume angeben")
+        ems.recorder.flush()
+        try:
+            for p in periods:
+                date.fromisoformat(str(p.get("start"))), date.fromisoformat(str(p.get("end")))
+            res = await db.run(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, _tariff_price()))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, f"Zeitraum ungültig: {exc}")
+        return {"periods": res, "currency": ems.cfg.prices.currency}
+
+    @app.get("/api/analysis", dependencies=[Depends(viewer)])
+    async def analysis_overview():
+        """Jahres-/Monatswerte und Hinweise zur Anlage."""
+        from . import analysis
+        ems.recorder.flush()
+        tz = ZoneInfo(ems.cfg.site.timezone)
+        res = await db.run(lambda: analysis.analyse(db, ems.cfg.site.timezone, datetime.now(tz).date(),
+                                                    ems.cfg.forecast.planes, _tariff_price()))
+        res["currency"] = ems.cfg.prices.currency
+        return res
+
     def _zero_paid() -> dict:
         try:
             v = json.loads(db.get_meta("zero.paid") or "{}")

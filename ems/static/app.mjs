@@ -711,6 +711,106 @@ function Energy({ user }) {
     </div>`;
 }
 
+// ---------------------------------------------------------------------- Vergleich & Analyse
+const MONTH_NAMES = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+const MONTH_SHORT = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+const isoD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const CMP_ROWS = [
+  ["pv", "PV-Erzeugung", "kwh"], ["home", "Verbrauch", "kwh"], ["grid_import", "Netzbezug", "kwh"], ["grid_export", "Einspeisung", "kwh"],
+  ["self_used", "Eigenverbrauch (PV selbst genutzt)", "kwh"], ["battery_discharge", "Speicher entladen", "kwh"],
+  ["autarky", "Autarkie", "pct"], ["self_consumption", "Eigenverbrauchsquote", "pct"],
+  ["import_cost", "Bezugskosten", "eur"], ["export_revenue", "Einspeiseerlös (Tarif)", "eur"], ["benefit", "Vorteil durch PV + Speicher", "eur"],
+];
+// bei diesen Größen ist weniger besser (Änderung grün/rot umgekehrt)
+const CMP_LOWER_BETTER = new Set(["grid_import", "import_cost"]);
+
+function EnergyCompare() {
+  const [an] = usePoll(() => api("/api/analysis"), 0);
+  const today = new Date();
+  const [mode, setMode] = useState("years");
+  const [years, setYears] = useState(null);
+  const [month, setMonth] = useState(today.getMonth() === 0 ? 12 : today.getMonth());
+  const [free, setFree] = useState([{ label: "", start: "", end: "" }, { label: "", start: "", end: "" }]);
+  const [res, setRes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const allYears = (an?.years || []).map(y => y.year);
+  const chosen = years || allYears.slice(-4);
+  const periods = useMemo(() => {
+    const y0 = today.getFullYear();
+    if (mode === "years") return chosen.map(y => ({ label: String(y), start: `${y}-01-01`, end: `${y + 1}-01-01` }));
+    if (mode === "month") return allYears.filter(y => y < y0 || month <= today.getMonth() + 1).map(y => ({ label: `${MONTH_NAMES[month - 1]} ${y}`,
+      start: isoD(new Date(y, month - 1, 1)), end: isoD(new Date(y, month, 1)) }));
+    if (mode === "ytd") return allYears.map(y => ({ label: `${y} (1.1.–${today.getDate()}.${today.getMonth() + 1}.)`, start: `${y}-01-01`,
+      end: isoD(new Date(y, today.getMonth(), today.getDate() + 1)) }));
+    return free.filter(f => f.start && f.end && f.end >= f.start).map((f, i) => ({ label: f.label || `Zeitraum ${i + 1}`, start: f.start,
+      end: isoD(new Date(new Date(f.end + "T00:00").getTime() + 86400000 * 1.5)) }));
+  }, [mode, JSON.stringify(chosen), month, JSON.stringify(free), an]);
+  useEffect(() => {
+    if (!periods.length) { setRes(null); return; }
+    let live = true; setBusy(true);
+    api("/api/analysis/compare", { method: "POST", body: { periods: periods.slice(0, 12) } })
+      .then(r => live && setRes(r)).catch(e => toast(e.message, true)).finally(() => live && setBusy(false));
+    return () => { live = false; };
+  }, [JSON.stringify(periods)]);
+  const cur = res?.currency || "€";
+  const val = (p, k) => k in (p.kwh || {}) ? p.kwh[k] : k === "autarky" || k === "self_consumption" ? p[k] : p.costs?.[k];
+  const fmt = (v, t) => v == null ? "–" : t === "kwh" ? `${nf0.format(v)} kWh` : t === "pct" ? `${nf0.format(v)} %` : `${nf0.format(v)} ${cur}`;
+  const rows = res ? CMP_ROWS.filter(([k]) => res.periods.some(p => (val(p, k) || 0) !== 0)) : [];
+  const ex = { years: "Kalenderjahre nebeneinander", month: "derselbe Monat in allen Jahren", ytd: "1. Jänner bis heute in jedem Jahr – fair für das laufende Jahr", free: "eigene Zeiträume" };
+  return html`<h1>Vergleich & Analyse</h1>
+    <div class="card"><h2>Zeiträume vergleichen</h2>
+      <div class="row" role="radiogroup" aria-label="Art des Vergleichs">${[["years", "Jahre"], ["month", "Gleicher Monat"], ["ytd", "Jahr bis heute"], ["free", "Frei"]].map(([k, n]) =>
+        html`<button role="radio" aria-checked=${mode === k} class=${mode === k ? "primary" : "ghost"} onClick=${() => setMode(k)}>${n}</button>`)}</div>
+      <p class="muted small">${ex[mode]}</p>
+      ${mode === "years" && html`<div class="row">${allYears.map(y => html`<label class="check"><input type="checkbox" checked=${chosen.includes(y)}
+        onChange=${e => setYears(e.target.checked ? [...chosen, y].sort() : chosen.filter(x => x !== y))} />${y}</label>`)}</div>`}
+      ${mode === "month" && html`<label>Monat <select value=${month} onChange=${e => setMonth(Number(e.target.value))}>${MONTH_NAMES.map((n, i) => html`<option value=${i + 1}>${n}</option>`)}</select></label>`}
+      ${mode === "free" && html`<div>${free.map((f, i) => html`<div class="row">
+          <input style="max-width:220px" aria-label=${`Bezeichnung Zeitraum ${i + 1}`} placeholder=${`Zeitraum ${i + 1}`} value=${f.label} onInput=${e => setFree(free.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} />
+          <label>von <input type="date" value=${f.start} onChange=${e => setFree(free.map((x, j) => j === i ? { ...x, start: e.target.value } : x))} /></label>
+          <label>bis <input type="date" value=${f.end} onChange=${e => setFree(free.map((x, j) => j === i ? { ...x, end: e.target.value } : x))} /></label>
+          ${free.length > 1 && html`<button class="ghost small" aria-label=${`Zeitraum ${i + 1} entfernen`} onClick=${() => setFree(free.filter((_, j) => j !== i))}>✕</button>`}</div>`)}
+        ${free.length < 8 && html`<button class="ghost" onClick=${() => setFree([...free, { label: "", start: "", end: "" }])}>+ Zeitraum</button>`}</div>`}
+      ${!periods.length ? html`<p class="muted">Zeiträume wählen.</p>` : !res ? html`<p class="muted">Lade …</p>` : html`<div class="scroll" style=${busy ? "opacity:.5" : ""}><table class="cmp">
+        <thead><tr><th></th>${res.periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
+        ${rows.map(([k, n, t]) => { const vs = res.periods.map(p => val(p, k)); const mx = Math.max(...vs.map(v => Math.abs(v || 0)), 1e-9); const base = vs[0];
+          return html`<tr><td>${n}</td>${vs.map((v, i) => { const d = i > 0 && base && v != null ? (t === "pct" ? v - base : 100 * (v / base - 1)) : null;
+            const better = d == null ? null : (CMP_LOWER_BETTER.has(k) ? d < 0 : d > 0);
+            return html`<td class="r" style="min-width:110px"><div>${fmt(v, t)}</div>
+              ${t !== "pct" && html`<div aria-hidden="true" style=${`height:6px;border-radius:3px;margin:3px 0 0 auto;background:${color(["import_cost"].includes(k) ? "grid_import" : ["export_revenue"].includes(k) ? "grid_export" : ["benefit", "self_used"].includes(k) ? "pv" : k)};width:${Math.max(2, 100 * Math.abs(v || 0) / mx)}%`}></div>`}
+              ${d != null && Math.abs(d) >= 0.5 && html`<div class="small" style=${`color:var(${better ? "--good-text" : "--text-2"})`}>${d > 0 ? "+" : "−"}${nf0.format(Math.abs(d))}${t === "pct" ? " Pkt." : " %"}</div>`}</td>`; })}</tr>`; })}
+        <tr><td class="muted">Tage mit Daten</td>${res.periods.map(p => html`<td class=${`r small ${p.coverage_pct < 90 ? "" : "muted"}`}>${p.covered_days} / ${p.days}${p.coverage_pct < 90 ? " ⚠" : ""}</td>`)}</tr>
+      </tbody></table></div>
+      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften). Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p>`}
+    </div>
+    <${PlantAnalysis} an=${an} />`;
+}
+
+function PlantAnalysis({ an }) {
+  if (!an) return html`<div class="card"><h2>Analyse der Anlage</h2><p class="muted">Lade …</p></div>`;
+  if (!an.years.length) return html`<div class="card"><h2>Analyse der Anlage</h2><p class="muted">Noch keine Energiedaten.</p></div>`;
+  const byMonth = {};
+  an.months.forEach(m => { byMonth[m.month] = m; });
+  const maxPv = Math.max(...an.months.filter(m => m.complete).map(m => m.pv), 1);
+  const pvc = color("pv");
+  const icon = { warn: "⚠", good: "✓", info: "ℹ" };
+  return html`<div class="card"><h2>Analyse der Anlage</h2>
+    <p class="muted small" style="margin-top:0">Automatisch aus allen Energiedaten seit ${fmtDate(an.first)} (gemessen und importiert).${an.kwp_known ? "" : " Mit den Modulflächen (kWp) unter Regelung → Prognose wird auch der Ertrag je kWp bewertet."}</p>
+    ${an.findings.map(f => html`<div class=${`alert ${f.level === "warn" ? "warn" : ""}`}><strong><span aria-hidden="true">${icon[f.level] || ""}</span> ${f.title}</strong><div class="small">${f.text}</div></div>`)}
+    <h3>Jahre</h3><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">PV</th>${an.kwp_known ? html`<th class="r">kWh/kWp</th>` : ""}<th class="r">Verbrauch</th><th class="r">Netzbezug</th><th class="r">Einspeisung</th><th class="r">Autarkie</th><th class="r">Eigenverbr.</th><th class="r">Tage mit Daten</th></tr></thead><tbody>
+      ${[...an.years].reverse().map(y => html`<tr><td>${y.year}</td><td class="r">${nf0.format(y.pv)} kWh</td>${an.kwp_known ? html`<td class="r">${y.specific ?? "–"}</td>` : ""}<td class="r">${nf0.format(y.home)} kWh</td><td class="r">${nf0.format(y.grid_import)} kWh</td><td class="r">${nf0.format(y.grid_export)} kWh</td>
+        <td class="r">${pct(y.autarky)}</td><td class="r">${pct(y.self_consumption)}</td><td class="r small">${nf0.format(y.coverage_pct)} %${y.coverage_pct < 90 ? " ⚠" : ""}</td></tr>`)}
+    </tbody></table></div>
+    <h3>PV-Erzeugung je Monat (kWh)</h3><div class="scroll"><table class="small"><thead><tr><th>Jahr</th>${MONTH_SHORT.map(m => html`<th class="r">${m}</th>`)}</tr></thead><tbody>
+      ${[...an.years].reverse().map(y => html`<tr><td>${y.year}</td>${MONTH_SHORT.map((_, i) => { const m = byMonth[`${y.year}-${String(i + 1).padStart(2, "0")}`];
+        if (!m) return html`<td class="r muted">–</td>`;
+        const a = Math.round(55 * m.pv / maxPv);
+        return html`<td class="r" title=${`${MONTH_NAMES[i]} ${y.year}: ${nf0.format(m.pv)} kWh PV, ${nf0.format(m.grid_export)} kWh eingespeist, ${nf0.format(m.grid_import)} kWh bezogen · ${nf0.format(m.coverage_pct)} % der Tage mit Daten`}
+          style=${`background:color-mix(in srgb, ${pvc} ${a}%, transparent)${m.coverage_pct < 80 ? ";outline:1px dashed var(--warning);outline-offset:-2px" : ""}`}>${nf0.format(m.pv)}</td>`; })}</tr>`)}
+    </tbody></table></div>
+    <p class="muted small">Je kräftiger, desto mehr Erzeugung. Gestrichelt: weniger als 80 % der Tage mit Daten. Zeiger auf eine Zelle zeigt Einspeisung und Bezug.</p></div>`;
+}
+
 function History() {
   const [keys, setKeys] = useState(["site:pv", "site:grid", "site:battery", "site:home"]);
   const [unit, setUnit] = useState("day");
@@ -3565,7 +3665,7 @@ function Vehicles({ user }) {
 }
 
 const PAGES = [
-  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
+  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["energy-compare", "Vergleich & Analyse", "⇋", EnergyCompare, false, "energy"], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
   ["economy-invest", "Investitionen", "⊕", EconomyInvest, true, "economy"], ["economy-tariffs", "Tarife", "%", EconomyTariffs, true, "economy"],
   ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
   ["history", "Verlauf", "∿", History, false],

@@ -572,6 +572,26 @@ Leistungsvorgaben des Netzbetreibers, die über **digitale Eingänge** kommen �
 - **Inbetriebnahme**: Unter „Status“ lässt sich jede Stufe für 5 Minuten erzwingen, um die Abregelung zu prüfen; danach gelten wieder die Eingänge.
 - **API**: `GET /api/grid_operator` (Status, Eingänge, aktive Stufe), `POST /api/grid_operator/test` `{"stage": 0, "minutes": 5}` (Admin). Einstellungen über `PUT /api/settings/grid_operator`.
 
+### Vergleich & Analyse (Energie → Vergleich & Analyse)
+
+**Zeiträume vergleichen** – nebeneinander mit Balken und Änderung gegenüber der ersten Spalte: PV-Erzeugung,
+Verbrauch, Netzbezug, Einspeisung, selbst genutzter PV-Strom, Speicher, Autarkie, Eigenverbrauchsquote, Bezugskosten,
+Einspeiseerlös und Vorteil (mit den Tarifen der Wirtschaftlichkeit, ohne Grundgebühren und Energiegemeinschaften).
+Auswahl: **Jahre**, **gleicher Monat** in allen Jahren, **Jahr bis heute** (1. Jänner bis zum heutigen Tag in jedem
+Jahr – fair für das laufende Jahr) oder **frei** (bis zu 8 eigene Zeiträume). Zeiträume mit weniger als 90 % der Tage
+mit Daten sind markiert.
+
+**Analyse der Anlage** – automatisch aus allen gemessenen und importierten Daten:
+- Jahrestabelle (mit Ertrag je kWp, wenn die Modulflächen unter Regelung → Prognose eingetragen sind) und
+  Monats-Übersicht der PV-Erzeugung als Farbtabelle
+- Datenlücken (Monate mit weniger als 80 % der Tage)
+- auffällig schwache PV-Monate gegenüber demselben Monat anderer Jahre (über 30 % weniger; nur Jahre gleicher
+  Anlagengröße werden verglichen)
+- Erweiterung bzw. sprunghafter Ertrag je kWp (Hinweis, die Modulflächen mit „gültig ab/bis“ einzutragen) und Trend
+  des spezifischen Ertrags (Warnung bei mehr als 1,5 % Rückgang pro Jahr)
+- letzte 12 Monate gegenüber den 12 davor, Speicherpotenzial (Energie, die an Tagen mit Einspeisung und Bezug
+  verschoben werden könnte, mit Wert zu heutigen Preisen), Speicher-Wirkungsgrad, Anteil des Winterbezugs, bester Monat
+
 ### Historische Daten importieren (Energie → „Historische Daten importieren“)
 
 Ältere Werte, etwa aus **Fronius Solar.web** oder vom **Netzbetreiber**, lassen sich als Datei übernehmen, damit Statistik, Wirtschaftlichkeit und Netzentgelte auch die Zeit vor dem EMS abdecken.
