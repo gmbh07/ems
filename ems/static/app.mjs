@@ -724,12 +724,97 @@ const MONTH_SHORT = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "
 const isoD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const CMP_ROWS = [
   ["pv", "PV-Erzeugung", "kwh"], ["home", "Verbrauch", "kwh"], ["grid_import", "Netzbezug", "kwh"], ["grid_export", "Einspeisung", "kwh"],
-  ["self_used", "Eigenverbrauch (PV selbst genutzt)", "kwh"], ["battery_discharge", "Speicher entladen", "kwh"],
+  ["self_used", "Eigenverbrauch (PV selbst genutzt)", "kwh"], ["battery_charge", "Speicher geladen", "kwh"], ["battery_discharge", "Speicher entladen", "kwh"],
   ["autarky", "Autarkie", "pct"], ["self_consumption", "Eigenverbrauchsquote", "pct"],
   ["import_cost", "Bezugskosten", "eur"], ["export_revenue", "Einspeiseerlös (Tarif)", "eur"], ["benefit", "Vorteil durch PV + Speicher", "eur"],
 ];
+const CMP_SHORT = { self_used: "Eigenverbrauch", benefit: "Vorteil PV + Speicher", export_revenue: "Einspeiseerlös" };
 // bei diesen Größen ist weniger besser (Änderung grün/rot umgekehrt)
 const CMP_LOWER_BETTER = new Set(["grid_import", "import_cost"]);
+const CMP_DEFAULT = ["pv", "home", "grid_import", "grid_export", "self_used", "autarky", "import_cost", "export_revenue", "benefit"];
+const valColor = (k) => color(k === "import_cost" ? "grid_import" : k === "export_revenue" ? "grid_export" : ["benefit", "self_used"].includes(k) ? "pv" : k === "autarky" ? "home" : k === "self_consumption" ? "battery" : k);
+const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privat */ } };
+function useStored(key, init) {
+  const [v, setV] = useState(() => lsGet(key, init));
+  return [v, (x) => { setV(x); lsSet(key, x); }];
+}
+// Farbe je Zeitraum folgt dem Jahr (bzw. der Position bei freien Zeiträumen), ab der 9. Reihe gestrichelt statt neuer Farbe
+const periodStyle = (i) => ({ color: cssVar(`--s${(i % 8) + 1}`), dash: i >= 8 });
+const fmtVal = (v, t, cur = "€") => v == null ? "–" : t === "kwh" ? (Math.abs(v) < 10 && v !== 0 ? `${nf1.format(v)} kWh` : `${nf0.format(v)} kWh`) : t === "pct" ? `${nf0.format(v)} %` : `${nf0.format(v)} ${cur}`;
+
+// Gruppierte Säulen oder Linien je Kategorie (Monat/Tag/Jahr), eine Reihe je Zeitraum, Werte ab 0
+function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, label = "Diagramm" }) {
+  const ref = useRef();
+  const width = useWidth(ref);
+  const [hover, setHover] = useState(null);
+  const all = series.flatMap(s => s.values).filter(v => v != null);
+  if (!cats.length || !all.length) return html`<div ref=${ref} class="muted" style="padding:30px 0;text-align:center">Keine Daten in diesem Zeitraum.</div>`;
+  const niceStep = (v) => { const e = Math.pow(10, Math.floor(Math.log10(v))), f = v / e; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * e; };
+  const mx = Math.max(...all, unit === "pct" ? 1 : 0.001);
+  const step = unit === "pct" ? (mx > 50 ? 25 : niceStep(mx / 4)) : niceStep(mx / 4);
+  const top = unit === "pct" && mx > 50 ? 100 : Math.max(step, Math.ceil(mx / step - 1e-9) * step);
+  const L = 62, R = 8, T = 8, B = 22, ph = height - T - B, pw = width - L - R;
+  const y = (v) => T + ph * (1 - v / top);
+  const band = pw / cats.length, n = series.length;
+  const grp = Math.min(band * 0.8, n * 28), gap = n > 1 ? 2 : 0, bw = Math.max(1, (grp - gap * (n - 1)) / n);
+  const ticks = []; for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
+  const tick = (v) => unit === "pct" ? `${nf0.format(v)} %` : `${(step < 1 ? nf1 : nf0).format(v)} kWh`;
+  const every = Math.ceil(cats.length / Math.max(1, Math.floor(pw / 38)));
+  const bar = (x, v, c) => { const yy = y(v), h = T + ph - yy; if (h < 0.5) return null; const r = Math.min(4, bw / 2, h);
+    return html`<path d=${`M${x},${T + ph} v-${h - r} q0,-${r} ${r},-${r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z`} fill=${c} />`; };
+  const cx = (i) => L + band * i + band / 2;
+  const lines = type === "line" && series.map(s => {
+    const segs = []; let cur = [];
+    s.values.forEach((v, i) => { if (v == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(`${cx(i)},${y(v)}`); });
+    if (cur.length) segs.push(cur);
+    return html`<g>${segs.map(p => p.length > 1 ? html`<polyline points=${p.join(" ")} fill="none" stroke=${s.color} stroke-width="2" stroke-linejoin="round" stroke-dasharray=${s.dash ? "6 4" : ""} />` : null)}
+      ${(cats.length <= 40 || segs.some(p => p.length === 1)) && s.values.map((v, i) => v == null ? null : html`<circle cx=${cx(i)} cy=${y(v)} r=${hover === i ? 5 : 4} fill=${s.color} stroke=${cssVar("--surface")} stroke-width="2" />`)}</g>`;
+  });
+  const tipX = hover == null ? 0 : Math.max(0, Math.min(width - 240, cx(hover) + 12));
+  return html`<div class="chart" ref=${ref} onMouseLeave=${() => setHover(null)}>
+    ${n > 1 && html`<div class="legend">${series.map(s => html`<span><i class=${`key${type === "line" ? " line" : ""}`} style=${`background:${s.color}${s.dash ? ";opacity:.6" : ""}`}></i>${s.label}</span>`)}</div>`}
+    <svg width=${width} height=${height} role="img" aria-label=${label}>
+      ${ticks.map(v => html`<g><line x1=${L} x2=${width - R} y1=${y(v)} y2=${y(v)} stroke=${v === 0 ? cssVar("--axis") : cssVar("--grid")} stroke-width="1" />
+        <text x=${L - 6} y=${y(v) + 4} text-anchor="end">${tick(v)}</text></g>`)}
+      ${hover != null && type === "line" && html`<line x1=${cx(hover)} x2=${cx(hover)} y1=${T} y2=${T + ph} stroke=${cssVar("--axis")} stroke-width="1" />`}
+      ${cats.map((c, i) => html`<g>
+        ${type === "bar" && series.map((s, j) => s.values[i] == null ? null : bar(L + band * i + (band - grp) / 2 + j * (bw + gap), s.values[i], s.color))}
+        ${i % every === 0 && html`<text x=${cx(i)} y=${height - 6} text-anchor="middle">${c}</text>`}</g>`)}
+      ${lines}
+      ${cats.map((c, i) => html`<rect x=${L + band * i} y=${T} width=${band} height=${ph} fill="transparent" tabindex="0" aria-label=${`${c}: ${series.map(s => `${s.label} ${fmtVal(s.values[i], unit)}`).join(", ")}`}
+        onMouseEnter=${() => setHover(i)} onFocus=${() => setHover(i)} onBlur=${() => setHover(null)} />`)}
+    </svg>
+    ${hover != null && html`<div class="tip" style=${`left:${tipX}px;top:10px`}>
+      ${n === 1 && html`<div class="t">${series[0].sub?.[hover] || cats[hover]}</div>`}
+      ${n > 1 && html`<div class="t">${cats[hover]}</div>`}
+      ${series.map(s => html`<div class="r"><i class="key line" style=${`background:${s.color}`}></i>${n > 1 ? (s.sub?.[hover] || s.label) : s.label}<b>${fmtVal(s.values[hover], unit)}</b></div>`)}
+    </div>`}
+  </div>`;
+}
+
+// ‹ Bezeichnung › zum Blättern
+function Stepper({ label, onPrev, onNext, prevOff, nextOff, what = "Zeitraum" }) {
+  return html`<div class="row" style="gap:6px" onKeyDown=${e => { if (e.key === "ArrowLeft" && !prevOff) { e.preventDefault(); onPrev(); } if (e.key === "ArrowRight" && !nextOff) { e.preventDefault(); onNext(); } }}>
+    <button class="ghost" aria-label=${`${what} zurück`} title="zurück (Pfeiltaste links)" disabled=${prevOff} onClick=${onPrev}>‹</button>
+    <strong style="min-width:150px;text-align:center" aria-live="polite">${label}</strong>
+    <button class="ghost" aria-label=${`${what} vor`} title="vor (Pfeiltaste rechts)" disabled=${nextOff} onClick=${onNext}>›</button></div>`;
+}
+
+function ChartTypeToggle({ type, setType, cum, setCum }) {
+  return html`<div class="row" style="gap:8px">
+    <div class="seg" role="group" aria-label="Diagrammart">${[["bar", "Balken"], ["line", "Linie"]].map(([k, n]) => html`<button class=${type === k ? "on" : ""} aria-pressed=${type === k} onClick=${() => setType(k)}>${n}</button>`)}</div>
+    ${setCum && html`<label class="check small"><input type="checkbox" checked=${cum} onChange=${e => setCum(e.target.checked)} />aufsummiert</label>`}</div>`;
+}
+
+function ValuePicker({ sel, setSel, types = ["kwh", "pct", "eur"], single = false }) {
+  const rows = CMP_ROWS.filter(([, , t]) => types.includes(t));
+  if (single) return html`<label>Wert <select value=${sel} onChange=${e => setSel(e.target.value)}>${rows.map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></label>`;
+  return html`<fieldset class="row" style="border:0;padding:0;margin:0;gap:4px 14px"><legend class="small muted" style="padding:0;margin-bottom:4px">Werte</legend>
+    ${rows.map(([k, n, t]) => html`<label class="check small"><input type="checkbox" checked=${sel.includes(k)} onChange=${e => setSel(e.target.checked ? CMP_ROWS.map(r => r[0]).filter(x => x === k || sel.includes(x)) : sel.filter(x => x !== k))} />
+      <i class="key" style=${`background:${valColor(k)}`}></i>${CMP_SHORT[k] || n}${t === "eur" ? html`<span class="muted"> (€)</span>` : ""}</label>`)}
+    <button class="ghost small" onClick=${() => setSel(sel.length ? [] : CMP_DEFAULT)}>${sel.length ? "keine" : "Standard"}</button></fieldset>`;
+}
 
 function EnergyCompare() {
   const [an] = usePoll(() => api("/api/analysis"), 0);
@@ -737,60 +822,147 @@ function EnergyCompare() {
   const [mode, setMode] = useState("years");
   const [years, setYears] = useState(null);
   const [month, setMonth] = useState(today.getMonth() === 0 ? 12 : today.getMonth());
+  const [refDay, setRefDay] = useState(isoD(today));
   const [free, setFree] = useState([{ label: "", start: "", end: "" }, { label: "", start: "", end: "" }]);
+  const [sel, setSel] = useStored("ems.cmp.values", CMP_DEFAULT);
+  const [type, setType] = useStored("ems.cmp.type", "bar");
+  const [cum, setCum] = useStored("ems.cmp.cum", false);
   const [res, setRes] = useState(null);
   const [busy, setBusy] = useState(false);
   const allYears = (an?.years || []).map(y => y.year);
-  const chosen = years || allYears.slice(-4);
+  const y0 = allYears[0] ?? today.getFullYear(), yN = allYears[allYears.length - 1] ?? today.getFullYear();
+  const chosen = (years || allYears.slice(-4)).filter(y => allYears.includes(y));
+  const ref = new Date(refDay + "T00:00");
   const periods = useMemo(() => {
-    const y0 = today.getFullYear();
-    if (mode === "years") return chosen.map(y => ({ label: String(y), start: `${y}-01-01`, end: `${y + 1}-01-01` }));
-    if (mode === "month") return allYears.filter(y => y < y0 || month <= today.getMonth() + 1).map(y => ({ label: `${MONTH_NAMES[month - 1]} ${y}`,
+    if (mode === "years") return chosen.map(y => ({ label: String(y), y, start: `${y}-01-01`, end: `${y + 1}-01-01` }));
+    if (mode === "month") return allYears.filter(y => new Date(y, month - 1, 1) <= today).map(y => ({ label: `${MONTH_NAMES[month - 1]} ${y}`, y,
       start: isoD(new Date(y, month - 1, 1)), end: isoD(new Date(y, month, 1)) }));
-    if (mode === "ytd") return allYears.map(y => ({ label: `${y} (1.1.–${today.getDate()}.${today.getMonth() + 1}.)`, start: `${y}-01-01`,
-      end: isoD(new Date(y, today.getMonth(), today.getDate() + 1)) }));
-    return free.filter(f => f.start && f.end && f.end >= f.start).map((f, i) => ({ label: f.label || `Zeitraum ${i + 1}`, start: f.start,
+    if (mode === "ytd") return allYears.filter(y => y <= ref.getFullYear()).map(y => ({ label: `${y} (1.1.–${ref.getDate()}.${ref.getMonth() + 1}.)`, y, start: `${y}-01-01`,
+      end: isoD(new Date(y, ref.getMonth(), ref.getDate() + 1)) }));
+    return free.filter(f => f.start && f.end && f.end >= f.start).map((f, i) => ({ label: f.label || `Zeitraum ${i + 1}`, y: i, start: f.start,
       end: isoD(new Date(new Date(f.end + "T00:00").getTime() + 86400000 * 1.5)) }));
-  }, [mode, JSON.stringify(chosen), month, JSON.stringify(free), an]);
+  }, [mode, JSON.stringify(chosen), month, refDay, JSON.stringify(free), an]);
   useEffect(() => {
     if (!periods.length) { setRes(null); return; }
     let live = true; setBusy(true);
-    api("/api/analysis/compare", { method: "POST", body: { periods: periods.slice(0, 12) } })
+    api("/api/analysis/compare", { method: "POST", body: { periods: periods.slice(0, 12).map(({ y, ...p }) => p) } })
       .then(r => live && setRes(r)).catch(e => toast(e.message, true)).finally(() => live && setBusy(false));
     return () => { live = false; };
   }, [JSON.stringify(periods)]);
+  // Blättern je Art des Vergleichs
+  const nav = (() => {
+    if (mode === "years") {
+      const lo = Math.min(...chosen), hi = Math.max(...chosen);
+      return { label: !chosen.length ? "–" : lo === hi ? String(lo) : `${lo} – ${hi}`, what: "Jahre",
+        prevOff: !chosen.length || lo <= y0, nextOff: !chosen.length || hi >= yN,
+        go: (n) => setYears(chosen.map(y => y + n)) };
+    }
+    if (mode === "month") return { label: MONTH_NAMES[month - 1], what: "Monat", go: (n) => setMonth((month + 11 + n) % 12 + 1) };
+    if (mode === "ytd") {
+      const maxD = isoD(today), next = (n) => { const d = new Date(ref.getFullYear(), ref.getMonth() + n, 1); const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+        return isoD(new Date(d.getFullYear(), d.getMonth(), Math.min(ref.getDate() === new Date(ref.getFullYear(), ref.getMonth() + 1, 0).getDate() ? last : ref.getDate(), last))); };
+      return { label: `Stichtag ${ref.getDate()}. ${MONTH_NAMES[ref.getMonth()]}`, what: "Stichtag", nextOff: refDay >= maxD,
+        prevOff: ref.getMonth() === 0 && ref.getDate() <= 31 && ref.getFullYear() <= y0,
+        go: (n) => { const d = next(n); setRefDay(d > maxD ? maxD : d); } };
+    }
+    const ok = free.filter(f => f.start && f.end);
+    return { label: ok.length ? "alle Zeiträume um ihre Länge" : "–", what: "Zeiträume", prevOff: !ok.length, nextOff: !ok.length,
+      go: (n) => setFree(free.map(f => { if (!f.start || !f.end) return f; const a = new Date(f.start + "T00:00"), b = new Date(f.end + "T00:00");
+        const len = Math.round((b - a) / 86400000) + 1; const sh = (d) => isoD(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n * len)); return { ...f, start: sh(a), end: sh(b) }; })) };
+  })();
   const cur = res?.currency || "€";
   const val = (p, k) => k in (p.kwh || {}) ? p.kwh[k] : k === "autarky" || k === "self_consumption" ? p[k] : p.costs?.[k];
-  const fmt = (v, t) => v == null ? "–" : t === "kwh" ? `${nf0.format(v)} kWh` : t === "pct" ? `${nf0.format(v)} %` : `${nf0.format(v)} ${cur}`;
-  const rows = res ? CMP_ROWS.filter(([k]) => res.periods.some(p => (val(p, k) || 0) !== 0)) : [];
-  const ex = { years: "Kalenderjahre nebeneinander", month: "derselbe Monat in allen Jahren", ytd: "1. Jänner bis heute in jedem Jahr – fair für das laufende Jahr", free: "eigene Zeiträume" };
+  const rows = res ? CMP_ROWS.filter(([k]) => sel.includes(k) && res.periods.some(p => (val(p, k) || 0) !== 0)) : [];
+  const charts = rows.filter(([, , t]) => t !== "eur");
+  const group = res?.periods?.[0]?.group;
+  const longest = res ? res.periods.reduce((a, p) => p.series.length > a.series.length ? p : a, res.periods[0]) : null;
+  const cats = longest ? longest.series.map(b => group === "month" ? (mode === "free" ? `${MONTH_SHORT[Number(b.t.slice(5, 7)) - 1]} ${b.t.slice(2, 4)}` : MONTH_SHORT[Number(b.t.slice(5, 7)) - 1]) : mode === "free" && res.periods.length > 1 ? `Tag ${longest.series.indexOf(b) + 1}` : `${Number(b.t.slice(8, 10))}.`) : [];
+  const subOf = (b) => !b ? "" : group === "month" ? new Date(b.t + "-01T00:00").toLocaleDateString("de-DE", { month: "long", year: "numeric" }) : new Date(b.t + "T00:00").toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
+  const seriesFor = (k, t) => res.periods.map((p, i) => {
+    const per = periods[i];
+    const idx = mode === "free" ? i : allYears.indexOf(per?.y ?? i);
+    let run = 0;
+    const values = cats.map((_, j) => { const b = p.series[j]; if (!b || !b.covered_days) return null;
+      const v = b[k]; if (v == null) return null; if (cum && t === "kwh") { run += v; return Math.round(run * 10) / 10; } return v; });
+    return { label: p.label, ...periodStyle(Math.max(0, idx)), values, sub: cats.map((_, j) => subOf(p.series[j]) && `${p.label} · ${subOf(p.series[j])}`) };
+  });
+  const ex = { years: "Kalenderjahre nebeneinander", month: "derselbe Monat in allen Jahren", ytd: "1. Jänner bis zum Stichtag in jedem Jahr – fair für das laufende Jahr", free: "eigene Zeiträume" };
   return html`<h1>Vergleich & Analyse</h1>
     <div class="card"><h2>Zeiträume vergleichen</h2>
-      <div class="row" role="radiogroup" aria-label="Art des Vergleichs">${[["years", "Jahre"], ["month", "Gleicher Monat"], ["ytd", "Jahr bis heute"], ["free", "Frei"]].map(([k, n]) =>
-        html`<button role="radio" aria-checked=${mode === k} class=${mode === k ? "primary" : "ghost"} onClick=${() => setMode(k)}>${n}</button>`)}</div>
+      <div class="row" style="justify-content:space-between;gap:10px">
+        <div class="row" role="radiogroup" aria-label="Art des Vergleichs">${[["years", "Jahre"], ["month", "Gleicher Monat"], ["ytd", "Jahr bis heute"], ["free", "Frei"]].map(([k, n]) =>
+          html`<button role="radio" aria-checked=${mode === k} class=${mode === k ? "primary" : "ghost"} onClick=${() => setMode(k)}>${n}</button>`)}</div>
+        <${Stepper} label=${nav.label} what=${nav.what} prevOff=${nav.prevOff} nextOff=${nav.nextOff} onPrev=${() => nav.go(-1)} onNext=${() => nav.go(1)} />
+      </div>
       <p class="muted small">${ex[mode]}</p>
       ${mode === "years" && html`<div class="row">${allYears.map(y => html`<label class="check"><input type="checkbox" checked=${chosen.includes(y)}
         onChange=${e => setYears(e.target.checked ? [...chosen, y].sort() : chosen.filter(x => x !== y))} />${y}</label>`)}</div>`}
       ${mode === "month" && html`<label>Monat <select value=${month} onChange=${e => setMonth(Number(e.target.value))}>${MONTH_NAMES.map((n, i) => html`<option value=${i + 1}>${n}</option>`)}</select></label>`}
+      ${mode === "ytd" && html`<label>Stichtag <input type="date" style="width:auto" value=${refDay} max=${isoD(today)} onChange=${e => e.target.value && setRefDay(e.target.value)} /></label>`}
       ${mode === "free" && html`<div>${free.map((f, i) => html`<div class="row">
           <input style="max-width:220px" aria-label=${`Bezeichnung Zeitraum ${i + 1}`} placeholder=${`Zeitraum ${i + 1}`} value=${f.label} onInput=${e => setFree(free.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} />
           <label>von <input type="date" value=${f.start} onChange=${e => setFree(free.map((x, j) => j === i ? { ...x, start: e.target.value } : x))} /></label>
           <label>bis <input type="date" value=${f.end} onChange=${e => setFree(free.map((x, j) => j === i ? { ...x, end: e.target.value } : x))} /></label>
           ${free.length > 1 && html`<button class="ghost small" aria-label=${`Zeitraum ${i + 1} entfernen`} onClick=${() => setFree(free.filter((_, j) => j !== i))}>✕</button>`}</div>`)}
         ${free.length < 8 && html`<button class="ghost" onClick=${() => setFree([...free, { label: "", start: "", end: "" }])}>+ Zeitraum</button>`}</div>`}
-      ${!periods.length ? html`<p class="muted">Zeiträume wählen.</p>` : !res ? html`<p class="muted">Lade …</p>` : html`<div class="scroll" style=${busy ? "opacity:.5" : ""}><table class="cmp">
+      <div style="margin:10px 0"><${ValuePicker} sel=${sel} setSel=${setSel} /></div>
+      ${!periods.length ? html`<p class="muted">Zeiträume wählen.</p>` : !res ? html`<p class="muted">Lade …</p>` : html`<div style=${busy ? "opacity:.5" : ""}>
+      ${charts.length > 0 && html`<div class="row" style="justify-content:space-between;margin:6px 0">
+          <span class="muted small">Verlauf je ${group === "month" ? "Monat" : "Tag"} · ${res.periods.length} Zeiträume</span>
+          <${ChartTypeToggle} type=${type} setType=${setType} cum=${cum} setCum=${charts.some(([, , t]) => t === "kwh") ? setCum : null} /></div>
+        <div class="grid g2">${charts.map(([k, n, t]) => html`<div><h3 class="small" style="margin:8px 0 4px">${n}${cum && t === "kwh" ? " – aufsummiert" : ""}</h3>
+          <${CmpChart} cats=${cats} series=${seriesFor(k, t)} type=${type} unit=${t} label=${`${n} je ${group === "month" ? "Monat" : "Tag"}`} height=${220} /></div>`)}</div>`}
+      ${rows.length > 0 ? html`<div class="scroll"><table class="cmp">
         <thead><tr><th></th>${res.periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
         ${rows.map(([k, n, t]) => { const vs = res.periods.map(p => val(p, k)); const mx = Math.max(...vs.map(v => Math.abs(v || 0)), 1e-9); const base = vs[0];
           return html`<tr><td>${n}</td>${vs.map((v, i) => { const d = i > 0 && base && v != null ? (t === "pct" ? v - base : 100 * (v / base - 1)) : null;
             const better = d == null ? null : (CMP_LOWER_BETTER.has(k) ? d < 0 : d > 0);
-            return html`<td class="r" style="min-width:110px"><div>${fmt(v, t)}</div>
-              ${t !== "pct" && html`<div aria-hidden="true" style=${`height:6px;border-radius:3px;margin:3px 0 0 auto;background:${color(["import_cost"].includes(k) ? "grid_import" : ["export_revenue"].includes(k) ? "grid_export" : ["benefit", "self_used"].includes(k) ? "pv" : k)};width:${Math.max(2, 100 * Math.abs(v || 0) / mx)}%`}></div>`}
+            return html`<td class="r" style="min-width:110px"><div>${fmtVal(v, t, cur)}</div>
+              ${t !== "pct" && html`<div aria-hidden="true" style=${`height:6px;border-radius:3px;margin:3px 0 0 auto;background:${valColor(k)};width:${Math.max(2, 100 * Math.abs(v || 0) / mx)}%`}></div>`}
               ${d != null && Math.abs(d) >= 0.5 && html`<div class="small" style=${`color:var(${better ? "--good-text" : "--text-2"})`}>${d > 0 ? "+" : "−"}${nf0.format(Math.abs(d))}${t === "pct" ? " Pkt." : " %"}</div>`}</td>`; })}</tr>`; })}
         <tr><td class="muted">Tage mit Daten</td>${res.periods.map(p => html`<td class=${`r small ${p.coverage_pct < 90 ? "" : "muted"}`}>${p.covered_days} / ${p.days}${p.coverage_pct < 90 ? " ⚠" : ""}</td>`)}</tr>
-      </tbody></table></div>
-      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften). Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p>`}
+      </tbody></table></div>` : html`<p class="muted">Oben Werte auswählen.</p>`}
+      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften) – nur als Summe, nicht im Verlauf. Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. Abschnitte ohne Daten bleiben im Diagramm leer. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p></div>`}
     </div>
     <${PlantAnalysis} an=${an} />`;
+}
+
+function PlantTrend({ an }) {
+  const allYears = an.years.map(y => y.year);
+  const [k, setK] = useStored("ems.ana.value", "pv");
+  const [type, setType] = useStored("ems.ana.type", "bar");
+  const [view, setView] = useStored("ems.ana.view", "months");
+  const [prev, setPrev] = useStored("ems.ana.prev", true);
+  const [year, setYear] = useState(null);
+  const yr = allYears.includes(year) ? year : allYears[allYears.length - 1];
+  const t = CMP_ROWS.find(r => r[0] === k)?.[2] || "kwh";
+  const name = CMP_ROWS.find(r => r[0] === k)?.[1] || k;
+  const byMonth = Object.fromEntries(an.months.map(m => [m.month, m]));
+  let cats, series;
+  if (view === "years") {
+    cats = allYears.map(String);
+    series = [{ label: name, color: valColor(k), values: an.years.map(y => y.coverage_pct > 0 ? y[k] ?? null : null),
+      sub: an.years.map(y => `${y.year} · ${nf0.format(y.coverage_pct)} % der Tage mit Daten`) }];
+  } else {
+    cats = MONTH_SHORT;
+    const one = (y) => ({ label: String(y), ...periodStyle(allYears.indexOf(y)),
+      values: MONTH_SHORT.map((_, i) => { const m = byMonth[`${y}-${String(i + 1).padStart(2, "0")}`]; return m && m.coverage_pct > 0 ? m[k] ?? null : null; }),
+      sub: MONTH_SHORT.map((_, i) => { const m = byMonth[`${y}-${String(i + 1).padStart(2, "0")}`]; return `${MONTH_NAMES[i]} ${y}${m ? ` · ${nf0.format(m.coverage_pct)} % der Tage` : ""}`; }) });
+    series = [...(prev && allYears.includes(yr - 1) ? [one(yr - 1)] : []), one(yr)];
+  }
+  return html`<h3>Verlauf</h3>
+    <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:6px">
+      <div class="row" style="gap:10px">
+        <${ValuePicker} single sel=${k} setSel=${setK} types=${["kwh", "pct"]} />
+        <div class="seg" role="group" aria-label="Ansicht">${[["months", "Monate eines Jahres"], ["years", "Jahre"]].map(([v, n]) => html`<button class=${view === v ? "on" : ""} aria-pressed=${view === v} onClick=${() => setView(v)}>${n}</button>`)}</div>
+        <${ChartTypeToggle} type=${type} setType=${setType} />
+      </div>
+      ${view === "months" && html`<div class="row" style="gap:10px">
+        <label class="check small"><input type="checkbox" checked=${prev} onChange=${e => setPrev(e.target.checked)} />Vorjahr einblenden</label>
+        <${Stepper} label=${String(yr)} what="Jahr" prevOff=${yr <= allYears[0]} nextOff=${yr >= allYears[allYears.length - 1]} onPrev=${() => setYear(yr - 1)} onNext=${() => setYear(yr + 1)} /></div>`}
+    </div>
+    <${CmpChart} cats=${cats} series=${series} type=${type} unit=${t} height=${260} label=${`${name} ${view === "years" ? "je Jahr" : `je Monat ${yr}`}`} />
+    <p class="muted small">${view === "years" ? "Angefangene Jahre und Jahre mit Datenlücken haben niedrigere Summen – siehe „Tage mit Daten“ in der Tabelle." : "Monate ohne Daten bleiben leer."} Zeiger auf einen Abschnitt zeigt die Werte; ‹ › oder Pfeiltasten blättern.</p>`;
 }
 
 function PlantAnalysis({ an }) {
@@ -804,9 +976,10 @@ function PlantAnalysis({ an }) {
   return html`<div class="card"><h2>Analyse der Anlage</h2>
     <p class="muted small" style="margin-top:0">Automatisch aus allen Energiedaten seit ${fmtDate(an.first)} (gemessen und importiert).${an.kwp_known ? "" : " Mit den Modulflächen (kWp) unter Regelung → Prognose wird auch der Ertrag je kWp bewertet."}</p>
     ${an.findings.map(f => html`<div class=${`alert ${f.level === "warn" ? "warn" : ""}`}><strong><span aria-hidden="true">${icon[f.level] || ""}</span> ${f.title}</strong><div class="small">${f.text}</div></div>`)}
-    <h3>Jahre</h3><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">PV</th>${an.kwp_known ? html`<th class="r">kWh/kWp</th>` : ""}<th class="r">Verbrauch</th><th class="r">Netzbezug</th><th class="r">Einspeisung</th><th class="r">Autarkie</th><th class="r">Eigenverbr.</th><th class="r">Tage mit Daten</th></tr></thead><tbody>
+    <${PlantTrend} an=${an} />
+    <h3>Jahre</h3><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">PV</th>${an.kwp_known ? html`<th class="r">kWh/kWp</th>` : ""}<th class="r">Verbrauch</th><th class="r">Netzbezug</th><th class="r">Einspeisung</th><th class="r">Eigenverbrauch</th><th class="r">Autarkie</th><th class="r">Eigenverbr.-Quote</th><th class="r">Tage mit Daten</th></tr></thead><tbody>
       ${[...an.years].reverse().map(y => html`<tr><td>${y.year}</td><td class="r">${nf0.format(y.pv)} kWh</td>${an.kwp_known ? html`<td class="r">${y.specific ?? "–"}</td>` : ""}<td class="r">${nf0.format(y.home)} kWh</td><td class="r">${nf0.format(y.grid_import)} kWh</td><td class="r">${nf0.format(y.grid_export)} kWh</td>
-        <td class="r">${pct(y.autarky)}</td><td class="r">${pct(y.self_consumption)}</td><td class="r small">${nf0.format(y.coverage_pct)} %${y.coverage_pct < 90 ? " ⚠" : ""}</td></tr>`)}
+        <td class="r">${nf0.format(y.self_used)} kWh</td><td class="r">${pct(y.autarky)}</td><td class="r">${pct(y.self_consumption)}</td><td class="r small">${nf0.format(y.coverage_pct)} %${y.coverage_pct < 90 ? " ⚠" : ""}</td></tr>`)}
     </tbody></table></div>
     <h3>PV-Erzeugung je Monat (kWh)</h3><div class="scroll"><table class="small"><thead><tr><th>Jahr</th>${MONTH_SHORT.map(m => html`<th class="r">${m}</th>`)}</tr></thead><tbody>
       ${[...an.years].reverse().map(y => html`<tr><td>${y.year}</td>${MONTH_SHORT.map((_, i) => { const m = byMonth[`${y.year}-${String(i + 1).padStart(2, "0")}`];

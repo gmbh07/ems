@@ -874,7 +874,7 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     @app.post("/api/analysis/compare", dependencies=[Depends(viewer)])
     async def analysis_compare(body: dict):
-        """Zeiträume vergleichen: {periods: [{label, start: JJJJ-MM-TT, end: JJJJ-MM-TT (ausschließlich)}]}"""
+        """Zeiträume vergleichen: {periods: [{label, start: JJJJ-MM-TT, end: JJJJ-MM-TT (ausschließlich)}], group?: day|month}"""
         from . import analysis
         periods = body.get("periods") or []
         if not isinstance(periods, list) or not 1 <= len(periods) <= 12:
@@ -883,7 +883,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         try:
             for p in periods:
                 date.fromisoformat(str(p.get("start"))), date.fromisoformat(str(p.get("end")))
-            res = await db.run(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, _tariff_price()))
+            group = body.get("group") if body.get("group") in ("day", "month") else None
+            res = await db.run(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, _tariff_price(), group))
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, f"Zeitraum ungültig: {exc}")
         return {"periods": res, "currency": ems.cfg.prices.currency}

@@ -80,9 +80,43 @@ def _covered(day_vals: dict) -> bool:
     return any(day_vals.get(k) for k in ("grid_import", "pv", "home", "grid_export"))
 
 
-def compare(db, periods: list[dict], tz_name: str, price=None) -> list[dict]:
-    """periods: [{label, start: JJJJ-MM-TT, end: JJJJ-MM-TT (ausschließlich)}] → Kennzahlen je Zeitraum."""
+def _bucket_row(s: dict) -> dict:
+    """kWh-Werte eines Abschnitts; s enthält Wh je Größe, „home“ bereits je Tag ergänzt."""
+    r = _ratios(s)
+    return {**{k: _kwh(s.get(k, 0.0)) for k in KEYS}, "self_used": _kwh(r["self_used"]),
+            "autarky": r["autarky"], "self_consumption": r["self_consumption"]}
+
+
+def _series(days: dict, a: date, b: date, group: str) -> list[dict]:
+    """Verlauf innerhalb eines Zeitraums: je Tag oder je Monat (alle Abschnitte, auch ohne Daten)."""
+    acc: dict[str, dict] = {}
+    order: list[str] = []
+    d = a
+    while d < b:
+        k = d.isoformat() if group == "day" else d.strftime("%Y-%m")
+        if k not in acc:
+            acc[k] = {"covered": 0, **{x: 0.0 for x in KEYS}}
+            order.append(k)
+        v = days.get(d)
+        if v:
+            for x in KEYS:
+                acc[k][x] += v.get(x, 0.0)
+            if not v.get("home"):
+                acc[k]["home"] += v.get("grid_import", 0.0) + _self_used(v)
+            acc[k]["covered"] += _covered(v)
+        d += timedelta(days=1)
+    return [{"t": k, "covered_days": acc[k]["covered"], **_bucket_row(acc[k])} for k in order]
+
+
+def compare(db, periods: list[dict], tz_name: str, price=None, group: str | None = None) -> list[dict]:
+    """periods: [{label, start: JJJJ-MM-TT, end: JJJJ-MM-TT (ausschließlich)}] → Kennzahlen je Zeitraum.
+
+    group: Auflösung des Verlaufs je Zeitraum („day“ oder „month“); ohne Angabe Tage bis 62 Tage Länge, sonst Monate.
+    """
     tz = ZoneInfo(tz_name)
+    spans = [(date.fromisoformat(p["start"]), date.fromisoformat(p["end"])) for p in periods]
+    if group not in ("day", "month"):
+        group = "day" if max((b - a).days for a, b in spans) <= 62 else "month"
     out = []
     for p in periods:
         a, b = date.fromisoformat(p["start"]), date.fromisoformat(p["end"])
@@ -101,7 +135,7 @@ def compare(db, periods: list[dict], tz_name: str, price=None) -> list[dict]:
                     "kwh": {**{k: _kwh(v) for k, v in site.items()}, "home": _kwh(_home(site)),
                             "self_used": _kwh(r["self_used"])},
                     "autarky": r["autarky"], "self_consumption": r["self_consumption"],
-                    "costs": rep.get("costs")})
+                    "costs": rep.get("costs"), "group": group, "series": _series(days, a, b, group)})
     return out
 
 
@@ -161,7 +195,7 @@ def analyse(db, tz_name: str, today: date, planes=(), price=None) -> dict:
                           "autarky": r["autarky"], "self_consumption": r["self_consumption"],
                           "coverage_pct": cov, "complete": y["year"] < today.year and cov >= 90, "kwp": kwp,
                           "specific": round(y["pv"] / 1000 / kwp) if kwp and cov >= 90 else None})
-    month_rows = [{"month": k, **{x: _kwh(m[x]) for x in KEYS}, "coverage_pct": m["coverage_pct"],
+    month_rows = [{"month": k, **_bucket_row(m), "coverage_pct": m["coverage_pct"],
                    "complete": m["complete"], "kwp": m["kwp"]} for k, m in sorted(months.items())]
     findings = _findings(days, months, year_rows, today, planes, price, tz)
     return {"first": first.isoformat(), "years": year_rows, "months": month_rows, "findings": findings,

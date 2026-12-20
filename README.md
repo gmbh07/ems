@@ -577,11 +577,19 @@ Leistungsvorgaben des Netzbetreibers, die über **digitale Eingänge** kommen �
 **Zeiträume vergleichen** – nebeneinander mit Balken und Änderung gegenüber der ersten Spalte: PV-Erzeugung,
 Verbrauch, Netzbezug, Einspeisung, selbst genutzter PV-Strom, Speicher, Autarkie, Eigenverbrauchsquote, Bezugskosten,
 Einspeiseerlös und Vorteil (mit den Tarifen der Wirtschaftlichkeit, ohne Grundgebühren und Energiegemeinschaften).
-Auswahl: **Jahre**, **gleicher Monat** in allen Jahren, **Jahr bis heute** (1. Jänner bis zum heutigen Tag in jedem
+Auswahl: **Jahre**, **gleicher Monat** in allen Jahren, **Jahr bis heute** (1. Jänner bis zum Stichtag in jedem
 Jahr – fair für das laufende Jahr) oder **frei** (bis zu 8 eigene Zeiträume). Zeiträume mit weniger als 90 % der Tage
 mit Daten sind markiert.
+- **Werte wählen**: welche Größen in Tabelle und Diagrammen erscheinen (die Auswahl bleibt im Browser gespeichert).
+- **Diagramme** je Wert als **Balken** oder **Linie** (Linie auf Wunsch aufsummiert), mit einer Reihe je Zeitraum über
+  die Monate – bei Zeiträumen bis 62 Tage über die Tage. Die Farbe gehört zum Jahr und bleibt beim Blättern gleich.
+  Kosten erscheinen nur als Summe in der Tabelle.
+- **Blättern mit ‹ ›** (oder den Pfeiltasten): Jahre verschieben das Jahresfenster, „gleicher Monat“ den Monat,
+  „Jahr bis heute“ den Stichtag um einen Monat, „frei“ jeden Zeitraum um seine eigene Länge.
 
 **Analyse der Anlage** – automatisch aus allen gemessenen und importierten Daten:
+- **Verlauf** als Balken- oder Liniendiagramm für einen wählbaren Wert: alle Jahre nebeneinander oder die Monate
+  eines Jahres (mit ‹ › blättern, Vorjahr zum Vergleich einblendbar)
 - Jahrestabelle (mit Ertrag je kWp, wenn die Modulflächen unter Regelung → Prognose eingetragen sind) und
   Monats-Übersicht der PV-Erzeugung als Farbtabelle
 - Datenlücken (Monate mit weniger als 80 % der Tage)

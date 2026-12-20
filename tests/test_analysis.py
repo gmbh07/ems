@@ -65,3 +65,29 @@ def test_analyse_finds_gap_weak_month_and_expansion(tmp_path):
     titles = [f["title"] for f in res["findings"]]
     assert "Spezifischer Ertrag" in titles and not any("sprunghaft" in t for t in titles)
     assert {r["year"]: r["specific"] for r in res["years"]}[2023] > 0
+
+
+def test_compare_series_by_day_and_month(tmp_path):
+    db = Database(str(tmp_path / "s.db"))
+    fill(db, date(2024, 1, 1), date(2025, 1, 1), lambda d: 5, gap={(2024, 3)})
+    jun, = analysis.compare(db, [{"start": "2024-06-01", "end": "2024-07-01"}], TZ)
+    assert jun["group"] == "day" and len(jun["series"]) == 30
+    assert jun["series"][0]["t"] == "2024-06-01" and jun["series"][0]["home"] == 12.0
+    assert abs(sum(x["pv"] for x in jun["series"]) - jun["kwh"]["pv"]) < 0.5
+    yr, = analysis.compare(db, [{"start": "2024-01-01", "end": "2025-01-01"}], TZ)
+    assert yr["group"] == "month" and [x["t"] for x in yr["series"]][:3] == ["2024-01", "2024-02", "2024-03"]
+    mar = yr["series"][2]
+    assert mar["pv"] == 0 and mar["covered_days"] == 0 and mar["autarky"] is None
+    assert yr["series"][5]["covered_days"] == 30 and 0 < yr["series"][5]["autarky"] < 100
+    # Auflösung erzwingen
+    m, = analysis.compare(db, [{"start": "2024-06-01", "end": "2024-07-01"}], TZ, group="month")
+    assert m["group"] == "month" and len(m["series"]) == 1
+
+
+def test_analyse_months_have_ratios(tmp_path):
+    db = Database(str(tmp_path / "r.db"))
+    fill(db, date(2024, 1, 1), date(2025, 1, 1), lambda d: 5)
+    an = analysis.analyse(db, TZ, date(2025, 2, 1))
+    jun = next(m for m in an["months"] if m["month"] == "2024-06")
+    assert jun["self_used"] == round(jun["pv"] - jun["grid_export"], 1)
+    assert 0 < jun["autarky"] < 100 and 0 < jun["self_consumption"] < 100
