@@ -439,7 +439,7 @@ const SETTINGS = {
   ] },
 };
 
-function SettingsCard({ section, data, onSaved, children, extra, confirmSave, afterSave }) {
+function SettingsCard({ section, data, onSaved, children, extra, top, confirmSave, afterSave, title, fields }) {
   const [d, setD] = useState(data);
   const [busy, setBusy] = useState(false);
   useEffect(() => setD(data), [data]);
@@ -451,8 +451,10 @@ function SettingsCard({ section, data, onSaved, children, extra, confirmSave, af
     try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); afterSave && afterSave(data, d); onSaved && onSaved(section, r); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  return html`<div class="card"><h2>${SETTINGS[section].title}</h2>
-    <${Fields} fields=${SETTINGS[section].fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />
+  const f = fields || SETTINGS[section].fields;
+  return html`<div class="card"><h2>${title || SETTINGS[section].title}</h2>
+    ${top && top(d, setD)}
+    ${f.length > 0 && html`<${Fields} fields=${f} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />`}
     ${extra && extra(d, setD)}
     <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
       ${dirty && html`<button class="ghost" onClick=${() => (!confirmSave || !confirmSave(data, d).length || confirm("Alle ungespeicherten Änderungen verwerfen?")) && setD(data)}>Verwerfen</button>`}${children}</div></div>`;
@@ -1352,8 +1354,8 @@ function Integrations() {
   return html`<h1>API & Schnittstellen</h1>
     <div class="card"><h2>Übersicht</h2><table><tbody>
       <tr><td><strong>smart1-Portal</strong><div class="muted small">Messwerte importieren (diese Seite)</div></td><td>${st(d.smart1)}</td></tr>
-      <tr><td><strong>EG-Austria</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy">Wirtschaftlichkeit</a></div></td><td>${st(d.eg_austria)}</td></tr>
-      <tr><td><strong>eg.info</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy">Wirtschaftlichkeit</a></div></td><td>${st(d.eg_info)}</td></tr>
+      <tr><td><strong>EG-Austria</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy-communities">Wirtschaftlichkeit → Energiegemeinschaften</a></div></td><td>${st(d.eg_austria)}</td></tr>
+      <tr><td><strong>eg.info</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy-communities">Wirtschaftlichkeit → Energiegemeinschaften</a></div></td><td>${st(d.eg_info)}</td></tr>
       <tr><td><strong>EMS-API (REST)</strong><div class="muted small">für Direktvermarkter, Node-RED, eigene Skripte</div></td><td>${d.api_key_set ? html`<span class="badge"><i class="dot good"></i>API-Key vorhanden</span>` : html`<span class="badge">kein API-Key</span>`}</td></tr>
       <tr><td><strong>Modbus-Server (Relay)</strong><div class="muted small">Werte für Loxone, ioBroker, Home Assistant, SPS – unter <a href="#/modbusserver">Modbus-Server</a></div></td><td>${d.modbus_server?.running ? html`<span class="badge"><i class="dot good"></i>aktiv, Port ${d.modbus_server.port}</span>` : d.modbus_server?.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge">aus</span>`}</td></tr>
       <tr><td><strong>MQTT / Home Assistant</strong><div class="muted small">unter <a href="#/system">System</a></div></td><td>${d.mqtt ? html`<span class="badge"><i class="dot good"></i>aktiv</span>` : html`<span class="badge">aus</span>`}</td></tr>
@@ -1515,9 +1517,10 @@ function ForecastRecalcDialog({ changed, onClose }) {
 // ---------------------------------------------------------------- Regelung: Unterseiten
 const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
   ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"], ["control-gridop", "Netzbetreiber"]];
-function ControlTabs({ active }) {
-  return html`<nav class="ctabs" aria-label="Regelung">${CONTROL_TABS.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
+function SubTabs({ tabs, active, label }) {
+  return html`<nav class="ctabs" aria-label=${label}>${tabs.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
 }
+const ControlTabs = ({ active }) => html`<${SubTabs} tabs=${CONTROL_TABS} active=${active} label="Regelung" />`;
 function useSettings() { return usePoll(() => api("/api/settings"), 0); }
 
 const FLEX_KIND = ["wallbox", "heater", "switch", "heatpump"];
@@ -2245,7 +2248,7 @@ function PlanEditor({ dir, list, onChange }) {
         ${(p.kind === "spot" || p.kind === "url") && html`${cell("Faktor", n(i, "factor", { "aria-label": "Faktor" }))}${cell("Aufschlag ct/kWh", n(i, "add_ct", { "aria-label": "Aufschlag" }))}`}
         ${dir === "import" && p.kind !== "prices" && html`<label class="check small" title="Netznutzung (mit Nieder-Arbeitspreis in SNAP/WiNAP), Netzverlust, Abgaben und USt. je Stunde aus Regelung → Netzentgelte"><input type="checkbox" checked=${!!p.grid_auto} onChange=${e => upd(i, { grid_auto: e.target.checked })} /><span>+ Netzentgelte & Abgaben automatisch</span></label>`}
         ${dir === "import" && p.kind !== "prices" && cell("davon Energiepreis ct/kWh", n(i, "energy_ct", { "aria-label": "Energiepreis", nullable: true, placeholder: "optional" }))}
-        <span class="muted small">${p.kind === "market" ? "Quartalswert wird automatisch abgerufen; je Monat unten korrigierbar."
+        <span class="muted small">${p.kind === "market" ? "Quartalswert wird automatisch abgerufen; je Monat unter Einspeisevergütung korrigierbar."
           : p.kind === "spot" ? "Stundenpreise werden automatisch geladen: Preis = Börse × Faktor + Aufschlag (z. B. Faktor 1,2 für 20 % USt.)."
           : p.kind === "url" ? "Der Preis wird täglich von der Seite gelesen (erster Preis nach dem Suchtext)."
           : p.kind === "prices" ? "Preise aus Regelung → Strompreise." : ""}${dir === "import" && p.grid_auto ? " Netzentgelte kommen je Stunde aus Regelung → Netzentgelte – der Aufschlag nur noch für Händleraufschlag o. Ä." : ""}</span>
@@ -2386,7 +2389,7 @@ function CommunityEditor({ list, onChange }) {
     }
     onChange(l); setLog(msgs); setBusy(false);
   };
-  return html`<p class="muted small">Die Einspeisung und der Bezug teilen sich auf: was laut Abrechnung an bzw. von der Gemeinschaft ging, wird mit deren Preisen bewertet, der Rest mit dem Einspeise- bzw. Stromtarif oben. Preise netto wie auf der Abrechnung. „USt. auf Vergütung“ ist die Steuer, die die Gemeinschaft zur Einspeisevergütung dazuzahlt (z. B. 13 % pauschaliert für Landwirte nach § 22 UStG, sonst meist 0); „USt. Bezug/Gebühren“ gilt für den Bezug und die Gebühren.</p>
+  return html`<p class="muted small">Die Einspeisung und der Bezug teilen sich auf: was laut Abrechnung an bzw. von der Gemeinschaft ging, wird mit deren Preisen bewertet, der Rest mit dem Einspeise- bzw. Stromtarif unter <a href="#/economy-tariffs">Tarife</a>. Preise netto wie auf der Abrechnung. „USt. auf Vergütung“ ist die Steuer, die die Gemeinschaft zur Einspeisevergütung dazuzahlt (z. B. 13 % pauschaliert für Landwirte nach § 22 UStG, sonst meist 0); „USt. Bezug/Gebühren“ gilt für den Bezug und die Gebühren.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0"><label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${busy}
         onChange=${e => { upload([...e.target.files]); e.target.value = ""; }} />${busy ? "Lese Abrechnungen …" : "Abrechnungen (PDF) einlesen"}</label>
       <button onClick=${add}>+ Energiegemeinschaft</button>
@@ -2573,7 +2576,7 @@ function ZeroCard({ s, cur = "€", admin = false }) {
   };
   if (!rep || (!rep.rows.length && !rep.years.length)) return null;
   return html`<div class="card"><h2>Verschenkte Energie (Zero) – Weiterverrechnung</h2>
-    <p class="muted small">Zero-kWh je Gemeinschaft und Monat, maßgeblich laut Abrechnung (PDF-Zeile „Zero“); fehlt die Abrechnung noch, ist die Menge aus der Gutschrift geschätzt. Betrag = kWh × Zero-Tarif des Monats, ohne Umsatzsteuer. Zero-Tarife und Empfänger werden unten bei der jeweiligen Energiegemeinschaft eingetragen.</p>
+    <p class="muted small">Zero-kWh je Gemeinschaft und Monat, maßgeblich laut Abrechnung (PDF-Zeile „Zero“); fehlt die Abrechnung noch, ist die Menge aus der Gutschrift geschätzt. Betrag = kWh × Zero-Tarif des Monats, ohne Umsatzsteuer. Zero-Tarife und Empfänger werden bei der jeweiligen Energiegemeinschaft eingetragen (Karte „Gemeinschaften, Preise und Monatswerte“).</p>
     <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap"><label class="small">Jahr <select aria-label="Zero Jahr" value=${year} onChange=${e => setYear(e.target.value)}>${rep.years.map(y => html`<option value=${y}>${y}</option>`)}<option value="">alle</option></select></label>
       <span style="flex:1"></span><button onClick=${() => { location.href = `/api/economy/zero?format=csv${year ? `&year=${year}` : ""}`; }}>CSV für Excel</button></div>
     ${rep.totals.map(t => html`<div style="margin:10px 0 4px"><strong>${t.community}</strong>
@@ -2594,10 +2597,22 @@ function ZeroCard({ s, cur = "€", admin = false }) {
     ${rep.totals.length === 0 && html`<p class="muted small">Im gewählten Jahr keine verschenkte Energie.</p>`}</div>`;
 }
 
-function Economy({ user }) {
+// Wirtschaftlichkeit: Unterpunkte wie bei der Regelung (Übersicht, Investitionen, Tarife, Einspeisevergütung, Gemeinschaften)
+const ECO_TABS = [["economy", "Übersicht", false], ["economy-invest", "Investitionen", true], ["economy-tariffs", "Tarife", true],
+  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false]];
+const EcoTabs = ({ active, admin }) => html`<${SubTabs} tabs=${ECO_TABS.filter(t => admin || !t[2])} active=${active} label="Wirtschaftlichkeit" />`;
+function useEconomy(user, withCalc = true) {
   const admin = user.role === "admin";
-  const [e, reload] = usePoll(() => api("/api/economy"), 300000);
+  const [e, reload] = usePoll(() => withCalc ? api("/api/economy") : Promise.resolve(null), withCalc ? 300000 : 0);
   const [s, reloadS] = usePoll(() => admin ? api("/api/settings") : Promise.resolve(null), 0);
+  return { admin, e, reload, s, cur: e?.currency || "€", onSaved: () => { reloadS(); reload(); } };
+}
+// eine Einstellungskarte je Unterpunkt (alle speichern den Abschnitt „economy“, es ist immer nur eine sichtbar)
+const EcoSettings = ({ s, onSaved, ...p }) => html`<div>${!s ? html`<p class="muted">Lade …</p>` :
+  html`<${SettingsCard} section="economy" data=${s.economy} onSaved=${onSaved} confirmSave=${tariffChanges} ...${p} />`}</div>`;
+
+function Economy({ user }) {
+  const { admin, e, s } = useEconomy(user);
   const chart = useMemo(() => {
     if (!e?.configured) return [];
     const past = e.months.filter(m => !m.future), fut = e.months.filter((m, i) => m.future || i === past.length - 1);
@@ -2607,10 +2622,9 @@ function Economy({ user }) {
       { key: "prog", label: "Rückfluss Prognose", color: cssVar("--s3"), dash: [6, 5], t: fut.map(m => m.ts), v: fut.map(m => m.cum_return) },
     ];
   }, [e]);
-  const onSaved = () => { reloadS(); reload(); };
   const cur = e?.currency || "€";
-  return html`<h1>Wirtschaftlichkeit</h1>
-    ${!e ? html`<p class="muted">Lade …</p>` : !e.configured ? html`<div class="card"><p>Noch keine Investitionen erfasst. ${admin ? "Unten die Kosten der Anlage eintragen – Amortisation und Rendite werden dann aus den gemessenen Ersparnissen berechnet." : "Ein Administrator kann die Investitionen eintragen."}</p></div>` : html`
+  return html`<h1>Wirtschaftlichkeit</h1><${EcoTabs} active="economy" admin=${admin} />
+    ${!e ? html`<p class="muted">Lade …</p>` : !e.configured ? html`<div class="card"><p>Noch keine Investitionen erfasst. ${admin ? html`Unter <a href="#/economy-invest">Investitionen</a> die Kosten der Anlage eintragen – Amortisation und Rendite werden dann aus den gemessenen Ersparnissen berechnet.` : "Ein Administrator kann die Investitionen eintragen."}</p></div>` : html`
     <div class="tiles">
       <div class="tile"><div class="label">Investition</div><div class="value">${eur0(e.invest_total, cur)}</div><div class="sub">${e.invest_until_now !== e.invest_total ? `bis heute ${money(e.invest_until_now, cur)}, Rest geplant` : "nach Abzug der Förderungen"}</div></div>
       <div class="tile"><div class="label">Rückfluss bis heute</div><div class="value">${eur0(e.returned, cur)}</div><div class="sub">${e.amortized_pct != null ? `${nf1.format(e.amortized_pct)} % amortisiert` : ""}</div>
@@ -2624,7 +2638,6 @@ function Economy({ user }) {
     ${e.hints.map(h => html`<div class="alert warn">${h}</div>`)}
     <div class="card"><h2>Amortisationsverlauf</h2><${LineChart} series=${chart} unit="€" height=${280} />
       <p class="muted small">Die Anlage ist amortisiert, wo der Rückfluss (Vorteil − laufende Kosten) die Investitionslinie kreuzt. Erweiterungen erhöhen die Investitionslinie zu ihrem Datum.</p></div>
-    <${SplitTable} e=${e} />
     ${e.grid_fees?.length > 0 && html`<div class="card"><h2>Netzentgelte</h2><div class="scroll"><table><thead><tr><th>Monat</th><th class="r">höchste ¼ h</th><th class="r">Netzentgelt</th><th class="r">ohne PV/Speicher</th><th class="r">im Vorteil</th></tr></thead><tbody>
       ${[...e.grid_fees].reverse().map(m => html`<tr><td>${m.month}</td><td class="r">${m.with.peak_kw == null ? "–" : `${nf2.format(m.with.peak_kw)} kW`}</td><td class="r">${money(m.with.total_eur, cur)}</td><td class="r">${money(m.without.total_eur, cur)}</td><td class="r">${money(m.saving_extra_eur, cur)}</td></tr>`)}
     </tbody></table></div><p class="muted small">Ersparnis bei den Netzentgelten (SNE-G-V) durch PV, Speicher und Peak Shaving – zusätzlich zur Ersparnis über den Bezugspreis. Einstellungen unter <a href="#/control-gridfees">Regelung → Netzentgelte</a>.</p></div>`}
@@ -2632,22 +2645,47 @@ function Economy({ user }) {
       ${e.years.map(y => html`<tr><td>${y.year}${y.future ? html` <span class="muted small">Prognose</span>` : ""}</td><td class="r">${y.invest ? money(y.invest, cur) : "–"}</td><td class="r">${y.benefit ? money(y.benefit, cur) : "–"}</td><td class="r">${y.projected ? money(y.projected, cur) : "–"}</td><td class="r">${y.costs ? money(y.costs, cur) : "–"}</td>
         <td class="r" style=${y.cum >= 0 ? "color:var(--good-text)" : ""}>${money(y.cum, cur)}</td></tr>`)}
     </tbody></table></div></details>`}
-    ${admin && s && html`<${SettingsCard} section="economy" data=${s.economy} onSaved=${onSaved} confirmSave=${tariffChanges}
-      extra=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
-        <h3 style="margin-top:16px">Einspeisetarife</h3>
-        <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen. Mehrere Tarife mit Zeitraum lassen sich mischen, z. B. 4 Monate OeMAG, 2 Monate Börse, 1 Monat Fixpreis.</p>
-        <${PlanEditor} dir="export" list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
-        <h3 style="margin-top:16px">Stromtarife (Bezug)</h3>
-        <p class="muted small">Preis je kWh brutto inkl. Netzkosten und Abgaben. Für Zeiten ohne eigenen Tarif gelten die Preise unter Regelung → Strompreise.</p>
-        <${PlanEditor} dir="import" list=${d.import_tariffs || []} onChange=${l => setD({ ...d, import_tariffs: l })} />
-        <${ExportMonths} d=${d} setD=${setD} e=${e} reload=${reload} />
-        <h3 style="margin-top:16px">Energiegemeinschaften</h3>
-        <${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
-    ${admin && s && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
-    <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
-      <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen dieser Seite – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
+    <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen unter <a href="#/economy-tariffs">Tarife</a> – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter Regelung → Strompreise, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
         <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;
+}
+
+
+function EconomyInvest({ user }) {
+  const { admin, s, onSaved } = useEconomy(user, false);
+  return html`<h1>Investitionen</h1><${EcoTabs} active="economy-invest" admin=${admin} />
+    <${EcoSettings} s=${s} onSaved=${onSaved} top=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
+      <h3 style="margin-top:16px">Laufende Kosten und Annahmen</h3>`} />`;
+}
+
+function EconomyTariffs({ user }) {
+  const { admin, s, onSaved } = useEconomy(user, false);
+  return html`<h1>Tarife</h1><${EcoTabs} active="economy-tariffs" admin=${admin} />
+    <${EcoSettings} s=${s} onSaved=${onSaved} title="Einspeise- und Stromtarife" fields=${[]} extra=${(d, setD) => html`
+      <h3>Einspeisetarife</h3>
+      <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen. Mehrere Tarife mit Zeitraum lassen sich mischen, z. B. 4 Monate OeMAG, 2 Monate Börse, 1 Monat Fixpreis. Die Werte je Monat, OeMAG-Gutschriften und tatsächlich ausbezahlte Beträge stehen unter <a href="#/economy-feedin">Einspeisevergütung</a>.</p>
+      <${PlanEditor} dir="export" list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
+      <h3 style="margin-top:16px">Stromtarife (Bezug)</h3>
+      <p class="muted small">Preis je kWh brutto inkl. Netzkosten und Abgaben. Für Zeiten ohne eigenen Tarif gelten die Preise unter Regelung → Strompreise.</p>
+      <${PlanEditor} dir="import" list=${d.import_tariffs || []} onChange=${l => setD({ ...d, import_tariffs: l })} />`} />`;
+}
+
+function EconomyFeedIn({ user }) {
+  const { admin, e, reload, s, onSaved } = useEconomy(user);
+  return html`<h1>Einspeisevergütung</h1><${EcoTabs} active="economy-feedin" admin=${admin} />
+    <${EcoSettings} s=${s} onSaved=${onSaved} title="Einspeisevergütung je Monat" fields=${[]}
+      extra=${(d, setD) => html`<${ExportMonths} d=${d} setD=${setD} e=${e} reload=${reload} />`} />`;
+}
+
+function EconomyCommunities({ user }) {
+  const { admin, e, s, cur, onSaved } = useEconomy(user);
+  return html`<h1>Energiegemeinschaften</h1><${EcoTabs} active="economy-communities" admin=${admin} />
+    ${e && html`<${SplitTable} e=${e} />`}
+    ${admin && html`<${EcoSettings} s=${s} onSaved=${onSaved} title="Gemeinschaften, Preise und Monatswerte" fields=${[]}
+      extra=${(d, setD) => html`<${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
+    ${admin && s && e && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
+    <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
+    ${!admin && e && !(e.communities || []).length && html`<div class="card"><p class="muted">Keine Energiegemeinschaft eingetragen.</p></div>`}`;
 }
 
 // Tarifseite mit mehreren Preisen: alle gefundenen Preise anzeigen, der Anwender wählt seinen Tarif
@@ -3520,7 +3558,10 @@ function Vehicles({ user }) {
 }
 
 const PAGES = [
-  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
+  ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
+  ["economy-invest", "Investitionen", "⊕", EconomyInvest, true, "economy"], ["economy-tariffs", "Tarife", "%", EconomyTariffs, true, "economy"],
+  ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
+  ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
