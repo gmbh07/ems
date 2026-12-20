@@ -1693,8 +1693,8 @@ function ControlGridFees({ user }) {
     </div>
     <div class="card"><h2>Netzentgelte je Monat</h2>
       ${!months.length ? html`<p class="muted">Noch keine Monate mit gültigen Netzentgelten (ab ${fmtDate(g.table.valid_from)}, Netzbereich und Häkchen „berechnen“ nötig).</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Bezug</th><th class="r">höchste ¼ h</th><th class="r">verrechnet</th><th class="r">Netzentgelt</th><th class="r">ohne PV/Speicher</th><th class="r">Ersparnis</th></tr></thead><tbody>
-        ${months.map(m => html`<tr><td>${m.month}<div class="muted small">${m.system === "new" ? "Leistungspreis" : "Übergang"}</div></td><td class="r">${kWh(m.with.kwh * 1000)}</td><td class="r">${gfKw(m.with.peak_kw)}<div class="muted small">ohne: ${gfKw(m.without.peak_kw)}</div></td>
-          <td class="r">${m.with.billed_kw == null ? "Pauschale" : kw(m.with.billed_kw)}</td><td class="r">${money(m.with.total_eur, cur)}<div class="muted small">Leistung ${money(m.with.power_eur, cur)}</div></td><td class="r">${money(m.without.total_eur, cur)}</td>
+        ${months.map(m => html`<tr><td>${m.month}<div class="muted small">${m.system === "new" ? "Leistungspreis" : m.system === "old" ? "bis 2026" : "Übergang"}</div></td><td class="r">${kWh(m.with.kwh * 1000)}</td><td class="r">${gfKw(m.with.peak_kw)}<div class="muted small">ohne: ${gfKw(m.without.peak_kw)}</div></td>
+          <td class="r">${m.with.billed_kw == null ? "Pauschale" : gfKw(m.with.billed_kw)}</td><td class="r">${money(m.with.total_eur, cur)}<div class="muted small">Leistung ${money(m.with.power_eur, cur)}${m.with.community_eur ? ` · EG −${money(m.with.community_eur, cur)}` : ""}</div>${m.community_pending?.length ? html`<div class="muted small" title="Werte der Energiegemeinschaft fehlen noch – wird automatisch nachgerechnet">vorläufig</div>` : ""}</td><td class="r">${money(m.without.total_eur, cur)}</td>
           <td class="r" style=${m.saving_eur > 0 ? "color:var(--good-text)" : ""}>${money(m.saving_eur, cur)}</td></tr>`)}
       </tbody></table></div><p class="muted small">„Ohne PV/Speicher“ = derselbe Verbrauch komplett aus dem Netz, mit dessen höchster Viertelstunde. Die Ersparnis fließt in die <a href="#/economy">Wirtschaftlichkeit</a> ein${g.config.included_in_import ? " – nur der Leistungsanteil, weil der Bezugspreis die Arbeitspreise schon enthält" : ""}.</p>`}</div>
     <div class="card"><h2>So hält das EMS die Netzentgelte niedrig</h2>
@@ -2128,7 +2128,7 @@ function CommunityEditor({ list, onChange }) {
     const empty = !next.import_kwh && !next.export_kwh && next.import_eur == null && next.export_eur == null && !next.export_free_kwh;
     upd(i, { months: [...c.months.filter(x => x.month !== month), ...(empty ? [] : [next])].sort((a, b) => a.month.localeCompare(b.month)) });
   };
-  const add = () => onChange([...list, { name: "", kind: "eeg_local", from_date: today.slice(0, 8) + "01", to_date: null, import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, export_vat_pct: 0, grid_saving_ct: 0, annual_fee: 0, months: [] }]);
+  const add = () => onChange([...list, { name: "", kind: "eeg_local", from_date: today.slice(0, 8) + "01", to_date: null, import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, export_vat_pct: 0, grid_saving_ct: null, grid_scope: "auto", annual_fee: 0, months: [] }]);
   // PDF-Abrechnungen einlesen: Gemeinschaft nach Namen zuordnen (oder anlegen), Monat und Beträge eintragen
   const upload = async (files) => {
     setBusy(true); let l = list; const msgs = [];
@@ -2142,7 +2142,7 @@ function CommunityEditor({ list, onChange }) {
         if (i < 0) i = l.findIndex(c => normName(c.name) && (normName(inv.community).includes(normName(c.name)) || normName(c.name).includes(normName(inv.community))));
         if (i < 0) {
           l = [...l, { name: inv.community || "Energiegemeinschaft", kind: /beg/i.test(inv.community) ? "beg" : "eeg_regional", from_date: inv.month + "-01", to_date: null,
-            import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, export_vat_pct: 0, grid_saving_ct: 0, annual_fee: 0, months: [] }];
+            import_ct: 0, export_ct: 0, import_fee_ct: 0, export_fee_ct: 0, vat_pct: 0, export_vat_pct: 0, grid_saving_ct: null, grid_scope: "auto", annual_fee: 0, months: [] }];
           i = l.length - 1;
         }
         const c = { ...l[i] };
@@ -2184,9 +2184,12 @@ function CommunityEditor({ list, onChange }) {
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
         ${[["export_ct", "Einspeisung ct/kWh"], ["export_fee_ct", "Gebühr Einspeisung ct/kWh"], ["export_vat_pct", "USt. auf Vergütung %"], ["import_ct", "Bezug ct/kWh"], ["import_fee_ct", "Gebühr Bezug ct/kWh"], ["vat_pct", "USt. Bezug/Gebühren %"],
            ["grid_saving_ct", "Netzentgelt-Ersparnis ct/kWh"], ["annual_fee", "Mitgliedsbeitrag €/Jahr"]].map(([k, l]) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${l}
-          <input type="number" step="any" style="width:7em" aria-label=${l} value=${c[k]} onInput=${e => upd(i, { [k]: num(e.target.value) })} /></label>`)}
+          <input type="number" step="any" style="width:7em" aria-label=${l} value=${k === "grid_saving_ct" ? (c[k] || "") : c[k]} placeholder=${k === "grid_saving_ct" ? "auto" : ""}
+            onInput=${e => upd(i, { [k]: k === "grid_saving_ct" && e.target.value === "" ? null : num(e.target.value) })} /></label>`)}
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">Netz-Bereich (Reduktion)<select value=${c.grid_scope || "auto"} onChange=${e => upd(i, { grid_scope: e.target.value })}>
+          ${[["auto", "aus der Art"], ["local", "Lokalbereich"], ["regional", "Regionalbereich"], ["site", "Standortbereich"], ["none", "keine Reduktion"]].map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></label>
       </div>
-      ${(c.kind === "eeg_local" || c.kind === "eeg_regional") && html`<p class="muted small" style="margin:4px 0 0">Netzentgelt-Ersparnis brutto je kWh aus der Gemeinschaft: ${c.kind === "eeg_local" ? "57" : "28"} % des Netznutzungs-Arbeitspreises plus die entfallenden Abgaben (Elektrizitätsabgabe, Erneuerbaren-Förderbeitrag Arbeit und Verlust). Beispiel Netzebene 7 Steiermark 2026: ${c.kind === "eeg_local" ? "(8,82 × 57 % + 0,72) × 1,2 ≈ 6,9" : "(8,82 − 6,35 + 0,72) × 1,2 ≈ 3,8"} ct. Bürgerenergiegemeinschaften (BEG): 0.</p>`}
+      <p class="muted small" style="margin:4px 0 0">Netzentgelt-Ersparnis leer = automatisch je Monat aus Regelung → Netzentgelte: reduzierter Netznutzungs-Arbeitspreis (bis 2026 EEG lokal 57 %, regional 28 %; ab 2027 lokal 49 %, regional 22 %, Standort 100 % – dann für alle Formen, auch BEG, je nach Netz-Bereich) und bei EEG die entfallenden Abgaben (Elektrizitätsabgabe, Erneuerbaren-Förderbeiträge). Netzverlust wird nicht reduziert. Kommen die Monatswerte der Gemeinschaft verspätet, wird der Monat automatisch neu gerechnet.</p>
       <${ZeroPriceEditor} c=${c} onChange=${patch => upd(i, patch)} />
       <details open=${!!open[i]} onToggle=${e => setOpen({ ...open, [i]: e.target.open })} style="margin-top:8px"><summary class="small">Monatswerte (${c.months.length} erfasst)</summary>
         <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung kWh</th><th class="r">davon verschenkt</th><th class="r">Gutschrift €</th><th class="r">Bezug kWh</th><th class="r">Kosten €</th><th>Quelle · Beleg</th></tr></thead><tbody>
@@ -2303,8 +2306,8 @@ function SplitTable({ e }) {
   const names = e.communities.map(c => c.name);
   const cur = e.currency || "€";
   return html`<details class="card"><summary>Energiegemeinschaften – Aufteilung je Monat</summary>
-    <div class="scroll"><table><thead><tr><th>Gemeinschaft</th><th>Art</th><th class="r">Einspeisung kWh</th><th class="r">Gutschrift</th><th class="r">Zero-Ertrag</th><th class="r">Bezug kWh</th><th class="r">Kosten</th><th class="r">Vorteil ggü. Tarif</th></tr></thead><tbody>
-      ${e.communities.map(c => html`<tr><td>${c.name}</td><td class="small muted">${EG_KIND[c.kind] || c.kind}</td><td class="r">${nf1.format(c.export_kwh)}</td><td class="r">${money(c.received, cur)}</td><td class="r">${c.zero_income ? money(c.zero_income, cur) : c.zero_kwh ? html`<span class="muted small">${nf1.format(c.zero_kwh)} kWh, kein Tarif</span>` : "–"}</td><td class="r">${nf1.format(c.import_kwh)}</td><td class="r">${money(c.paid, cur)}</td><td class="r"><strong>${money(c.effect, cur)}</strong></td></tr>`)}
+    <div class="scroll"><table><thead><tr><th>Gemeinschaft</th><th>Art</th><th class="r">Einspeisung kWh</th><th class="r">Gutschrift</th><th class="r">Zero-Ertrag</th><th class="r">Bezug kWh</th><th class="r">Kosten</th><th class="r">davon Netzentgelt-Ersparnis</th><th class="r">Vorteil ggü. Tarif</th></tr></thead><tbody>
+      ${e.communities.map(c => html`<tr><td>${c.name}</td><td class="small muted">${EG_KIND[c.kind] || c.kind}</td><td class="r">${nf1.format(c.export_kwh)}</td><td class="r">${money(c.received, cur)}</td><td class="r">${c.zero_income ? money(c.zero_income, cur) : c.zero_kwh ? html`<span class="muted small">${nf1.format(c.zero_kwh)} kWh, kein Tarif</span>` : "–"}</td><td class="r">${nf1.format(c.import_kwh)}</td><td class="r">${money(c.paid, cur)}</td><td class="r">${money(c.grid_saving, cur)}${c.grid_saving_auto ? html`<div class="muted small">automatisch</div>` : ""}</td><td class="r"><strong>${money(c.effect, cur)}</strong>${c.pending?.length ? html`<div class="muted small" title="noch keine Werte der Gemeinschaft – wird nachgerechnet">offen: ${c.pending.join(", ")}</div>` : ""}</td></tr>`)}
     </tbody></table></div>
     ${!rows.length ? html`<p class="muted small">Noch keine Monatswerte erfasst.</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung gemessen</th>${names.map(n => html`<th class="r">→ ${n}</th>`)}<th class="r">Rest über Tarif</th><th class="r">Bezug gemessen</th>${names.map(n => html`<th class="r">← ${n}</th>`)}<th class="r">Rest vom Lieferanten</th></tr></thead><tbody>
       ${rows.slice(0, all ? undefined : 12).map(r => { const by = Object.fromEntries(r.communities.map(c => [c.name, c]));

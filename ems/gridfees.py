@@ -111,6 +111,7 @@ class GridFeeService:
         self.error: str | None = None
         self._day_cache: dict = {}
         self.auto_included = lambda: False      # Bezugspreis bekommt die Netzentgelte je kWh automatisch
+        self.communities_fn = lambda: []        # Energiegemeinschaften (Wirtschaftlichkeit) für die EEG-Reduktion
 
     # ------------------------------------------------------------------ Tariftabelle
     @property
@@ -194,13 +195,15 @@ class GridFeeService:
             out = {**base, "system": "old", "snap": snap, "loss": pick(cfg.loss_ct, pa.get("loss", a["loss"])), "lp": None,
                    "flat_month": flat / 12, "ap": ap, "ap_low": low,
                    "levies": pick(cfg.levies_ct, p.get("levies", 0.0)),
-                   "windows": {k: p[k] for k in ("snap", "winap") if p.get(k)}, "source": p.get("source")}
+                   "windows": {k: p[k] for k in ("snap", "winap") if p.get(k)}, "source": p.get("source"),
+                   "community_reduction": p.get("community_reduction") or {}}
             return out
         nf = self.new_from(cfg)
         new = nf is not None and day >= nf
         out = {**base, "system": "new" if new else "transition", "loss": pick(cfg.loss_ct, a["loss"]),
                "levies": pick(cfg.levies_ct, t.get("levies", 0.0)),
-               "windows": {k: t[k] for k in ("snap", "winap") if t.get(k)}, "source": t.get("source")}
+               "windows": {k: t[k] for k in ("snap", "winap") if t.get(k)}, "source": t.get("source"),
+               "community_reduction": t.get("community_reduction") or {}}
         if new:
             f = a["final"]
             out.update(lp_low=pick(cfg.lp_low_ct, f["lp_low"]), lp_high=pick(cfg.lp_high_ct, f["lp_high"]),
@@ -217,6 +220,23 @@ class GridFeeService:
         if not cfg.snap:
             out["ap_low"] = out["ap"]
         return out
+
+    @staticmethod
+    def community_scope(kind: str, scope: str = "auto") -> str:
+        if scope and scope != "auto":
+            return scope
+        return {"eeg_local": "local", "eeg_regional": "regional"}.get(kind, "none")
+
+    def community_saving_ct(self, day: date, kind: str, scope: str = "auto", cfg=None) -> float | None:
+        """Ersparnis je kWh aus einer Energiegemeinschaft (brutto): reduzierter Netznutzungs-Arbeitspreis (EEG lokal
+        57 % / regional 28 % bis 2026, ab 2027 lokal 49 % / regional 22 % für alle Formen) und bei EEG die
+        entfallenden Abgaben (Elektrizitätsabgabe, Erneuerbaren-Förderbeiträge). Netzverlust wird nicht reduziert."""
+        tf = self.tariff(day, cfg)
+        if tf is None:
+            return None
+        pct = float(tf["community_reduction"].get(self.community_scope(kind, scope), 0))
+        levy = tf["levies"] if kind in ("eeg_local", "eeg_regional") else 0.0
+        return (tf["ap"] * pct / 100 + levy) * (1 + tf["vat_pct"] / 100)
 
     def kwh_ct(self, ts: float) -> float | None:
         """Netzentgelte + Abgaben je kWh brutto zum Zeitpunkt ts (Arbeitspreis bzw. Nieder-Arbeitspreis in
@@ -292,14 +312,34 @@ class GridFeeService:
                           "energy_eur": round(ap * vat / 100, 2), "power_eur": round(lp * vat / 100, 2),
                           "loss_eur": round(loss * vat / 100, 2), "meter_eur": round(tf["meter_fee_ct"] * vat / 100, 2),
                           "total_eur": round(net * vat / 100, 2)}
+        # Bezug aus Energiegemeinschaften: reduzierter Arbeitspreis bzw. entfallende Abgaben (rückwirkend, sobald die
+        # Monatswerte der Gemeinschaft vorliegen)
+        eg_kwh = eg_eur = 0.0
+        pending = []
+        for c in self.communities_fn() or []:
+            if c.from_date > (me - timedelta(days=1)).isoformat() or (c.to_date and c.to_date < ms.isoformat()):
+                continue
+            m = next((x for x in c.months if x.month == res["month"]), None)
+            if m is None:
+                pending.append(c.name)
+                continue
+            own = c.grid_saving_ct or None
+            ct = own if own is not None else self.community_saving_ct(ms, c.kind, c.grid_scope, cfg)
+            eg_kwh += m.import_kwh
+            eg_eur += m.import_kwh * (ct or 0.0) / 100
+        w = res["with"]
+        w["community_kwh"] = round(eg_kwh, 2)
+        w["community_eur"] = round(eg_eur, 2)
+        w["total_eur"] = round(w["total_eur"] - eg_eur, 2)
+        res["community_pending"] = pending
         res["saving_eur"] = round(res["without"]["total_eur"] - res["with"]["total_eur"], 2)
         # Bezugspreis enthält die arbeitsabhängigen Netzentgelte schon: nur der Leistungsanteil zählt zusätzlich
         res["saving_power_eur"] = round(res["without"]["power_eur"] - res["with"]["power_eur"], 2)
         res["included"] = bool(cfg.included_in_import or self.auto_included())
         if res["included"]:
-            res["saving_extra_eur"] = round(res["without"]["power_eur"] - res["with"]["power_eur"], 2)
-        else:
-            res["saving_extra_eur"] = res["saving_eur"]
+            res["saving_extra_eur"] = res["saving_power_eur"]
+        else:   # die EEG-Reduktion zählt die Wirtschaftlichkeit bei der Gemeinschaft
+            res["saving_extra_eur"] = round(res["saving_eur"] - eg_eur, 2)
         return res
 
     def months(self, first: date, last: date, live_peak=None) -> list[dict]:

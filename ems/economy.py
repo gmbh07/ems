@@ -191,18 +191,22 @@ def plan_name(p) -> str:
     return p.label or names.get(p.kind, p.kind)
 
 
-def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_name: str) -> tuple[dict, list]:
+def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_name: str, gridfees=None,
+                      today: date | None = None) -> tuple[dict, list]:
     """Wirkung der Energiegemeinschaften je Monat (in €) und Zusammenfassung je Gemeinschaft.
     Einspeisung an die Gemeinschaft wird mit deren Vergütung statt mit dem Einspeisetarif bewertet; Bezug aus der
     Gemeinschaft ersetzt den Energiepreis des Lieferanten (zzgl. Netzentgelt-Ersparnis) und kostet den
-    Gemeinschaftspreis."""
+    Gemeinschaftspreis. Die Netzentgelt-Ersparnis je kWh kommt – ohne eigenen Wert – automatisch aus den
+    Netzentgelten des Monats. Monate, für die die Gemeinschaft noch keine Werte geliefert hat, stehen in „pending“
+    und werden neu gerechnet, sobald die Werte (auch verspätet) eintreffen."""
     tz = ZoneInfo(tz_name)
     per: dict[str, float] = {}
     summary = []
     for c in cfg.communities:
         tot = {"name": c.name, "kind": c.kind, "from_date": c.from_date, "to_date": c.to_date, "import_kwh": 0.0,
                "export_kwh": 0.0, "paid": 0.0, "received": 0.0, "zero_kwh": 0.0, "zero_income": 0.0, "effect": 0.0,
-               "months": len(c.months)}
+               "months": len(c.months), "grid_saving": 0.0, "grid_saving_auto": not c.grid_saving_ct,
+               "pending": community_pending(c, today) if today else []}
         for m in c.months:
             b = buckets.get(m.month, {})
             mid = datetime(int(m.month[:4]), int(m.month[5:7]), 15, 12, tzinfo=tz).timestamp()
@@ -219,8 +223,13 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             received, paid = community_amounts(c, m)
             zp = zero_price(c, m.month)
             zero_income = m.export_free_kwh * zp.ct / 100 if zp else 0.0      # vom Empfänger bezahlt
+            gs = c.grid_saving_ct or None
+            if gs is None and gridfees is not None and hasattr(gridfees, "community_saving_ct"):
+                gs = gridfees.community_saving_ct(date(int(m.month[:4]), int(m.month[5:7]), 1), c.kind, c.grid_scope)
+            grid_saving = m.import_kwh * (gs or 0.0) / 100
+            tot["grid_saving"] += grid_saving
             eff = (received + zero_income - m.export_kwh * plan_exp) + \
-                (m.import_kwh * (energy + c.grid_saving_ct / 100) - paid)
+                (m.import_kwh * energy + grid_saving - paid)
             per[m.month] = per.get(m.month, 0.0) + eff
             tot["import_kwh"] += m.import_kwh
             tot["export_kwh"] += m.export_kwh
@@ -231,6 +240,19 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             tot["effect"] += eff
         summary.append({k: round(v, 2) if isinstance(v, float) else v for k, v in tot.items()})
     return per, summary
+
+
+def community_pending(c, today: date) -> list[str]:
+    """Abgeschlossene Monate der Mitgliedschaft (letzte 12), für die noch keine Werte der Gemeinschaft vorliegen."""
+    have = {m.month for m in c.months}
+    out = []
+    m = today.replace(day=1)
+    for _ in range(12):
+        m = (m - timedelta(days=1)).replace(day=1)
+        k = m.strftime("%Y-%m")
+        if c.from_date[:7] <= k and (c.to_date is None or c.to_date[:7] >= k) and k not in have:
+            out.append(k)
+    return sorted(out)
 
 
 def community_amounts(c, m) -> tuple[float, float]:
@@ -368,7 +390,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
             buckets[b["t"]] = b
         measured_total = _benefit(rep.get("costs"))
     # Energiegemeinschaften: Einspeisung und Bezug teilen sich auf Gemeinschaften und Tarif (Rest) auf
-    eg_month, eg_summary = community_effects(cfg, buckets, price, tz_name)
+    eg_month, eg_summary = community_effects(cfg, buckets, price, tz_name, gridfees, today)
     for k, v in eg_month.items():
         if k in measured or (date.fromisoformat(k + "-01") <= today and k >= m0.strftime("%Y-%m")):
             measured[k] = measured.get(k, 0.0) + v
@@ -390,6 +412,10 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
     hints = []
     if not cfg.export_tariffs and not cfg.export_actual:
         hints.append("Kein Einspeisetarif eingetragen – eingespeiste Energie wird mit 0 ct/kWh bewertet.")
+    for c in eg_summary:
+        if c["pending"]:
+            hints.append(f"{c['name']}: noch keine Werte für {', '.join(c['pending'])} – diese Monate werden automatisch "
+                         "nachgerechnet, sobald die Gemeinschaft sie liefert (bis dahin zählt der ganze Bezug zum Tarif).")
     for p in cfg.import_tariffs:
         if p.grid_auto and p.kind in ("url", "spot") and p.add_ct >= 5:
             hints.append(f"Bezugstarif {p.label or p.from_date}: Netzentgelte werden automatisch addiert, der Aufschlag "
@@ -455,7 +481,8 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         months.append({"t": key, "ts": int(ts(ms)), "invest": round(inv, 2), "benefit": round(ben, 2),
                        "projected": round(proj, 2), "costs": round(cost, 2), "net": round(net, 2),
                        "cum": round(cum, 2), "cum_invest": round(cum_inv, 2),
-                       "cum_return": round(cum_ben - cum_cost, 2), "future": ms > cur_m})
+                       "cum_return": round(cum_ben - cum_cost, 2), "future": ms > cur_m,
+                       "pending": [c["name"] for c in eg_summary if key in c["pending"]]})
 
     # Amortisation: ab wann bleibt der Saldo dauerhaft ≥ 0?
     payback = None

@@ -141,3 +141,34 @@ def test_import_tariff_with_automatic_grid_fees(db):
     plan.grid_auto = False
     fn = tariff_price(cfg, price, TZ, None, Fees().kwh_ct)
     assert fn("grid_import", ts("2026-10-15", 12)) == 25.0
+
+
+def test_community_grid_saving_automatic_and_pending_months(db):
+    from ems.config import CommunityMonth, EnergyCommunity
+
+    class Fees:
+        def months(self, first, last):
+            return []
+
+        def community_saving_ct(self, day, kind, scope="auto"):
+            return 3.8 if kind == "eeg_regional" else 0.0
+    eg = EnergyCommunity(name="EEG", kind="eeg_regional", from_date="2026-09-01", import_ct=10.0,
+                         months=[CommunityMonth(month="2026-09", import_kwh=100.0)])
+    base = [Investment(date="2025-12-01", label="PV", category="pv", amount=8000)]
+    cfg = EconomyConfig(investments=base, export_prices=FEED, communities=[eg])
+    now = ts("2026-12-17", 13)
+    r = calculate(db, cfg, price, TZ, now, Fees())
+    c = r["communities"][0]
+    assert c["grid_saving"] == pytest.approx(3.8) and c["grid_saving_auto"]
+    assert c["pending"] == ["2026-10", "2026-11"]
+    assert any("2026-10, 2026-11" in h for h in r["hints"])
+    assert next(m for m in r["months"] if m["t"] == "2026-10")["pending"] == ["EEG"]
+    # verspätete Werte: Monat wird beim nächsten Aufruf mitgerechnet
+    before = r["measured_benefit"]
+    eg.months.append(CommunityMonth(month="2026-10", import_kwh=50.0))
+    r2 = calculate(db, cfg, price, TZ, now, Fees())
+    assert r2["communities"][0]["pending"] == ["2026-11"]
+    assert r2["measured_benefit"] == pytest.approx(before + 50 * (0.30 + 0.038 - 0.10), abs=0.02)
+    # eigener Wert hat Vorrang
+    eg.grid_saving_ct = 1.0
+    assert calculate(db, cfg, price, TZ, now, Fees())["communities"][0]["grid_saving"] == pytest.approx(1.5)

@@ -103,6 +103,7 @@ class EmsApp:
         from .gridfees import GridFeeService
         self.gridfees = GridFeeService(self.db, lambda: self.cfg.grid_fees, lambda: self.cfg.site.timezone)
         self.prices.grid_fn = self.gridfees.kwh_ct
+        self.gridfees.communities_fn = lambda: self.cfg.economy.communities
         self.gridfees.auto_included = lambda: (self.cfg.prices.grid_import.grid_auto or any(
             p.grid_auto for p in self.cfg.economy.import_tariffs))
         self.ctrl.quarter.on_complete = self._quarter_done

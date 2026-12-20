@@ -269,11 +269,12 @@ class EgInfoService:
                     contracts = await cl.contracts()
                     portal = communities_of(contracts)
                     c2c = {m: cid for cid, p in portal.items() for m in p["contracts"]}
-                    # Tageswerte je Monat: beim ersten Mal ab Beitritt (höchstens 3 Jahre), danach die letzten 3 Monate
+                    # Tageswerte je Monat: beim ersten Mal ab Beitritt (höchstens 3 Jahre), danach die letzten 4 Monate
+                    # (Werte kommen verzögert bzw. werden vom Netzbetreiber nachträglich korrigiert)
                     first = min((p["from"].astimezone(tz).date() for p in portal.values() if p["from"]), default=today)
                     have = self._get("synced_once")
                     s = max(first, today.replace(day=1) - timedelta(days=3 * 365)) if not have else \
-                        (today.replace(day=1) - timedelta(days=62)).replace(day=1)
+                        (today.replace(day=1) - timedelta(days=100)).replace(day=1)
                     s = s.replace(day=1)
                     rows: list[dict] = []
                     while s <= today and c2c:

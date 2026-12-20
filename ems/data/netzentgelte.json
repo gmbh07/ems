@@ -1,5 +1,5 @@
 {
- "version": "2027-entwurf-20261029-b",
+ "version": "2027-entwurf-20261029-c",
  "status": "Entwurf",
  "source": "SNE-T-V 2027, Begutachtungsentwurf der E-Control vom 29.10.2026 (Netzebene 7, § 5 und § 11); Übergangszeiträume: Entwurf der Novelle der SNE-G-V (§ 6 Abs. 3a); Struktur: SNE-G-V, BGBl. II Nr. 299/2026",
  "valid_from": "2027-01-01",
@@ -377,6 +377,10 @@
      "loss": 0.53,
      "flat_year": 4800
     }
+   },
+   "community_reduction": {
+    "local": 57,
+    "regional": 28
    }
   },
   {
@@ -480,7 +484,17 @@
      "loss": 0.401,
      "flat_year": 5400
     }
+   },
+   "community_reduction": {
+    "local": 57,
+    "regional": 28
    }
   }
- ]
+ ],
+ "community_reduction": {
+  "local": 49,
+  "regional": 22,
+  "site": 100
+ },
+ "community_note": "Reduktion des Netznutzungs-Arbeitspreises bei gemeinsamer Energienutzung (Entwurf SNT-V 2027 § 9), für alle Formen inkl. BEG"
 }

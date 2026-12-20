@@ -196,3 +196,34 @@ def test_prices_add_grid_fees_automatically():
     assert ps.price("grid_import", t) == pytest.approx(base + 11.851, abs=0.001)
     assert ps.price("grid_export", t) == ps.price("grid_export", t)        # Einspeisung unverändert
     assert ps.grid_part(t) == pytest.approx(11.851, abs=0.001)
+
+
+def test_community_grid_saving_by_scope_and_year():
+    """EEG-Reduktion: bis 2026 lokal 57 % / regional 28 % + entfallende Abgaben, ab 2027 lokal 49 % / regional 22 %."""
+    s, _, _ = service()
+    reg26 = s.community_saving_ct(date(2026, 10, 1), "eeg_regional")
+    assert reg26 == pytest.approx((8.82 * 0.28 + 0.72) * 1.2)              # wie Rechnung: 8,82 → 6,35 ct
+    assert s.community_saving_ct(date(2026, 10, 1), "eeg_local") == pytest.approx((8.82 * 0.57 + 0.72) * 1.2)
+    assert s.community_saving_ct(date(2026, 10, 1), "beg") == 0
+    assert s.community_saving_ct(date(2027, 3, 1), "eeg_local") == pytest.approx((8.31 * 0.49 + 0.72) * 1.2)
+    assert s.community_saving_ct(date(2027, 3, 1), "beg", "regional") == pytest.approx(8.31 * 0.22 * 1.2)
+
+
+def test_month_corrected_when_community_data_arrives_late():
+    from ems.config import CommunityMonth, EnergyCommunity
+    s, db, c = service()
+    tz = ZoneInfo(TZ)
+    h = int(datetime(2026, 10, 10, 12, tzinfo=tz).timestamp())
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", [("site:grid_import", h, 15000),
+                                                                       ("site:home", h, 30000)])
+    eg = EnergyCommunity(name="EEG", kind="eeg_regional", from_date="2026-01-01")
+    s.communities_fn = lambda: [eg]
+    m1 = s.month(date(2026, 10, 1))
+    assert m1["community_pending"] == ["EEG"] and m1["with"]["community_eur"] == 0
+    eg.months.append(CommunityMonth(month="2026-10", import_kwh=6.33))      # Werte kommen später
+    m2 = s.month(date(2026, 10, 1))
+    assert m2["community_pending"] == [] and m2["with"]["community_kwh"] == 6.33
+    assert m2["with"]["community_eur"] == pytest.approx(6.33 * (8.82 * 0.28 + 0.72) * 1.2 / 100, abs=0.01)
+    assert m2["with"]["total_eur"] < m1["with"]["total_eur"]
+    # Die EEG-Reduktion zählt die Wirtschaftlichkeit bei der Gemeinschaft, nicht doppelt hier
+    assert m2["saving_extra_eur"] == pytest.approx(m1["saving_extra_eur"], abs=0.01)
