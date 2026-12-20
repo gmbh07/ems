@@ -10,6 +10,10 @@ Ablauf pro Zyklus:
      Dann Aufteilung auf alle steuerbaren Wechselrichter
   5. Schreiben (mit Totband und zyklischem Auffrischen)
 
+Netzbetreibervorgaben (control/gridop.py, digitale Eingänge) haben, wenn eingeschaltet, immer die höchste
+Priorität: Wirkleistungs- und Bezugsgrenze werden zuletzt angewendet und von nichts anderem gelockert,
+die Verbrauchersperre überschreibt Überschussregelung, Lastmanagement und Logik.
+
 Steuerbare Verbraucher (Wallboxen, Heizstäbe, Schalter) und das Lastmanagement je Zähler werden in
 control/flex.py berechnet, bevor Batterie und PV geregelt werden. Ihre erwartete Leistungsänderung
 fließt in beide Regelkreise ein.
@@ -23,7 +27,8 @@ import time
 from ..config import Config
 from ..device import Device
 from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv
-from .flex import FlexController, FlexResult
+from .flex import CONTROL_OF, FLEX_KINDS, FlexController, FlexResult
+from .gridop import GridOperator
 from ..tariff import Tariff
 
 log = logging.getLogger(__name__)
@@ -99,6 +104,9 @@ class Controller:
         from .peak import QuarterMeter
         self.quarter = QuarterMeter(tz=cfg.site.timezone)   # Viertelstunden-Bezug (Netzentgelt, Peak Shaving)
         self.import_limit_w: float | None = None              # in diesem Zyklus erlaubter Bezug (Peak Shaving)
+        self.gridop = GridOperator()                          # Netzbetreibervorgaben (höchste Priorität)
+        self.grid_limit: dict | None = None                   # aktive Netzbetreibervorgabe in diesem Zyklus
+        self.on_grid_violation = None                         # Meldung: Vorgabe wird nicht eingehalten
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -129,7 +137,13 @@ class Controller:
         self.site = self._site_values()
         self.quarter.tz = self.cfg.site.timezone
         self.quarter.update(self.site.get("grid_power"), self.site.get("load_power"))
+        self.grid_limit = self._grid_operator()
         self.import_limit_w = self._import_limit()
+        gl = self.grid_limit
+        if gl and gl.get("import_w") is not None:
+            own = self.import_limit_w
+            self.import_limit_w = float(gl["import_w"]) if own is None else min(own, float(gl["import_w"]))
+            self.targets["import_limit_w"] = round(self.import_limit_w)
         bc0 = self.cfg.battery_control
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
@@ -145,6 +159,7 @@ class Controller:
                 logic_targets = self.logic.evaluate()
             except Exception:
                 log.exception("Fehler in der Logik")
+        self._grid_block(logic_targets)
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
         mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
@@ -180,6 +195,7 @@ class Controller:
                 if d is not None:
                     jobs.append(d.release_all())
         await asyncio.gather(*jobs)
+        self._grid_check()
         self.cycle_count += 1
         now = time.monotonic()
         dt = 0.0 if self._last_cycle_ts is None else now - self._last_cycle_ts
@@ -233,6 +249,124 @@ class Controller:
             "devices_total": len(self.devices),
             "timestamp": time.time(),
         }
+
+    # ------------------------------------------------------------------ Netzbetreibervorgaben
+    def read_source(self, src: str):
+        """EMS-Wert für einen digitalen Eingang: dev:<messreihe>:<wert>|online, site:<wert>, blk:<id>[.<ausgang>],
+        logic:<id>. None = nicht lesbar (Gerät offline, Wert fehlt)."""
+        if src.startswith("dev:"):
+            parts = src.split(":", 2)
+            if len(parts) != 3:
+                return None
+            d = next((x for x in self.devices if x.series_id == parts[1]), None)
+            if d is None:
+                return None
+            if parts[2] == "online":
+                return 1 if d.state.online else 0
+            return d.v(parts[2]) if d.state.online else None
+        if src.startswith("site:"):
+            return self.site.get(src[5:])
+        if self.logic is not None and src.startswith(("blk:", "logic:")):
+            key = "blk:" + src.split(":", 1)[1]
+            return self.logic.values.get(key if "." in key else key + ".out")
+        return None
+
+    def grid_rated_w(self) -> float | None:
+        """Bezugsgröße für %-Vorgaben: eingestellte Anlagenleistung oder Summe der Wechselrichter."""
+        go = self.cfg.grid_operator
+        if go.rated_w:
+            return float(go.rated_w)
+        total = sum(d.rated_power or 0 for d in self.devices if d.kind in ("inverter", "hybrid"))
+        return float(total) or None
+
+    def _grid_operator(self) -> dict | None:
+        go = self.cfg.grid_operator
+        active = self.gridop.evaluate(go, self.read_source, self.grid_rated_w())
+        if active is None or active.get("free"):
+            self.targets.pop("grid_operator_w", None)
+            return None
+        self.targets["grid_operator_w"] = None if active["limit_w"] is None else round(active["limit_w"])
+        return active
+
+    def _grid_export_limit(self) -> float | None:
+        gl = self.grid_limit
+        if gl and gl.get("limit_w") is not None and gl.get("target") == "feed_in":
+            return float(gl["limit_w"])
+        return None
+
+    def _grid_block(self, logic_targets: dict) -> None:
+        """Verbrauchersperre: überschreibt Überschussverteilung, Lastmanagement und Logik-Bausteine."""
+        gl = self.grid_limit
+        if not gl or not gl.get("block_loads"):
+            return
+        only = set(self.cfg.grid_operator.block_devices)
+        label = f"Netzbetreiber: gesperrt ({gl['label']})"
+
+        def params(d):
+            c = CONTROL_OF[d.kind]
+            if c == "charge":
+                return c, {"enabled": False, "amps": d.cfg.loadpoint.min_current, "phases": 0}
+            if c == "power":
+                return c, {"watts": 0, "stage": 0}
+            if c == "switch":
+                return c, {"on": False}
+            return c, {"state": 1}
+
+        planned = set()
+        for p in self.flex.plans:
+            if only and p.device.id not in only:
+                continue
+            planned.add(p.device.id)
+            c, prm = params(p.device)
+            if c == "charge" and p.params:
+                prm["phases"] = p.params.get("phases", 0)
+            before = p.planned_w if (p.params is not None or p.planned_w != p.current_w) else p.current_w
+            p.control, p.params, p.note = c, prm, label
+            p.planned_w = 0.0 if c != "sg_ready" else min(p.current_w, p.planned_w)
+            self.flex.delta_w += p.planned_w - before
+            p.device.flex = {**(p.device.flex or {}), "planned_w": round(p.planned_w), "note": label}
+        for d in self.devices:
+            if (d.kind not in FLEX_KINDS or d.id in planned or (only and d.id not in only)
+                    or not d.state.online or not d.cfg.control.active or not d.can(CONTROL_OF[d.kind])):
+                continue
+            logic_targets[d.id] = params(d)          # auch von der Logik gesteuerte Geräte sperren
+            d.flex = {**(d.flex or {}), "note": label}
+
+    def _grid_check(self) -> None:
+        """Wird die Vorgabe eingehalten? Einspeisung bzw. Erzeugung gegen die Grenze prüfen."""
+        gl = self.grid_limit
+        if not gl or gl.get("limit_w") is None:
+            self.gridop.check(None, None, None, 0)
+            return
+        if gl["target"] == "feed_in":
+            grid = self.site.get("grid_power")
+            measured = None if grid is None else -grid
+        else:
+            measured = self.site.get("inverter_ac_power")
+        rated = self.grid_rated_w()
+        if self.gridop.check(measured, gl["limit_w"], rated, self.cfg.grid_operator.check_s) and self.on_grid_violation:
+            try:
+                self.on_grid_violation(gl, measured)
+            except Exception:                            # noqa: BLE001
+                log.exception("Meldung Netzbetreibervorgabe")
+
+    def grid_status(self) -> dict:
+        st = self.gridop.status(self.cfg.grid_operator)
+        st["rated_w"] = self.grid_rated_w()
+        st["controllable"] = [d.name for d in self.devices if d.can_limit_pv]
+        st["pv_limit_w"] = self.targets.get("pv_limit_total_w")
+        gl = self.grid_limit
+        warn = []
+        if gl and gl.get("limit_w") is not None and not st["controllable"]:
+            warn.append("Kein steuerbarer Wechselrichter – die Wirkleistungsgrenze kann nicht umgesetzt werden "
+                        "(Gerät: Regelung und PV-Begrenzung freigeben)")
+        if gl and gl.get("limit_w") is not None and gl["target"] == "feed_in" and self.site.get("grid_power") is None:
+            warn.append("Netzleistung unbekannt – Erzeugung wird auf die Einspeisegrenze begrenzt")
+        if gl and gl.get("no_rated"):
+            warn.append("Anlagenleistung unbekannt – die %-Vorgabe kann nicht umgerechnet werden. Bitte die "
+                        "Anlagenleistung eintragen oder die Nennleistung der Wechselrichter angeben.")
+        st["warnings"] = warn
+        return st
 
     # ------------------------------------------------------------------ Peak Shaving
     def _import_limit(self) -> float | None:
@@ -483,6 +617,14 @@ class Controller:
         if block_discharge and total < 0:
             total = 0.0                 # Hausspeicher nicht in das Elektroauto entladen (buffer_soc)
 
+        # Netzbetreibervorgabe (Einspeisung): Speicher darf nicht über die Grenze ins Netz entladen;
+        # ohne steuerbare Wechselrichter nimmt er zusätzlich Überschuss auf
+        go_export = self._grid_export_limit()
+        if go_export is not None and grid is not None:
+            over = -(grid + (total - actual)) - go_export
+            if over > 0:
+                total += over if not any(d.can_limit_pv for d in self.devices) else min(over, max(0.0, -total))
+
         units = [BatteryUnit(d.id, d.v("battery_soc"), d.cfg.battery.min_soc, d.cfg.battery.max_soc,
                              d.max_charge, d.max_discharge) for d in ctrl]
         alloc = allocate_battery(total, units, bc.balance_soc)
@@ -502,7 +644,8 @@ class Controller:
         ctrl = [d for d in self.devices if d.can_limit_pv]
         all_pv = [d for d in self.devices if "pv_limit" in d.driver.capabilities and d.cfg.control.pv_limit]
         release = {d.id: None for d in all_pv}
-        if pc.mode == "off" or not ctrl:
+        gl = self.grid_limit if self.grid_limit and self.grid_limit.get("limit_w") is not None else None
+        if (pc.mode == "off" and gl is None) or not ctrl:
             self.targets["pv_limit_total_w"] = None
             self._last_pv_total = None
             return release
@@ -539,17 +682,23 @@ class Controller:
                 limits.append(fs)
                 log.warning("Netzleistung unbekannt – PV-Failsafe-Grenze %s W aktiv", fs)
             else:
-                predicted = grid + batt_delta
-                actual = sum(d.pv_basis for d in ctrl)
-                headroom = predicted + max_export   # > 0: mehr Einspeisung erlaubt
-                # Freie Ladeleistung der Speicher als Zusatz-Spielraum (in Schritten), sonst blockieren sich
-                # Batterie (hält Netz auf 0) und PV-Regelung (sieht keinen Spielraum) gegenseitig
-                headroom += min(self._batt_charge_reserve, pc.ramp_up_w)
-                # Entlädt der Speicher, während PV abgeregelt ist, soll PV die Entladung ersetzen
-                batt_now = self.site.get("battery_power") or 0.0
-                headroom += max(0.0, -(batt_now + batt_delta))
-                # Verbraucher bekommen abgeregelte PV über die Überschussschätzung (flex.py, _curtailed)
-                limits.append(actual + pc.gain * headroom)
+                limits.append(self._export_cap(ctrl, batt_delta, max_export))
+
+        # Netzbetreibervorgabe: höchste Priorität, als zusätzliche Obergrenze (min) – nichts kann sie lockern
+        if gl is not None:
+            ctrl_ids = {d.id for d in ctrl}
+            uncontrolled = sum(d.pv_basis for d in self.devices
+                               if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids)
+            gen_cap = max(0.0, gl["limit_w"] - uncontrolled)
+            if gl["target"] == "feed_in" and self.site.get("grid_power") is not None:
+                go_cap = min(self._export_cap(ctrl, batt_delta, gl["limit_w"]), rated_sum or float("inf"))
+                # bei Einspeisegrenze 0 % darf trotzdem für den Eigenverbrauch erzeugt werden
+            else:
+                go_cap = gen_cap            # Erzeugung bzw. Netzleistung unbekannt (sichere Seite)
+            limits.append(go_cap)
+            self.targets["grid_operator_pv_w"] = round(go_cap, 1)
+        else:
+            self.targets.pop("grid_operator_pv_w", None)
 
         if not limits:
             self.targets["pv_limit_total_w"] = None
@@ -562,6 +711,21 @@ class Controller:
         self.targets["pv_limit_total_w"] = round(total, 1)
         self._last_pv_total = total
         return {**release, **alloc}
+
+    def _export_cap(self, ctrl: list[Device], batt_delta: float, max_export: float) -> float:
+        """PV-Gesamtgrenze, mit der die Einspeisung am Netzanschluss max_export nicht überschreitet."""
+        pc = self.cfg.pv_control
+        predicted = self.site.get("grid_power") + batt_delta
+        actual = sum(d.pv_basis for d in ctrl)
+        headroom = predicted + max_export   # > 0: mehr Einspeisung erlaubt
+        # Freie Ladeleistung der Speicher als Zusatz-Spielraum (in Schritten), sonst blockieren sich
+        # Batterie (hält Netz auf 0) und PV-Regelung (sieht keinen Spielraum) gegenseitig
+        headroom += min(self._batt_charge_reserve, pc.ramp_up_w)
+        # Entlädt der Speicher, während PV abgeregelt ist, soll PV die Entladung ersetzen
+        batt_now = self.site.get("battery_power") or 0.0
+        headroom += max(0.0, -(batt_now + batt_delta))
+        # Verbraucher bekommen abgeregelte PV über die Überschussschätzung (flex.py, _curtailed)
+        return actual + pc.gain * headroom
 
     # ------------------------------------------------------------------ Laufzeitänderungen
     def update_modes(self, **kw) -> None:
@@ -595,6 +759,7 @@ class Controller:
             },
             "quarter": self.quarter.status(self.site.get("grid_power")),
             "external": self.external.to_dict(self.cfg.external.timeout_s),
+            "grid_operator": self.grid_status() if self.cfg.grid_operator.enabled else None,
             "battery_note": self.battery_note,
             "forecast": self.forecast_info,
             "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,

@@ -336,6 +336,15 @@ const SETTINGS = {
     ["deadband_w", "Totband", "num", { unit: "W" }],
     ["refresh_s", "Vorgabe auffrischen alle", "num", { unit: "s" }],
   ] },
+  grid_operator: { title: "Netzbetreibervorgaben", fields: [
+    ["enabled", "Netzbetreibervorgaben aktiv (höchste Priorität)", "bool", { help: "Die Vorgabe der aktiven Stufe gilt vor allen anderen Einstellungen: Betriebsarten, externe Vorgaben, Logik und Überschussregelung können sie nicht lockern." }],
+    ["target", "Wirkleistungsgrenze gilt für", "sel", { options: [["feed_in", "Einspeisung am Netzanschluss"], ["generation", "Erzeugung der Wechselrichter"]], help: "laut Vorgabe des Netzbetreibers (Netzzugangsvertrag / TOR)" }],
+    ["rated_w", "Anlagenleistung (Bezug für %)", "num", { unit: "W", help: "leer = Summe der Nennleistungen aller Wechselrichter" }],
+    ["debounce_s", "Eingang stabil für", "num", { unit: "s", help: "kurze Schaltflanken des Rundsteuerempfängers ignorieren" }],
+    ["release_delay_s", "Lockerung erst nach", "num", { unit: "s", help: "strengere Stufen gelten sofort, Lockerungen erst nach dieser Zeit" }],
+    ["fallback", "Wenn ein Eingang nicht lesbar ist", "sel", { options: [["hold", "letzte Stufe halten"], ["stage", "Ersatzstufe aktivieren"], ["release", "freigeben (keine Einschränkung)"]] }],
+    ["check_s", "Melden, wenn Grenze überschritten länger als", "num", { unit: "s" }],
+  ] },
   battery_control: { title: "Speicher-Regelung", fields: [
     ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT)"]] }],
     ["grid_target_w", "Ziel-Netzleistung (Verschiebung)", "num", { unit: "W", show: () => false }],   // als „Netzregelpunkt“ unter Regelung → Speicher
@@ -1484,7 +1493,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 
 // ---------------------------------------------------------------- Regelung: Unterseiten
 const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
-  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"]];
+  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"], ["control-gridop", "Netzbetreiber"]];
 function ControlTabs({ active }) {
   return html`<nav class="ctabs" aria-label="Regelung">${CONTROL_TABS.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
 }
@@ -1509,6 +1518,7 @@ function Control() {
       ${tile("#/control-wallbox", "Wallboxen", W(flexDevs.filter(d => d.kind === "wallbox").reduce((a, d) => a + (d.values?.power || 0), 0)), `${flexDevs.filter(d => d.kind === "wallbox" && d.values?.status === 2).length} von ${flexDevs.filter(d => d.kind === "wallbox").length} laden`)}
       ${tile("#/control-loads", "Verbraucher", `${flexDevs.filter(d => d.flex?.mode && d.flex.mode !== "off").length} / ${flexDevs.length}`, "aktiv geregelt")}
       ${tile("#/control-logic", "Logik & Regeln", lg ? `${lg.blocks} Bausteine` : "–", lg ? (lg.enabled ? `${Object.keys(lg.controlled).length} Gerät(e) gesteuert` : "ausgeschaltet") : "")}
+      ${st?.grid_operator && tile("#/control-gridop", "Netzbetreiber", st.grid_operator.active && !st.grid_operator.active.free ? st.grid_operator.active.label : "frei", st.grid_operator.active?.limit_w != null ? `Grenze ${W(st.grid_operator.active.limit_w)}` : st.grid_operator.note || "keine Einschränkung")}
     </div>
     <div class="grid g2">${["site", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>`;
 }
@@ -1945,6 +1955,105 @@ function TemplateDialog({ devices, sources, onApply, onClose }) {
       ${tpl.ask.device && !devices.some(d => tpl.ask.device.includes(d.kind)) && html`<div class="alert warn small">Kein passendes Gerät vorhanden – zuerst unter Geräte anlegen (z. B. Shelly als „Schalter / Relais“).</div>`}
       <p class="small muted">Alle Werte lassen sich danach in den einzelnen Bausteinen anpassen. Erst „Speichern“ übernimmt die Regel.</p>`}
   </${Dialog}>`;
+}
+
+// ---------------------------------------------------------------- Regelung: Netzbetreibervorgaben (digitale Eingänge)
+const GO_WHEN = [["any", "egal"], ["on", "ein"], ["off", "aus"]];
+const GO_TEMPLATE = (n) => ({
+  inputs: Array.from({ length: n }, (_, i) => ({ source: "", label: `K${i + 1}`, invert: false })),
+  stages: n === 4 ? [
+    { label: "0 %", when: ["any", "any", "any", "on"], power_pct: 0, power_w: null, import_w: null, block_loads: false },
+    { label: "30 %", when: ["any", "any", "on", "any"], power_pct: 30, power_w: null, import_w: null, block_loads: false },
+    { label: "60 %", when: ["any", "on", "any", "any"], power_pct: 60, power_w: null, import_w: null, block_loads: false },
+    { label: "100 %", when: ["on", "any", "any", "any"], power_pct: null, power_w: null, import_w: null, block_loads: false }]
+    : [{ label: "Begrenzung", when: ["on"], power_pct: 60, power_w: null, import_w: null, block_loads: false }],
+});
+function GridOpEditor({ d, setD, sources, devices }) {
+  const inputs = d.inputs || [], stages = d.stages || [];
+  const n = inputs.length;
+  const upIn = (i, patch) => setD({ ...d, inputs: inputs.map((x, j) => j === i ? { ...x, ...patch } : x) });
+  const upSt = (i, patch) => setD({ ...d, stages: stages.map((x, j) => j === i ? { ...x, ...patch } : x) });
+  const addIn = () => setD({ ...d, inputs: [...inputs, { source: "", label: `K${n + 1}`, invert: false }], stages: stages.map(s => ({ ...s, when: [...(s.when || []), "any"] })) });
+  const delIn = (i) => setD({ ...d, inputs: inputs.filter((_, j) => j !== i), stages: stages.map(s => ({ ...s, when: (s.when || []).filter((_, j) => j !== i) })) });
+  const move = (i, dir) => { const a = [...stages]; const k = i + dir; if (k < 0 || k >= a.length) return; [a[i], a[k]] = [a[k], a[i]]; setD({ ...d, stages: a }); };
+  const num = (v) => v === "" ? null : Number(v);
+  const loads = devices.filter(x => FLEX_KIND.includes(x.kind));
+  const bd = d.block_devices || [];
+  return html`
+    <h3>Digitale Eingänge</h3>
+    ${!n && html`<div class="row small" style="margin-bottom:8px"><span class="muted">Vorlage:</span>
+      <button class="small" onClick=${() => setD({ ...d, ...GO_TEMPLATE(4) })}>Rundsteuerempfänger 4 Relais (0/30/60/100 %)</button>
+      <button class="small" onClick=${() => setD({ ...d, ...GO_TEMPLATE(1) })}>ein Kontakt</button></div>`}
+    <table class="small"><thead><tr><th>Name</th><th>Quelle (EMS-Wert)</th><th>Öffner</th><th></th></tr></thead><tbody>
+      ${inputs.map((x, i) => html`<tr>
+        <td><input aria-label="Name Eingang ${i + 1}" style="width:6em" value=${x.label} onInput=${e => upIn(i, { label: e.target.value })} /></td>
+        <td style="min-width:22em"><${SourcePicker} label=${`Quelle Eingang ${i + 1}`} value=${x.source || null} sources=${sources} onChange=${v => upIn(i, { source: typeof v === "string" ? v : "" })} /></td>
+        <td><input type="checkbox" aria-label="Öffner (offen = aktiv)" checked=${!!x.invert} onChange=${e => upIn(i, { invert: e.target.checked })} /></td>
+        <td><button class="small ghost" aria-label="Eingang entfernen" onClick=${() => delIn(i)}>✕</button></td></tr>`)}
+    </tbody></table>
+    <div class="row" style="margin:6px 0 14px"><button class="small" disabled=${n >= 8} onClick=${addIn}>+ Eingang</button>
+      <span class="small muted">Quelle: Digitaleingang eines Geräts (z. B. Modbus-Discrete-Input, Shelly-Eingang, smart1-Eingang) oder ein Logik-Baustein. Wert ≠ 0 = Kontakt geschlossen.</span></div>
+    <h3>Stufen <span class="small muted">(die erste passende gilt, passt keine: keine Einschränkung)</span></h3>
+    <div style="overflow-x:auto"><table class="small"><thead><tr><th>Name</th>${inputs.map(x => html`<th>${x.label || "?"}</th>`)}<th>Wirkleistung %</th><th>oder W</th><th>Bezug max. W</th><th>Verbraucher sperren</th><th></th></tr></thead><tbody>
+      ${stages.map((st, i) => html`<tr>
+        <td><input aria-label="Name Stufe ${i + 1}" style="width:7em" value=${st.label} onInput=${e => upSt(i, { label: e.target.value })} /></td>
+        ${inputs.map((_, j) => html`<td><select style="min-width:5.5em" aria-label=${`Stufe ${i + 1} Eingang ${j + 1}`} value=${(st.when || [])[j] || "any"} onChange=${e => { const w = [...(st.when || [])]; while (w.length < n) w.push("any"); w[j] = e.target.value; upSt(i, { when: w }); }}>${GO_WHEN.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></td>`)}
+        <td><input type="number" min="0" max="100" step="any" style="width:5em" aria-label="Wirkleistung in Prozent" value=${st.power_pct ?? ""} onInput=${e => upSt(i, { power_pct: num(e.target.value) })} /></td>
+        <td><input type="number" min="0" step="any" style="width:6em" aria-label="Wirkleistung in Watt" value=${st.power_w ?? ""} onInput=${e => upSt(i, { power_w: num(e.target.value) })} /></td>
+        <td><input type="number" min="0" step="any" style="width:6em" aria-label="Bezugsgrenze in Watt" value=${st.import_w ?? ""} onInput=${e => upSt(i, { import_w: num(e.target.value) })} /></td>
+        <td><input type="checkbox" aria-label="steuerbare Verbraucher sperren" checked=${!!st.block_loads} onChange=${e => upSt(i, { block_loads: e.target.checked })} /></td>
+        <td style="white-space:nowrap"><button class="small ghost" aria-label="nach oben" onClick=${() => move(i, -1)}>↑</button><button class="small ghost" aria-label="nach unten" onClick=${() => move(i, 1)}>↓</button><button class="small ghost" aria-label="Stufe entfernen" onClick=${() => setD({ ...d, stages: stages.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
+    </tbody></table></div>
+    ${d.fallback === "stage" && html`<label class="f"><span>Ersatzstufe, wenn ein Eingang nicht lesbar ist</span><select value=${d.fallback_stage || 0} onChange=${e => setD({ ...d, fallback_stage: Number(e.target.value) })}>${stages.map((x, i) => html`<option value=${i}>${x.label || `Stufe ${i + 1}`}</option>`)}</select></label>`}
+    <div class="row" style="margin:6px 0 14px"><button class="small" disabled=${stages.length >= 16} onClick=${() => setD({ ...d, stages: [...stages, { label: `Stufe ${stages.length + 1}`, when: inputs.map(() => "any"), power_pct: null, power_w: null, import_w: null, block_loads: false }] })}>+ Stufe</button>
+      <span class="small muted">Leere Felder = keine Grenze. Eine Stufe ohne Grenze gibt frei (z. B. „100 %“).</span></div>
+    ${stages.some(x => x.block_loads) && html`<h3>Gesperrte Verbraucher</h3>
+      <p class="small muted" style="margin-top:0">Wallboxen aus, Heizstäbe 0 W, Schalter aus, Wärmepumpe SG-Ready 1 (EVU-Sperre). Nichts gewählt = alle steuerbaren Verbraucher.</p>
+      <div class="row" style="flex-wrap:wrap">${loads.map(x => html`<label class="check small"><input type="checkbox" checked=${bd.includes(x.id)} onChange=${e => setD({ ...d, block_devices: e.target.checked ? [...bd, x.id] : bd.filter(y => y !== x.id) })} /><span>${x.name}</span></label>`)}
+        ${!loads.length && html`<span class="small muted">keine steuerbaren Verbraucher vorhanden</span>`}</div>`}`;
+}
+function GridOpStatus({ cfg }) {
+  const [st, reload] = usePoll(() => api("/api/grid_operator"), 2000);
+  const [busy, setBusy] = useState(false);
+  if (!st) return html`<div class="card"><h2>Status</h2><p class="muted">Lade …</p></div>`;
+  const a = st.active;
+  const test = async (stage, minutes) => {
+    setBusy(true);
+    try { await api("/api/grid_operator/test", { method: "POST", body: { stage, minutes } }); reload(); toast(minutes ? "Test läuft" : "Test beendet"); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  return html`<div class="card"><h2>Status</h2>
+    ${!st.enabled ? html`<p class="muted">Ausgeschaltet – es gilt keine Netzbetreibervorgabe.</p>` : html`
+      <div class="tiles">
+        <div class="tile"><div class="label">Aktive Stufe</div><div class="value">${a ? a.label : "frei"}</div><div class="sub">${st.text || (a?.free ? "keine Einschränkung" : st.note || "keine Einschränkung")}</div></div>
+        <div class="tile"><div class="label">${cfg.target === "feed_in" ? "Einspeisung erlaubt" : "Erzeugung erlaubt"}</div><div class="value">${a?.limit_w != null ? W(a.limit_w) : a?.no_rated ? "unbekannt" : "unbegrenzt"}</div><div class="sub">Anlagenleistung ${st.rated_w ? W(st.rated_w) : "unbekannt"}</div></div>
+        <div class="tile"><div class="label">PV-Vorgabe</div><div class="value">${st.pv_limit_w != null ? W(st.pv_limit_w) : "–"}</div><div class="sub">${st.controllable.length ? st.controllable.join(", ") : "kein steuerbarer Wechselrichter"}</div></div>
+      </div>
+      ${st.note && html`<p class="small">${st.note}</p>`}
+      ${st.since && html`<p class="small muted">Seit ${new Date(st.since * 1000).toLocaleString("de-AT")}</p>`}
+      ${(st.warnings || []).map(w => html`<div class="alert warn small">${w}</div>`)}
+      ${st.violation && html`<div class="alert err small">Die Grenze wird seit über ${nf0.format(cfg.check_s)} s überschritten.</div>`}
+      <h3>Eingänge</h3>
+      <table class="small"><tbody>${st.inputs.map(x => html`<tr><td>${x.label}</td><td>${x.on == null ? html`<span class="badge"><i class="dot bad"></i>nicht lesbar</span>` : html`<span class="badge"><i class=${`dot ${x.on ? "warn" : "good"}`}></i>${x.on ? "aktiv" : "inaktiv"}</span>`}</td>
+        <td class="muted">${x.raw == null ? "" : `Wert ${x.raw}`}${x.invert ? " · Öffner" : ""}</td></tr>`)}</tbody></table>
+      <h3>Inbetriebnahme</h3>
+      <p class="small muted" style="margin-top:0">Stufe für 5 Minuten erzwingen, um die Abregelung zu prüfen (wird als Ereignis protokolliert).</p>
+      <div class="row" style="flex-wrap:wrap">${(cfg.stages || []).map((x, i) => html`<button class="small" disabled=${busy} onClick=${() => test(i, 5)}>${x.label}</button>`)}
+        <button class="small" disabled=${busy} onClick=${() => test(null, 5)}>freigeben</button>
+        ${st.test_s != null && html`<button class="small primary" disabled=${busy} onClick=${() => test(null, 0)}>Test beenden (${nf0.format(st.test_s)} s)</button>`}</div>`}
+  </div>`;
+}
+function ControlGridOperator() {
+  const [s, reload] = useSettings();
+  const [srcs] = usePoll(() => api("/api/logic/sources"), 15000);
+  const [devs] = usePoll(() => api("/api/devices"), 0);
+  const sources = (Array.isArray(srcs) ? srcs : []).filter(x => /^(dev|blk|logic|site):/.test(x.source));
+  return html`<h1>Netzbetreibervorgaben</h1><${ControlTabs} active="control-gridop" />
+    <p class="muted small">Leistungsvorgaben des Netzbetreibers über digitale Eingänge, z. B. die Relais eines Rundsteuerempfängers. Ist die Funktion aktiv, hat sie immer die höchste Priorität.</p>
+    ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid">
+      <${GridOpStatus} cfg=${s.grid_operator} />
+      <${SettingsCard} section="grid_operator" data=${s.grid_operator} onSaved=${reload}
+        extra=${(d, setD) => html`<${GridOpEditor} d=${d} setD=${setD} sources=${sources} devices=${Array.isArray(devs) ? devs : (devs?.devices || [])} />`} /></div>`}`;
 }
 
 function ControlLogic({ user }) {
@@ -3393,7 +3502,7 @@ const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["economy", "Wirtschaftlichkeit", "€", Economy, false], ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
-  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
+  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
   ["colors", "Farben", "◐", Colors, true, "system"],
 ];

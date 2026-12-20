@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
-MAX_BYTES = 40 * 1024 * 1024
+MAX_BYTES = 200 * 1024 * 1024
 KEYS = {"grid_import": "Netzbezug", "grid_export": "Einspeisung", "pv": "PV-Erzeugung", "home": "Verbrauch",
         "battery_charge": "Speicher laden", "battery_discharge": "Speicher entladen"}
 UNITS = ("Wh", "kWh", "W", "kW")
@@ -47,8 +47,11 @@ def _xlsx_rows(data: bytes) -> list[list]:
         names = set(z.namelist())
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns):
-                shared.append("".join(t.text or "" for t in si.iter("{%s}t" % ns["m"])))
+            with z.open("xl/sharedStrings.xml") as f:       # schrittweise lesen (große Dateien)
+                for _ev, si in ET.iterparse(f):
+                    if si.tag == "{%s}si" % ns["m"]:
+                        shared.append("".join(t.text or "" for t in si.iter("{%s}t" % ns["m"])))
+                        si.clear()
         sheet = "xl/worksheets/sheet1.xml"
         try:          # erstes Blatt laut Arbeitsmappe
             wb = ET.fromstring(z.read("xl/workbook.xml"))
@@ -61,35 +64,44 @@ def _xlsx_rows(data: bytes) -> list[list]:
         if sheet not in names:
             raise ValueError("Excel-Datei ohne Tabellenblatt")
         rows = []
-        for r in ET.fromstring(z.read(sheet)).iter("{%s}row" % ns["m"]):
-            out: list = []
-            for c in r.findall("m:c", ns):
-                ref = c.get("r") or ""
-                col = 0
-                for ch in re.match(r"[A-Z]*", ref).group(0):
-                    col = col * 26 + ord(ch) - 64
-                col = col - 1 if col else len(out)
-                while len(out) < col:
-                    out.append(None)
-                t, v = c.get("t"), c.find("m:v", ns)
-                if t == "s" and v is not None:
-                    val = shared[int(v.text)]
-                elif t == "inlineStr":
-                    val = "".join(x.text or "" for x in c.iter("{%s}t" % ns["m"]))
-                elif v is None or v.text is None:
-                    val = None
-                elif t in ("str", "e"):
-                    val = v.text
-                elif t == "b":
-                    val = v.text == "1"
-                else:
-                    try:
-                        val = float(v.text)
-                    except ValueError:
-                        val = v.text
-                out.append(val)
-            rows.append(out)
+        row_tag = "{%s}row" % ns["m"]
+        with z.open(sheet) as f:
+            for _ev, r in ET.iterparse(f):
+                if r.tag != row_tag:
+                    continue
+                rows.append(_xlsx_row(r, ns, shared))
+                r.clear()               # Speicher sofort freigeben
         return rows
+
+
+def _xlsx_row(r, ns: dict, shared: list[str]) -> list:
+    out: list = []
+    for c in r.findall("m:c", ns):
+        ref = c.get("r") or ""
+        col = 0
+        for ch in re.match(r"[A-Z]*", ref).group(0):
+            col = col * 26 + ord(ch) - 64
+        col = col - 1 if col else len(out)
+        while len(out) < col:
+            out.append(None)
+        t, v = c.get("t"), c.find("m:v", ns)
+        if t == "s" and v is not None:
+            val = shared[int(v.text)]
+        elif t == "inlineStr":
+            val = "".join(x.text or "" for x in c.iter("{%s}t" % ns["m"]))
+        elif v is None or v.text is None:
+            val = None
+        elif t in ("str", "e"):
+            val = v.text
+        elif t == "b":
+            val = v.text == "1"
+        else:
+            try:
+                val = float(v.text)
+            except ValueError:
+                val = v.text
+        out.append(val)
+    return out
 
 
 def _csv_rows(data: bytes) -> list[list]:
@@ -101,14 +113,35 @@ def _csv_rows(data: bytes) -> list[list]:
             continue
     sample = text[:20000]
     delim = max(";,\t", key=lambda d: sample.count(d))
-    return [r for r in csv.reader(io.StringIO(text), delimiter=delim)]
+    lines = text.splitlines()
+    del text
+    rows = []
+    for r in csv.reader(lines, delimiter=delim):
+        for j, c in enumerate(r):           # Zahlen gleich umwandeln: braucht viel weniger Speicher
+            if c and _NUM_CELL.fullmatch(c):
+                v = parse_num(c)
+                if v is not None:
+                    r[j] = _Num(v)
+        rows.append(r)
+    return rows
+
+
+_NUM_CELL = re.compile(r"[-+]?\d[\d.,]*")
+
+
+class _Num(float):
+    """Zahl aus einer CSV-Zelle: nie ein Excel-Datum (parse_time), Text wie in der Datei."""
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return str(int(self)) if self.is_integer() else float.__repr__(self)
 
 
 def read_rows(data: bytes) -> list[list]:
     if not data:
         raise ValueError("Datei ist leer")
     if len(data) > MAX_BYTES:
-        raise ValueError("Datei ist zu groß (höchstens 40 MB)")
+        raise ValueError("Datei ist zu groß (höchstens 200 MB)")
     if data[:2] == b"PK":
         try:
             return _xlsx_rows(data)
@@ -128,7 +161,7 @@ _FORMATS = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%y %H:%M", "%d.%m.%Y",
 def parse_time(v) -> datetime | None:
     if isinstance(v, datetime):
         return v.replace(tzinfo=None)
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
+    if isinstance(v, (int, float)) and not isinstance(v, (bool, _Num)):
         if 20000 < v < 80000:                     # Excel-Datum (Tage seit 30.12.1899)
             return datetime(1899, 12, 30) + timedelta(days=float(v))
         return None
@@ -248,7 +281,7 @@ def _group_column(names: list[str], raw: list[tuple], skip: set[int]) -> int | N
 
 def analyse(rows: list[list]) -> dict:
     """Kopfzeile, Zeitspalte, Datenzeilen und Spaltenvorschläge finden."""
-    rows = [list(r) for r in rows if r and any(c not in (None, "") for c in r)]
+    rows = [r for r in rows if r and any(c not in (None, "") for c in r)]
     if not rows:
         raise ValueError("Keine Daten in der Datei")
     # Zeitspalte und erste Datenzeile: Spalte, in der die meisten Zeilen ein Datum enthalten
@@ -347,6 +380,11 @@ def analyse(rows: list[list]) -> dict:
                      "sample": vals[:3], "sum": round(sum(vals), 3)})
     if not cols:
         raise ValueError("Keine Spalten mit Zahlen gefunden")
+    # Speicher sparen: bis zum Import nur noch die Zahlenspalten als float behalten
+    keep = {c["index"] for c in cols}
+    for _t, r, _e in data:
+        for j in range(len(r)):
+            r[j] = parse_num(r[j]) if j in keep else None
     if long_format and not any(c["key"] for c in cols):
         cols[0]["key"] = "grid_import"         # Netzbetreiber-Export: erster Zählpunkt meist der Bezug
     end = data[-1][2] or data[-1][0] + timedelta(seconds=interval)

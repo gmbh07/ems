@@ -245,6 +245,60 @@ class ExternalConfig(BaseModel):
     fallback: Literal["hold", "release", "fixed"] = "fixed"
 
 
+# ============================================================================ Netzbetreibervorgaben
+class GridOperatorInput(BaseModel):
+    """Digitaler Eingang (z. B. Relais eines Rundsteuerempfängers) als EMS-Wert: dev:<messreihe>:<wert>,
+    blk:<baustein>[.<ausgang>], logic:<baustein> oder site:<wert>. Wert ≠ 0 = Kontakt geschlossen."""
+    source: str = Field("", max_length=200)
+    label: str = Field("", max_length=60)
+    invert: bool = False                   # Öffner: offener Kontakt = aktiv
+
+
+class GridOperatorStage(BaseModel):
+    """Stufe: passt, wenn jeder Eingang dem Muster entspricht (on/off/any). Die erste passende Stufe gilt."""
+    label: str = Field("", max_length=60)
+    when: list[Literal["on", "off", "any"]] = Field(default_factory=list)
+    power_pct: float | None = Field(None, ge=0, le=100)    # Wirkleistung in % der Anlagenleistung
+    power_w: float | None = Field(None, ge=0)              # oder als feste Grenze in W
+    import_w: float | None = Field(None, ge=0)             # Bezugsgrenze am Netzanschluss
+    block_loads: bool = False                              # steuerbare Verbraucher sperren (EVU-Sperre)
+
+
+class GridOperatorConfig(BaseModel):
+    """Leistungsvorgaben des Netzbetreibers über digitale Eingänge. Aktiv hat diese Funktion immer
+    die höchste Priorität: keine andere Vorgabe (Modus, extern, Logik, Überschuss) kann sie lockern."""
+    enabled: bool = False
+    target: Literal["feed_in", "generation"] = "feed_in"   # Grenze gilt für Einspeisung oder Erzeugung
+    rated_w: float | None = Field(None, ge=0)              # Bezugsgröße für %; leer = Summe der Wechselrichter
+    inputs: list[GridOperatorInput] = Field(default_factory=list, max_length=8)
+    stages: list[GridOperatorStage] = Field(default_factory=list, max_length=16)
+    debounce_s: float = Field(2.0, ge=0, le=60)            # Eingang muss so lange stabil sein
+    release_delay_s: float = Field(0.0, ge=0, le=3600)     # Lockerung erst nach dieser Zeit übernehmen
+    fallback: Literal["hold", "stage", "release"] = "hold"  # Eingang nicht lesbar: halten | Stufe | freigeben
+    fallback_stage: int = Field(0, ge=0)
+    block_devices: list[str] = Field(default_factory=list)  # leer = alle steuerbaren Verbraucher
+    check_s: float = Field(60.0, ge=10, le=3600)           # Meldung, wenn die Grenze so lange überschritten ist
+
+    @model_validator(mode="after")
+    def _check(self):
+        n = len(self.inputs)
+        for i, st in enumerate(self.stages):
+            if len(st.when) < n:
+                st.when = [*st.when, *(["any"] * (n - len(st.when)))]
+            elif len(st.when) > n:
+                st.when = st.when[:n]
+            if not st.label:
+                st.label = f"Stufe {i + 1}"
+        if self.enabled:
+            if not self.inputs or any(not i.source for i in self.inputs):
+                raise ValueError("Netzbetreibervorgaben: jeder Eingang braucht eine Quelle")
+            if not self.stages:
+                raise ValueError("Netzbetreibervorgaben: mindestens eine Stufe anlegen")
+        if self.fallback == "stage" and self.fallback_stage >= max(1, len(self.stages)):
+            raise ValueError("Netzbetreibervorgaben: Ersatzstufe gibt es nicht")
+        return self
+
+
 class ApiConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8080
@@ -627,6 +681,7 @@ class Config(BaseModel):
     economy: EconomyConfig = Field(default_factory=EconomyConfig)
     forecast: ForecastConfig = Field(default_factory=ForecastConfig)
     grid_fees: GridFeeConfig = Field(default_factory=GridFeeConfig)
+    grid_operator: GridOperatorConfig = Field(default_factory=GridOperatorConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -646,6 +701,7 @@ SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
     "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
+    "grid_operator": GridOperatorConfig,
 }
 
 

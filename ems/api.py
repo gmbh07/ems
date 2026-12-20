@@ -630,6 +630,30 @@ def create_app(ems: EmsApp) -> FastAPI:
                 for d in ems.devices]
         return {**lg.config(), "status": lg.status(), "devices": devs}
 
+    # ------------------------------------------------------------------ Netzbetreibervorgaben
+    @app.get("/api/grid_operator", dependencies=[Depends(viewer)])
+    def grid_operator_status():
+        st = ems.ctrl.grid_status()
+        st["text"] = ems._grid_text(st["active"]) if st["active"] else None
+        return st
+
+    @app.post("/api/grid_operator/test", dependencies=[Depends(admin)])
+    def grid_operator_test(body: dict):
+        """Inbetriebnahme: Stufe für einige Minuten erzwingen ({stage: Index|null, minutes}; minutes 0 = Ende)."""
+        go = ems.cfg.grid_operator
+        if not go.enabled:
+            raise HTTPException(409, "Netzbetreibervorgaben sind ausgeschaltet")
+        stage = body.get("stage")
+        try:
+            minutes = float(body.get("minutes", 5))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Ungültige Dauer")
+        if stage is not None and (not isinstance(stage, int) or not 0 <= stage < len(go.stages)):
+            raise HTTPException(400, "Stufe gibt es nicht")
+        minutes = max(0.0, min(60.0, minutes))
+        ems.ctrl.gridop.set_test(stage, minutes * 60)
+        return ems.ctrl.grid_status()
+
     @app.get("/api/logic", dependencies=[Depends(viewer)])
     def logic_get():
         return _logic_view()

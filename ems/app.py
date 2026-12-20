@@ -64,6 +64,8 @@ class EmsApp:
         self.alerts = Alerts(self.db, self.notifier, lambda: self.cfg.notify)
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
+        self.ctrl.gridop.on_change = self._grid_operator_changed
+        self.ctrl.on_grid_violation = self._grid_operator_violation
         from .modbus_scan import ModbusScanner
         self.discovery = Discovery(self.profile_dirs, self.db)
         self.scanner = ModbusScanner(lambda host, port: self.pool._conns.get((host, port)))
@@ -168,6 +170,35 @@ class EmsApp:
         cfg = Config.model_validate({**data, "api": self.boot.api.model_dump(), "database": self.boot.database,
                                      "profile_dirs": self.boot.profile_dirs})
         return cfg
+
+    # ------------------------------------------------------------------ Netzbetreibervorgaben
+    @staticmethod
+    def _grid_text(st: dict | None) -> str:
+        if st is None or st.get("free"):
+            return "keine Einschränkung" + (f" ({st['label']})" if st else "")
+        parts = []
+        if st.get("limit_w") is not None:
+            what = "Einspeisung" if st["target"] == "feed_in" else "Erzeugung"
+            pct = f"{st['pct']:.0f} % = " if st.get("pct") is not None else ""
+            parts.append(f"{what} höchstens {pct}{st['limit_w'] / 1000:.2f} kW")
+        if st.get("import_w") is not None:
+            parts.append(f"Bezug höchstens {st['import_w'] / 1000:.2f} kW")
+        if st.get("block_loads"):
+            parts.append("steuerbare Verbraucher gesperrt")
+        if st.get("no_rated"):
+            parts.append(f"{st['pct']:.0f} % (Anlagenleistung unbekannt)")
+        return f"{st['label']}: " + ", ".join(parts)
+
+    def _grid_operator_changed(self, old: dict | None, new: dict | None, reason: str) -> None:
+        level = "info" if new is None or new.get("free") else "warning"
+        self.alerts.event(level, "Netzbetreibervorgabe: " + self._grid_text(new),
+                          f"vorher {self._grid_text(old)} · Auslöser: {reason}", notify=level != "info")
+
+    def _grid_operator_violation(self, st: dict, measured: float | None) -> None:
+        what = "Einspeisung" if st["target"] == "feed_in" else "Erzeugung"
+        self.alerts.event("error", "Netzbetreibervorgabe wird nicht eingehalten",
+                          f"{what} {(measured or 0) / 1000:.2f} kW, erlaubt {st['limit_w'] / 1000:.2f} kW "
+                          f"({st['label']}). Steuerbare Wechselrichter und deren Regelung prüfen.")
 
     def settings(self) -> dict:
         return {s: getattr(self.cfg, s).model_dump() for s in SETTINGS_SECTIONS}

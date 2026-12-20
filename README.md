@@ -551,6 +551,22 @@ Im EMS:
 - **Was zählt in Kosten und Ersparnis**: Alles, was je kWh anfällt – Energiepreis, Netznutzung, Netzverlust, Elektrizitätsabgabe, Erneuerbaren-Förderbeiträge Arbeit/Verlust, USt. – geht über den Bezugspreis (bei Tarifseite/Börse über den „Aufschlag“) bzw. das Feld „Abgaben je kWh“ ein. Feste Monatsbeträge (Grundgebühr des Lieferanten, Messentgelt, Erneuerbaren-Förderpauschale, Förderbeitrag Leistung) sind mit und ohne Anlage gleich und ändern die Ersparnis nicht. Die Netz-Pauschale bzw. ab 2027 der Leistungspreis hängt dagegen von der höchsten Viertelstunde ab und wird hier gerechnet. Für Energiegemeinschaften gilt je kWh die Netzentgelt-Ersparnis (EEG lokal 57 %, regional 28 % des Netznutzungs-Arbeitspreises plus die dort entfallenden Abgaben; BEG keine).
 - **Wirtschaftlichkeit**: Je Monat werden die Netzentgelte mit Anlage und „ohne PV/Speicher“ (gesamter Verbrauch aus dem Netz, dessen höchste Viertelstunde) verglichen. Die Ersparnis fließt in Rückfluss und Jahresvorteil ein. Enthält der eigene Bezugspreis die Netzentgelte je kWh schon, zählt nur der Leistungsanteil zusätzlich.
 
+### Netzbetreibervorgaben (Regelung → Netzbetreiber)
+
+Leistungsvorgaben des Netzbetreibers, die über **digitale Eingänge** kommen – typisch die Relais eines Rundsteuerempfängers (0 / 30 / 60 / 100 %) oder ein einzelner Sperrkontakt. **Ist die Funktion eingeschaltet, hat sie immer die höchste Priorität**: Keine Betriebsart, keine externe Vorgabe (REST/MQTT), kein Logik-Baustein und keine Überschussregelung kann die Grenze der aktiven Stufe lockern.
+
+- **Eingänge**: Jeder EMS-Wert kann ein Eingang sein – der Digitaleingang eines Geräts (Modbus-Discrete-Input oder Coil im Geräteprofil, Shelly-/Relais-Eingang, smart1-Eingang), der Online-Status eines Geräts oder ein Logik-Baustein. Wert ≠ 0 bedeutet „Kontakt geschlossen“; „Öffner“ kehrt das um.
+- **Stufen**: Je Stufe ein Muster der Eingänge (ein / aus / egal). Die erste passende Stufe gilt, passt keine, gibt es keine Einschränkung. Vorlage „Rundsteuerempfänger 4 Relais“ legt K1 = 100 %, K2 = 60 %, K3 = 30 %, K4 = 0 % an (strengste Stufe zuerst).
+- **Vorgaben je Stufe**:
+  - *Wirkleistung* in % der Anlagenleistung oder als feste Grenze in W. Wahlweise für die **Einspeisung am Netzanschluss** (die Wechselrichter werden so abgeregelt, dass die Einspeisung die Grenze nicht übersteigt, Eigenverbrauch bleibt möglich; der Speicher entlädt nicht über die Grenze ins Netz) oder für die **Erzeugung** der Wechselrichter. Nicht steuerbare Wechselrichter werden von der erlaubten Leistung abgezogen. Ohne Netzzähler gilt die Grenze sicherheitshalber für die Erzeugung. Bezugsgröße für % ist die eingestellte Anlagenleistung, sonst die Summe der Wechselrichter-Nennleistungen.
+  - *Bezugsgrenze* am Netzanschluss: Der Speicher entlädt bzw. lädt nicht aus dem Netz, Verbraucher werden nach Priorität gedrosselt (wie beim Peak Shaving, die strengere Grenze gilt).
+  - *Verbraucher sperren* (EVU-Sperre): Wallboxen aus, Heizstäbe 0 W, Schalter aus, Wärmepumpen SG-Ready 1 – auch Geräte, die ein Logik-Baustein steuert. Auf Wunsch nur ausgewählte Verbraucher.
+- **Entprellung und Lockerung**: Ein Wechsel gilt erst, wenn die Eingänge „stabil für“ unverändert sind. Strengere Stufen gelten sofort, Lockerungen auf Wunsch erst nach einer Wartezeit.
+- **Eingang nicht lesbar** (Gerät offline): letzte Stufe halten (Standard), eine Ersatzstufe aktivieren oder freigeben.
+- **Überwachung**: Jeder Stufenwechsel wird als Ereignis protokolliert und gemeldet. Liegt die Einspeisung bzw. Erzeugung länger als die eingestellte Zeit deutlich über der Grenze, kommt eine Fehlermeldung. Fehlt ein steuerbarer Wechselrichter, weist die Seite darauf hin (Gerät: Regelung und PV-Begrenzung freigeben).
+- **Inbetriebnahme**: Unter „Status“ lässt sich jede Stufe für 5 Minuten erzwingen, um die Abregelung zu prüfen; danach gelten wieder die Eingänge.
+- **API**: `GET /api/grid_operator` (Status, Eingänge, aktive Stufe), `POST /api/grid_operator/test` `{"stage": 0, "minutes": 5}` (Admin). Einstellungen über `PUT /api/settings/grid_operator`.
+
 ### Historische Daten importieren (Energie → „Historische Daten importieren“)
 
 Ältere Werte, etwa aus **Fronius Solar.web** oder vom **Netzbetreiber**, lassen sich als Datei übernehmen, damit Statistik, Wirtschaftlichkeit und Netzentgelte auch die Zeit vor dem EMS abdecken.
@@ -560,6 +576,7 @@ Im EMS:
 - **Spalten**: Zeitspalte und Einheiten (Wh, kWh, W, kW) werden erkannt, ebenso die Spaltennamen von Solar.web (deutsch und englisch, z. B. „Energie vom Netz bezogen“, „Energie ins Netz eingespeist“, EnergyPurchased/EnergyFeedIn). Jede Zuordnung lässt sich vor dem Import ändern. Fehlt der Verbrauch, wird er aus PV + Bezug − Einspeisung (± Speicher) berechnet. Andere CSV-/Excel-Dateien mit Zeitspalte gehen genauso.
 - **Eigene Messwerte haben Vorrang**: Stunden, die das EMS schon selbst gemessen hat, werden übersprungen – außer „Auch Stunden überschreiben …“ ist angehakt.
 - **Rückgängig**: Jeder Import steht in der Liste und lässt sich wieder entfernen; überschriebene Werte werden dabei wiederhergestellt.
+- **Dateigröße**: bis 200 MB. Große Dateien brauchen beim Einlesen etwa das 13-Fache an Arbeitsspeicher (65 MB ≈ 0,9 GB); bei wenig RAM den Zeitraum in mehrere Dateien teilen.
 - Ein direkter Abruf aus Solar.web ist nicht eingebaut: Die offizielle Schnittstelle (Solar.web Query API) braucht einen eigenen, kostenpflichtigen Zugangsschlüssel von Fronius, und der Weg über den Schlüssel aus der Fronius-App ist nicht freigegeben.
 
 ### PV-Prognose (Regelung → Prognose)
