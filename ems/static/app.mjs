@@ -46,7 +46,7 @@ const METRIC = {
   battery_soc: "Ladezustand", rated_power: "Nennleistung", temperature: "Temperatur", energy_total_wh: "Zählerstand",
   energy_import_wh: "Zählerstand Bezug", energy_export_wh: "Zählerstand Einspeisung", current_l1: "Strom L1", current_l2: "Strom L2",
   current_l3: "Strom L3", voltage_l1: "Spannung L1", voltage_l2: "Spannung L2", voltage_l3: "Spannung L3", power_l1: "Leistung L1",
-  power_l2: "Leistung L2", power_l3: "Leistung L3", power_factor: "Leistungsfaktor", reactive_power: "Blindleistung", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
+  power_l2: "Leistung L2", power_l3: "Leistung L3", current_max: "Strom höchste Phase", power_factor: "Leistungsfaktor", reactive_power: "Blindleistung", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
   max_current: "Ladestrom", session_energy_wh: "Ladung (Sitzung)", max_charge_w: "max. Ladeleistung", max_discharge_w: "max. Entladeleistung",
   battery_voltage: "Speicher Spannung", battery_current: "Speicher Strom", battery_temperature: "Speicher Temperatur", battery_soh: "Speicher Gesundheit (SOH)",
   battery_capacity_wh: "Speicher Kapazität", battery_charge_wh: "Speicher geladen gesamt", battery_discharge_wh: "Speicher entladen gesamt",
@@ -56,7 +56,7 @@ const METRIC = {
 // Speicherdetails der Hybrid-Wechselrichter: eigener aufklappbarer Bereich in der Geräteansicht
 const BATT_DETAIL = ["battery_voltage", "battery_current", "battery_temperature", "battery_soh", "battery_capacity_wh",
   "battery_charge_wh", "battery_discharge_wh", "battery_cell_v_min", "battery_cell_v_max"];
-const UNIT = { max_charge_w: "W", max_discharge_w: "W", temperature: "°C", battery_temperature: "°C", battery_soh: "%", battery_voltage: "V", battery_current: "A", battery_cell_v_min: "V", battery_cell_v_max: "V", sg_state: "", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", reactive_power: "var", power_factor: "", phases: "", status: "", enabled: "" };
+const UNIT = { max_charge_w: "W", max_discharge_w: "W", temperature: "°C", battery_temperature: "°C", battery_soh: "%", battery_voltage: "V", battery_current: "A", battery_cell_v_min: "V", battery_cell_v_max: "V", sg_state: "", battery_soc: "%", soc: "%", frequency: "Hz", max_current: "A", current_max: "A", reactive_power: "var", power_factor: "", phases: "", status: "", enabled: "" };
 const fmtMetric = (k, v, unit, kind) => {
   if (v == null) return "–";
   if (typeof v !== "number") return String(v);
@@ -539,15 +539,35 @@ function LoadCard({ d, admin }) {
   </div>`;
 }
 
+const hm = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
+function LimitDaily({ l }) {
+  const [rows, setRows] = useState(null);
+  const load = async () => { try { const k = l.today.keys;
+      const [c, p] = await Promise.all([l.limit_a ? api(`/api/history/daily?key=${encodeURIComponent(k.current)}&days=31`) : [], api(`/api/history/daily?key=${encodeURIComponent(k.power)}&days=31`)]);
+      const by = {}; c.forEach(r => (by[r.date] = { ...by[r.date], date: r.date, c: r })); p.forEach(r => (by[r.date] = { ...by[r.date], date: r.date, p: r }));
+      setRows(Object.values(by).sort((a, b) => b.date.localeCompare(a.date))); } catch (e) { toast(e.message, true); } };
+  const A = (x) => x == null ? "–" : `${nf1.format(x)} A`;
+  return html`<details onToggle=${e => e.target.open && !rows && load()} style="margin-top:6px"><summary class="small">Tageswerte (Min/Max, 31 Tage)</summary>
+    ${!rows ? html`<p class="muted small">Lade …</p>` : !rows.length ? html`<p class="muted small">Noch keine Aufzeichnung.</p>` : html`<div class="scroll"><table class="small"><thead><tr><th>Tag</th>
+      ${l.limit_a && html`<th class="r">Strom min</th><th class="r">Strom max</th>`}<th class="r">Leistung min</th><th class="r">Leistung max</th></tr></thead><tbody>
+      ${rows.map(r => html`<tr><td>${fmtDate(r.date)}</td>
+        ${l.limit_a && html`<td class="r num">${A(r.c?.min)}</td><td class="r num" style=${r.c && r.c.max > l.limit_a ? "color:var(--critical-text)" : ""}>${A(r.c?.max)}${r.c ? html` <span class="muted">${hm(r.c.max_ts)}</span>` : ""}</td>`}
+        <td class="r num">${W(r.p?.min)}</td><td class="r num" style=${r.p && l.limit_w && r.p.max > l.limit_w ? "color:var(--critical-text)" : ""}>${W(r.p?.max)}${r.p ? html` <span class="muted">${hm(r.p.max_ts)}</span>` : ""}</td></tr>`)}</tbody></table></div>
+      <p class="muted small">Min/Max aus den einzelnen Messungen (Regelzyklus); Uhrzeit = 5-Minuten-Intervall des Höchstwerts. Verlauf: Verlauf → ${l.name}.</p>`}</details>`;
+}
+
 function LimitRow({ l, dev }) {
   if (l.state === "offline") return html`<p>${l.name}: <span class="muted">Zähler offline – keine Lastbegrenzung möglich</span></p>`;
   const rows = [];
-  if (l.limit_w) rows.push(["Leistung", l.power, l.limit_w, W]);
-  if (l.limit_a && dev) { const i = Math.max(...[1, 2, 3].map(k => dev.values[`current_l${k}`] ?? 0)); rows.push(["Strom (höchste Phase)", i, l.limit_a, (x) => `${nf1.format(x)} A`]); }
+  const t = l.today || {};
+  if (l.limit_w) rows.push(["Leistung", l.power, l.limit_w, W, t.power]);
+  if (l.limit_a && dev) { const i = Math.max(...[1, 2, 3].map(k => dev.values[`current_l${k}`] ?? 0)); rows.push(["Strom (höchste Phase)", i, l.limit_a, (x) => `${nf1.format(x)} A`, t.current]); }
   return html`<div style="margin-bottom:12px"><div class="row" style="justify-content:space-between"><strong>${l.name}</strong>
     ${l.limiting ? html`<span class="badge"><i class="dot warn"></i>begrenzt Verbraucher</span>` : html`<span class="badge"><i class="dot good"></i>innerhalb der Grenze</span>`}</div>
-    ${rows.map(([n, v, lim, f]) => html`<div class="small muted" style="margin-top:6px">${n}: ${f(v)} von ${f(lim)}</div>
-      <div class=${`meter ${v > lim ? "over" : ""}`} role="meter" aria-valuenow=${v} aria-valuemax=${lim}><div style=${`width:${Math.min(100, Math.max(0, 100 * v / lim))}%`}></div></div>`)}</div>`;
+    ${rows.map(([n, v, lim, f, ex]) => html`<div class="small muted" style="margin-top:6px">${n}: ${f(v)} von ${f(lim)}</div>
+      <div class=${`meter ${v > lim ? "over" : ""}`} role="meter" aria-valuenow=${v} aria-valuemax=${lim}><div style=${`width:${Math.min(100, Math.max(0, 100 * v / lim))}%`}></div></div>
+      <div class="small muted" style="margin-top:3px">Heute: ${ex ? html`min ${f(ex.min)} <span aria-hidden="true">·</span> max <strong style=${ex.max > lim ? "color:var(--critical-text)" : ""}>${f(ex.max)}</strong> um ${hm(ex.max_ts)}` : "noch keine Aufzeichnung"}</div>`)}
+    ${t.keys && html`<${LimitDaily} l=${l} />`}</div>`;
 }
 
 function Energy() {

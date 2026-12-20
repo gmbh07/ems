@@ -335,6 +335,12 @@ alle, laden so viele wie möglich – bereits ladende behalten Vorrang, sonst di
 Überschuss, zwei Autos mit gleicher Priorität → je 8 A dreiphasig. Beim Lastmanagement wird umgekehrt zuerst die
 niedrigste Priorität gedrosselt (bis zum Mindeststrom) und dann abgeschaltet.
 
+**Lastmanagement – Min/Max je Tag:** Unter jeder Grenze (Strom höchste Phase, Leistung) stehen Minimum und Maximum des
+heutigen Tages mit Uhrzeit des Höchstwerts; „Tageswerte“ zeigt die letzten 31 Tage, Überschreitungen der Grenze sind
+rot. Aufgezeichnet werden dafür bei Zählern die Ströme und Leistungen je Phase sowie der höchste Phasenstrom, bei
+Hybrid-Wechselrichtern die Speicher- und Netzleistung je Gerät – im Verlauf mit Minimum und Maximum je 5 Minuten,
+z. B. um kurze Netzbezugsspitzen eines Speichers zu finden.
+
 ### Fahrzeuge & Ladekarten (Geräte → Fahrzeuge & Ladekarten)
 
 - **Fahrzeugprofile:** Name, Kennzeichen, Akkukapazität und wie geladen wird: Lademodus, Priorität, Mindest- und

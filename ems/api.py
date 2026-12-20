@@ -254,6 +254,22 @@ def create_app(ems: EmsApp) -> FastAPI:
         names = {b["id"]: b["name"] for b in ems.logic.blocks}
         st["logic"] = {"enabled": ems.logic.enabled, "blocks": len(ems.logic.blocks),
                        "controlled": {dev: names.get(bid, bid) for dev, bid in ems.logic.controlled.items()}}
+        limits = (st.get("flex") or {}).get("limits") or {}
+        if limits:
+            # Lastmanagement: Minimum/Maximum des heutigen Tages (Strom höchste Phase, Leistung)
+            try:
+                tz = ZoneInfo(ems.cfg.site.timezone)
+            except Exception:
+                tz = None
+            day = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            by_id = {d.id: d for d in ems.devices}
+            for mid, lim in limits.items():
+                d = by_id.get(mid)
+                if d is not None:
+                    p = f"dev:{d.series_id}:"
+                    lim["today"] = {"current": ems.recorder.day_extremes(p + "m:current_max", day),
+                                    "power": ems.recorder.day_extremes(p + "power", day),
+                                    "keys": {"current": p + "m:current_max", "power": p + "power"}}
         return st
 
     # ------------------------------------------------------------------ Geräte
@@ -1094,6 +1110,31 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def delete_price_entry(key: str, ts: int):
         ems.prices.delete(key, ts)
         return {"ok": True}
+
+    @app.get("/api/history/daily", dependencies=[Depends(viewer)])
+    def history_daily(key: str, days: int = Query(31, ge=1, le=800)):
+        """Minimum und Maximum je Tag (Ortszeit der Anlage), neueste zuerst."""
+        try:
+            tz = ZoneInfo(ems.cfg.site.timezone)
+        except Exception:
+            tz = None
+        today = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = (today - timedelta(days=days - 1)).timestamp()
+        rows = db.query("SELECT ts, min, max FROM series WHERE key=? AND ts>=? ORDER BY ts", (key, int(start)))
+        cur = ems.recorder.current([key]).get(key)
+        if cur:
+            rows.append({"ts": cur[0], "min": cur[2], "max": cur[3]})
+        out: dict[str, dict] = {}
+        for r in rows:
+            if r["min"] is None or r["max"] is None:
+                continue
+            day = datetime.fromtimestamp(r["ts"], tz).date().isoformat()
+            o = out.setdefault(day, {"date": day, "min": r["min"], "min_ts": r["ts"], "max": r["max"], "max_ts": r["ts"]})
+            if r["min"] < o["min"]:
+                o["min"], o["min_ts"] = r["min"], r["ts"]
+            if r["max"] > o["max"]:
+                o["max"], o["max_ts"] = r["max"], r["ts"]
+        return sorted(out.values(), key=lambda o: o["date"], reverse=True)
 
     @app.get("/api/history", dependencies=[Depends(viewer)])
     async def get_history(keys: str = Query(..., description="Kommagetrennte Schlüssel"),

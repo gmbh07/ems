@@ -397,3 +397,29 @@ async def test_smart1_import_assistant(client, ems):
     other = (await client.post("/api/devices", json={"config": {"name": "z", "driver": "eastron_sdm630",
                                                                 "host": "127.0.0.1", "port": 1}}, headers=H)).json()["id"]
     assert (await client.get(f"/api/devices/{other}/smart1/inventory", headers=H)).status_code == 400
+
+
+async def test_meter_phase_currents_and_daily_extremes(client, ems, monkeypatch):
+    """Zähler: Phasenströme und höchster Phasenstrom werden aufgezeichnet; Min/Max je Tag mit Uhrzeit."""
+    from types import SimpleNamespace
+    from ems.recorder import Recorder
+    await login_admin(client)
+    rec = Recorder(ems.db)
+    monkeypatch.setattr(ems, "recorder", rec)
+    meter = SimpleNamespace(kind="meter", series_id="m1", meter_power=1000.0, load_power=0.0, cfg=SimpleNamespace(
+        sensors={}, grid_meter=True), state=SimpleNamespace(online=True), driver=SimpleNamespace(last={}))
+    vals = {}
+    meter.v = lambda k: vals.get(k)
+
+    class Ctl:
+        devices = [meter]
+    now = time.time()
+    for i, (a, b, c) in enumerate([(2.0, 3.0, 1.0), (27.5, 4.0, 2.0), (0.5, 0.4, 0.3)]):
+        vals.update(current_l1=a, current_l2=b, current_l3=c)
+        rec._sample(Ctl(), {}, now - 60 + i)
+    ex = rec.day_extremes("dev:m1:m:current_max", now - 3600)
+    assert ex["max"] == 27.5 and ex["min"] == 0.5
+    rec.flush()
+    r = (await client.get("/api/history/daily", params={"key": "dev:m1:m:current_l2", "days": 2})).json()
+    assert r[0]["max"] == 4.0 and r[0]["min"] == 0.4
+    assert (await client.get("/api/history/daily", params={"key": "dev:m1:power"})).json()[0]["max"] == 1000.0

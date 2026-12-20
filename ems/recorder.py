@@ -24,6 +24,9 @@ SLOT = 300                       # Verlaufsauflösung in s
 FINE_SLOT = 30                   # feine Auflösung im Arbeitsspeicher (für kurze Zeiträume)
 FINE_KEEP = 86400 // FINE_SLOT   # 24 h
 DEFAULT_METRICS = ("temperature", "battery_soc")
+# Zähler: Phasenströme/-leistungen und der höchste Phasenstrom (Lastmanagement, Tages-Min/Max)
+METER_METRICS = ("current_l1", "current_l2", "current_l3", "power_l1", "power_l2", "power_l3")
+STORAGE_METRICS = ("battery_power", "grid_power")     # Hybrid/Fremd-EMS: Speicher- und Netzleistung je Gerät
 MAX_GAP_S = 30.0                 # längere Lücken nicht integrieren (z. B. nach Neustart)
 
 SITE_ENERGY = ("grid_import", "grid_export", "pv", "battery_charge", "battery_discharge",
@@ -132,6 +135,14 @@ class Recorder:
             if main is not None:
                 vals[p + "power"] = main
             metrics = set(DEFAULT_METRICS) | {m for m, s in d.cfg.sensors.items() if s.record}
+            if d.kind == "meter" or d.cfg.grid_meter:
+                metrics |= set(METER_METRICS)
+                cur = [d.v(f"current_l{i}") for i in (1, 2, 3)]
+                cur = [c for c in cur if isinstance(c, (int, float))]
+                if cur:
+                    vals[p + "m:current_max"] = max(cur)
+            if d.kind in ("hybrid", "ems"):
+                metrics |= set(STORAGE_METRICS)
             metrics -= {m for m, s in d.cfg.sensors.items() if not s.record}
             for m in metrics:
                 v = d.v(m)
@@ -211,6 +222,18 @@ class Recorder:
         if self._slot is None:
             return {}
         return {k: (self._slot, a[0] / a[1], a[2], a[3]) for k in keys if (a := self._acc.get(k)) and a[1]}
+
+    def day_extremes(self, key: str, since: float) -> dict | None:
+        """Minimum und Maximum eines Verlaufs seit `since` (z. B. Tagesbeginn), mit Zeitpunkt (5-Minuten-Intervall)."""
+        rows = self.db.query("SELECT ts, min, max FROM series WHERE key=? AND ts>=?", (key, int(since)))
+        if self._slot is not None and self._slot >= since and (a := self._acc.get(key)) and a[1]:
+            rows.append({"ts": self._slot, "min": a[2], "max": a[3]})
+        rows = [r for r in rows if r["min"] is not None and r["max"] is not None]
+        if not rows:
+            return None
+        lo = min(rows, key=lambda r: r["min"])
+        hi = max(rows, key=lambda r: r["max"])
+        return {"min": lo["min"], "min_ts": lo["ts"], "max": hi["max"], "max_ts": hi["ts"]}
 
     def flush(self) -> None:
         energy, series = self._take()
