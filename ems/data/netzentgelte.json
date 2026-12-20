@@ -1,5 +1,5 @@
 {
- "version": "2027-entwurf-20261029-c",
+ "version": "2027-entwurf-20261029-d",
  "status": "Entwurf",
  "source": "SNE-T-V 2027, Begutachtungsentwurf der E-Control vom 29.10.2026 (Netzebene 7, § 5 und § 11); Übergangszeiträume: Entwurf der Novelle der SNE-G-V (§ 6 Abs. 3a); Struktur: SNE-G-V, BGBl. II Nr. 299/2026",
  "valid_from": "2027-01-01",
@@ -304,8 +304,8 @@
   {
    "valid_from": "2025-01-01",
    "source": "SNE-V 2018 – Novelle 2025, BGBl. II Nr. 370/2024 (§ 5 Abs. 1 Z 6, § 6 lit. b)",
-   "levies": 2.12,
-   "levies_note": "Annahme: Elektrizitätsabgabe 1,5 ct + Förderbeiträge wie 2026",
+   "levies": 2.296,
+   "levies_note": "Elektrizitätsabgabe 1,50 + Erneuerbaren-Förderbeitrag Arbeit 0,737 + Netzverlust 0,059 ct/kWh (Netzebene 7, 2025)",
    "areas": {
     "burgenland": {
      "ap": 7.26,
@@ -488,7 +488,8 @@
    "community_reduction": {
     "local": 57,
     "regional": 28
-   }
+   },
+   "levies_note": "Elektrizitätsabgabe 0,10 + Erneuerbaren-Förderbeitrag Arbeit 0,583 + Netzverlust 0,037 ct/kWh (Netzebene 7, 2026)"
   }
  ],
  "community_reduction": {

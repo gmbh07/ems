@@ -227,3 +227,15 @@ def test_month_corrected_when_community_data_arrives_late():
     assert m2["with"]["total_eur"] < m1["with"]["total_eur"]
     # Die EEG-Reduktion zählt die Wirtschaftlichkeit bei der Gemeinschaft, nicht doppelt hier
     assert m2["saving_extra_eur"] == pytest.approx(m1["saving_extra_eur"], abs=0.01)
+
+
+def test_values_2025_like_invoice():
+    """Netzebene 7 Steiermark, nicht gemessen, 02/2025: Netznutzung 9,13, Netzverlust 0,444, Abgaben 1,50 + 0,737 +
+    0,059 ct/kWh, Leistungspauschale 4,00 €/Monat; BEG ohne Reduktion."""
+    s, _, _ = service()
+    tf = s.tariff(date(2025, 2, 1))
+    assert (tf["ap"], tf["loss"], tf["flat_month"]) == (9.13, 0.444, 400)
+    assert tf["levies"] == pytest.approx(1.50 + 0.737 + 0.059)
+    t = datetime(2025, 2, 10, 12, tzinfo=ZoneInfo(TZ)).timestamp()
+    assert s.kwh_ct(t) == pytest.approx((9.13 + 0.444 + 2.296) * 1.2)
+    assert s.community_saving_ct(date(2025, 2, 1), "beg") == 0
