@@ -574,7 +574,59 @@ function LimitRow({ l, dev }) {
     ${t.keys && html`<${LimitDaily} l=${l} />`}</div>`;
 }
 
-function Energy() {
+// ---------------------------------------------------------------- historische Daten importieren (z. B. Fronius Solar.web)
+function HistoryImport({ onDone }) {
+  const [pv, setPv] = useState(null);          // Vorschau
+  const [cols, setCols] = useState([]);
+  const [opt, setOpt] = useState({ replace: false, end_stamp: false });
+  const [busy, setBusy] = useState("");
+  const [list, reload] = usePoll(() => api("/api/history/imports"), 0);
+  const pick = async (e) => {
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f) return;
+    setBusy("lesen");
+    try {
+      const r = await fetch("/api/history/import/preview", { method: "POST", body: f, credentials: "same-origin",
+        headers: { "X-Requested-With": "ems", "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(f.name).slice(0, 200) } });
+      const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
+      setPv(j); setCols(j.columns.map(c => ({ index: c.index, key: c.key || "", unit: c.unit })));
+    } catch (err) { toast(err.message, true); } finally { setBusy(""); }
+  };
+  const run = async () => {
+    setBusy("import");
+    try {
+      const r = await api("/api/history/import", { method: "POST", body: { token: pv.token, columns: cols.filter(c => c.key), ...opt } });
+      toast(`Importiert: ${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} Stunden mit eigenen Werten übersprungen` : ""}`);
+      setPv(null); reload(); onDone && onDone();
+    } catch (err) { toast(err.message, true); } finally { setBusy(""); }
+  };
+  const undo = async (i) => { if (!confirm(`Import „${i.name}“ rückgängig machen? Die importierten Werte werden gelöscht.`)) return;
+    try { await api(`/api/history/imports/${i.id}`, { method: "DELETE" }); toast("Import entfernt"); reload(); onDone && onDone(); } catch (err) { toast(err.message, true); } };
+  const ivl = (s) => s >= 27 * 86400 ? "Monatswerte" : s >= 86400 ? "Tageswerte" : s >= 3600 ? `${Math.round(s / 3600)}-Stunden-Werte` : `${Math.round(s / 60)}-Minuten-Werte`;
+  const used = cols.filter(c => c.key).map(c => c.key);
+  const dup = used.length !== new Set(used).size;
+  return html`<details class="card"><summary>Historische Daten importieren (Fronius Solar.web, Smart-Meter-Export des Netzbetreibers)</summary>
+    <p class="small">In Solar.web unter <strong>Analyse</strong> den Zeitraum wählen und <strong>Daten exportieren</strong> (Excel oder CSV) – am besten mit 5-Minuten-Werten (Tagesansicht bzw. „Detail“), dann stimmen auch Stundenkosten, Nieder-Arbeitspreis und die höchste Viertelstunde für die Netzentgelte. Tages- oder Monatswerte gehen auch; sie werden auf die Stunden verteilt. Ebenso der Viertelstunden-Export aus dem Smart-Meter-Portal des Netzbetreibers (Zählpunkt; Von; Bis; Wert) – je Zählpunkt eine Spalte, Bezug oder Einspeisung selbst zuordnen.</p>
+    <label class="btn"><input type="file" accept=".csv,.txt,.xlsx" style="display:none" onChange=${pick} />${busy === "lesen" ? "Lese …" : "Datei wählen …"}</label>
+    ${pv && html`<div style="margin-top:10px">
+      <p class="small"><strong>${pv.name}</strong>: ${pv.rows} Zeilen, ${(pv.intervals?.length > 1 ? pv.intervals : [pv.interval_s]).map(ivl).join(" und ")}, ${pv.start.replace("T", " ")} bis ${pv.end.replace("T", " ")}${pv.own_hours ? html` · <strong>${pv.own_hours} Stunden</strong> hat das EMS schon selbst gemessen` : ""}</p>
+      <div class="scroll"><table><thead><tr><th>Spalte in der Datei</th><th>Beispiel</th><th>Summe</th><th>Übernehmen als</th><th>Einheit</th></tr></thead><tbody>
+        ${pv.columns.map((c, i) => html`<tr><td>${c.name}</td><td class="small muted">${c.sample.map(v => nf1.format(v)).join(" · ")}</td><td class="r small">${nf1.format(c.sum)}</td>
+          <td><select aria-label=${`Zuordnung ${c.name}`} value=${cols[i].key} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, key: e.target.value } : x))}><option value="">– nicht übernehmen –</option>${Object.entries(pv.keys).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
+          <td><select aria-label=${`Einheit ${c.name}`} value=${cols[i].unit} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))}>${pv.units.map(u => html`<option value=${u}>${u === "W" || u === "kW" ? `${u} (Leistung)` : `${u} (Energie)`}</option>`)}</select></td></tr>`)}
+      </tbody></table></div>
+      ${dup && html`<div class="alert warn">Jede Größe nur einer Spalte zuordnen.</div>`}
+      ${!used.includes("home") && used.includes("pv") && html`<p class="muted small">Ohne Verbrauchsspalte wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet.</p>`}
+      <label class="check"><input type="checkbox" checked=${opt.replace} onChange=${e => setOpt({ ...opt, replace: e.target.checked })} /><span>Auch Stunden überschreiben, die das EMS selbst gemessen hat <span class="muted small">– sonst nur Lücken füllen</span></span></label>
+      ${!pv.has_end && html`<label class="check"><input type="checkbox" checked=${opt.end_stamp} onChange=${e => setOpt({ ...opt, end_stamp: e.target.checked })} /><span>Zeitstempel ist das Ende des Intervalls</span></label>`}
+      <div class="row"><button class="primary" disabled=${!used.length || dup || !!busy} onClick=${run}>${busy === "import" ? "Importiere …" : "Importieren"}</button><button class="ghost" onClick=${() => setPv(null)}>Abbrechen</button></div></div>`}
+    ${list?.length > 0 && html`<h3 style="margin-top:14px">Bisherige Importe</h3><div class="scroll"><table><thead><tr><th>Datei</th><th>Zeitraum</th><th class="r">Stundenwerte</th><th></th></tr></thead><tbody>
+      ${list.map(i => html`<tr><td>${i.name}<div class="muted small">${new Date(i.ts * 1000).toLocaleString("de-DE")}</div></td><td class="small">${(i.start || "").slice(0, 10)} – ${(i.end || "").slice(0, 10)}</td><td class="r">${i.energy}${i.skipped ? html`<div class="muted small">${i.skipped} übersprungen</div>` : ""}</td>
+        <td class="r"><button class="ghost small" onClick=${() => undo(i)}>Rückgängig</button></td></tr>`)}</tbody></table></div>`}
+  </details>`;
+}
+
+function Energy({ user }) {
   const [unit, setUnit] = useState("day");
   const [start, setStart] = useState(startOf(new Date(), "day"));
   const [data, setData] = useState(null);
@@ -617,6 +669,7 @@ function Energy() {
     <details class="card"><summary>Tabelle (${data?.buckets?.length || 0} Zeilen)</summary><div class="scroll"><table><thead><tr><th>Zeit</th><th class="r">PV</th><th class="r">Bezug</th><th class="r">Einspeisung</th><th class="r">Speicher +</th><th class="r">Speicher −</th><th class="r">Verbrauch</th></tr></thead><tbody>
       ${(data?.buckets || []).map(b => html`<tr><td>${b.t.replace("T", " ")}</td>${["pv", "grid_import", "grid_export", "battery_charge", "battery_discharge", "home"].map(k => html`<td class="r">${kWh(b[k] || 0)}</td>`)}</tr>`)}
     </tbody></table></div></details>
+    ${user?.role === "admin" && html`<${HistoryImport} onDone=${() => setStart(new Date(start))} />`}
     </div>`;
 }
 

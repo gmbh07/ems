@@ -544,6 +544,17 @@ Im EMS:
 - **Was zählt in Kosten und Ersparnis**: Alles, was je kWh anfällt – Energiepreis, Netznutzung, Netzverlust, Elektrizitätsabgabe, Erneuerbaren-Förderbeiträge Arbeit/Verlust, USt. – geht über den Bezugspreis (bei Tarifseite/Börse über den „Aufschlag“) bzw. das Feld „Abgaben je kWh“ ein. Feste Monatsbeträge (Grundgebühr des Lieferanten, Messentgelt, Erneuerbaren-Förderpauschale, Förderbeitrag Leistung) sind mit und ohne Anlage gleich und ändern die Ersparnis nicht. Die Netz-Pauschale bzw. ab 2027 der Leistungspreis hängt dagegen von der höchsten Viertelstunde ab und wird hier gerechnet. Für Energiegemeinschaften gilt je kWh die Netzentgelt-Ersparnis (EEG lokal 57 %, regional 28 % des Netznutzungs-Arbeitspreises plus die dort entfallenden Abgaben; BEG keine).
 - **Wirtschaftlichkeit**: Je Monat werden die Netzentgelte mit Anlage und „ohne PV/Speicher“ (gesamter Verbrauch aus dem Netz, dessen höchste Viertelstunde) verglichen. Die Ersparnis fließt in Rückfluss und Jahresvorteil ein. Enthält der eigene Bezugspreis die Netzentgelte je kWh schon, zählt nur der Leistungsanteil zusätzlich.
 
+### Historische Daten importieren (Energie → „Historische Daten importieren“)
+
+Ältere Werte, etwa aus **Fronius Solar.web** oder vom **Netzbetreiber**, lassen sich als Datei übernehmen, damit Statistik, Wirtschaftlichkeit und Netzentgelte auch die Zeit vor dem EMS abdecken.
+
+- **Export in Solar.web**: Analyse → Zeitraum wählen → „Daten exportieren“ (Excel `.xlsx` oder CSV). Am besten 5-Minuten-Werte: Dann werden auch der Verlauf, die Viertelstunden (höchste 15-min-Leistung für die Netzentgelte) und Nieder-Arbeitspreis-Zeiten genau. Tages- oder Monatswerte gehen auch; sie werden auf die Stunden verteilt (PV und Einspeisung nach Tageslicht, der Rest gleichmäßig).
+- **Smart-Meter-Export des Netzbetreibers** (z. B. Viertelstundenwerte aus dem Kundenportal, Spalten „Zählpunkt; Von; Bis; Wert; Einheit“): Die Dauer kommt je Zeile aus „Von/Bis“, gemischte Tages- und Viertelstundenwerte gehen also in einer Datei. Je Zählpunkt entsteht eine Spalte; der erste ist als Netzbezug vorgeschlagen, einen Einspeise-Zählpunkt selbst zuordnen. Die doppelte Stunde bei der Umstellung auf Winterzeit wird richtig zugeordnet. Aus den Viertelstunden ergibt sich die höchste Viertelstunde je Monat für die Netzentgelte ab 2027.
+- **Spalten**: Zeitspalte und Einheiten (Wh, kWh, W, kW) werden erkannt, ebenso die Spaltennamen von Solar.web (deutsch und englisch, z. B. „Energie vom Netz bezogen“, „Energie ins Netz eingespeist“, EnergyPurchased/EnergyFeedIn). Jede Zuordnung lässt sich vor dem Import ändern. Fehlt der Verbrauch, wird er aus PV + Bezug − Einspeisung (± Speicher) berechnet. Andere CSV-/Excel-Dateien mit Zeitspalte gehen genauso.
+- **Eigene Messwerte haben Vorrang**: Stunden, die das EMS schon selbst gemessen hat, werden übersprungen – außer „Auch Stunden überschreiben …“ ist angehakt.
+- **Rückgängig**: Jeder Import steht in der Liste und lässt sich wieder entfernen; überschriebene Werte werden dabei wiederhergestellt.
+- Ein direkter Abruf aus Solar.web ist nicht eingebaut: Die offizielle Schnittstelle (Solar.web Query API) braucht einen eigenen, kostenpflichtigen Zugangsschlüssel von Fronius, und der Weg über den Schlüssel aus der Fronius-App ist nicht freigegeben.
+
 ### PV-Prognose (Regelung → Prognose)
 
 Aus der **Adresse** (Suche über OpenStreetMap/Nominatim, gespeichert werden nur die Koordinaten) und den

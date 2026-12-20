@@ -1181,6 +1181,65 @@ def create_app(ems: EmsApp) -> FastAPI:
         rows = ems.gridfees.months(first, today, live)
         return {"months": list(reversed(rows)), "estimate": None}
 
+    # ------------------------------------------------------------------ historische Daten importieren (Solar.web …)
+    @app.post("/api/history/import/preview", dependencies=[Depends(admin)])
+    async def history_import_preview(request: Request):
+        import secrets
+        from . import history_import as hi
+        data = await request.body()
+        from urllib.parse import unquote
+        name = unquote(request.headers.get("X-Filename") or "Import")[:120] or "Import"
+        try:
+            info = await db.run(lambda: hi.analyse(hi.read_rows(data)))
+        except (ValueError, KeyError, IndexError) as exc:
+            raise HTTPException(422, f"Datei nicht lesbar: {exc}")
+        token = secrets.token_urlsafe(12)
+        ems._history_import = {"token": token, "info": info, "name": name, "ts": time.time()}
+        tz = ZoneInfo(ems.cfg.site.timezone)
+        a = datetime.fromisoformat(info["start"]).replace(tzinfo=tz).timestamp()
+        b = datetime.fromisoformat(info["end_excl"]).replace(tzinfo=tz).timestamp()
+        own = db.one("SELECT count(DISTINCT bucket) AS n FROM energy WHERE key IN ('site:grid_import','site:pv') "
+                     "AND bucket>=? AND bucket<?", (int(a), int(b)))["n"]
+        return {"token": token, "name": name, "keys": hi.KEYS, "units": hi.UNITS, "own_hours": own,
+                **hi.public(info)}
+
+    @app.post("/api/history/import", dependencies=[Depends(admin)])
+    async def history_import_apply(body: dict):
+        from . import history_import as hi
+        st = getattr(ems, "_history_import", None)
+        if not st or st["token"] != body.get("token") or time.time() - st["ts"] > 3600:
+            raise HTTPException(409, "Datei bitte erneut auswählen")
+        mapping = {}
+        for c in body.get("columns") or []:
+            if c.get("key") in hi.KEYS and c.get("unit") in hi.UNITS:
+                mapping[int(c["index"])] = {"key": c["key"], "unit": c["unit"]}
+        if len({m["key"] for m in mapping.values()}) != len(mapping):
+            raise HTTPException(400, "Jede Größe nur einer Spalte zuordnen")
+        try:
+            res = await db.run(hi.apply, db, st["info"], mapping, ems.cfg.site.timezone, st["name"],
+                               bool(body.get("replace")), bool(body.get("end_stamp")))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        ems._history_import = None
+        ems.alerts.event("info", "Historische Daten importiert",
+                         f"{st['name']}: {res['energy']} Stundenwerte, {res['skipped']} Stunden mit eigenen Werten "
+                         "übersprungen", notify=False)
+        return res
+
+    @app.get("/api/history/imports", dependencies=[Depends(viewer)])
+    async def history_imports():
+        from . import history_import as hi
+        return await db.run(hi.list_imports, db)
+
+    @app.delete("/api/history/imports/{iid}", dependencies=[Depends(admin)])
+    async def history_import_undo(iid: int):
+        from . import history_import as hi
+        try:
+            n = await db.run(hi.undo, db, iid)
+        except KeyError:
+            raise HTTPException(404, "Import nicht gefunden")
+        return {"ok": True, "rows": n}
+
     @app.get("/api/history/daily", dependencies=[Depends(viewer)])
     def history_daily(key: str, days: int = Query(31, ge=1, le=800)):
         """Minimum und Maximum je Tag (Ortszeit der Anlage), neueste zuerst."""
