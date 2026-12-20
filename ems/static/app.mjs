@@ -280,7 +280,14 @@ function Flow({ site }) {
 
 // ====================================================================== Formulare
 // Dezimalzahl-Eingabe: Komma oder Punkt, Zwischenstände („9,“ oder „-“) bleiben beim Tippen stehen
-const parseDec = (s) => { const t = String(s ?? "").trim().replace(/\s/g, "").replace(",", "."); if (t === "") return null; const n = Number(t); return Number.isFinite(n) ? n : undefined; };
+// Tausenderpunkte („1.234,56“, „12.500“ bei mehreren Punkten), Leerzeichen und „€“ werden toleriert
+const parseDec = (s) => {
+  let t = String(s ?? "").replace(/[\s\u00a0\u202f'€]/g, "");
+  if (t === "") return null;
+  if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+  else if ((t.match(/\./g) || []).length > 1) t = t.replace(/\./g, "");
+  const n = Number(t); return Number.isFinite(n) ? n : undefined;
+};
 function DecimalInput({ value, onValue, digits, nullable = true, ...rest }) {
   const fmt = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? "" : digits != null
     ? Number(v).toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }) : String(v).replace(".", ",");
@@ -2106,7 +2113,6 @@ function GridOpEditor({ d, setD, sources, devices }) {
   const addIn = () => setD({ ...d, inputs: [...inputs, { source: "", label: `K${n + 1}`, invert: false }], stages: stages.map(s => ({ ...s, when: [...(s.when || []), "any"] })) });
   const delIn = (i) => setD({ ...d, inputs: inputs.filter((_, j) => j !== i), stages: stages.map(s => ({ ...s, when: (s.when || []).filter((_, j) => j !== i) })) });
   const move = (i, dir) => { const a = [...stages]; const k = i + dir; if (k < 0 || k >= a.length) return; [a[i], a[k]] = [a[k], a[i]]; setD({ ...d, stages: a }); };
-  const num = (v) => v === "" ? null : Number(v);
   const loads = devices.filter(x => FLEX_KIND.includes(x.kind));
   const bd = d.block_devices || [];
   return html`
@@ -2128,9 +2134,9 @@ function GridOpEditor({ d, setD, sources, devices }) {
       ${stages.map((st, i) => html`<tr>
         <td><input aria-label="Name Stufe ${i + 1}" style="width:7em" value=${st.label} onInput=${e => upSt(i, { label: e.target.value })} /></td>
         ${inputs.map((_, j) => html`<td><select style="min-width:5.5em" aria-label=${`Stufe ${i + 1} Eingang ${j + 1}`} value=${(st.when || [])[j] || "any"} onChange=${e => { const w = [...(st.when || [])]; while (w.length < n) w.push("any"); w[j] = e.target.value; upSt(i, { when: w }); }}>${GO_WHEN.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></td>`)}
-        <td><input type="number" min="0" max="100" step="any" style="width:5em" aria-label="Wirkleistung in Prozent" value=${st.power_pct ?? ""} onInput=${e => upSt(i, { power_pct: num(e.target.value) })} /></td>
-        <td><input type="number" min="0" step="any" style="width:6em" aria-label="Wirkleistung in Watt" value=${st.power_w ?? ""} onInput=${e => upSt(i, { power_w: num(e.target.value) })} /></td>
-        <td><input type="number" min="0" step="any" style="width:6em" aria-label="Bezugsgrenze in Watt" value=${st.import_w ?? ""} onInput=${e => upSt(i, { import_w: num(e.target.value) })} /></td>
+        <td><${DecimalInput} style="width:5em" aria-label="Wirkleistung in Prozent" value=${st.power_pct} onValue=${v => upSt(i, { power_pct: v == null ? null : Math.max(0, v) })} /></td>
+        <td><${DecimalInput} style="width:6em" aria-label="Wirkleistung in Watt" value=${st.power_w} onValue=${v => upSt(i, { power_w: v == null ? null : Math.max(0, v) })} /></td>
+        <td><${DecimalInput} style="width:6em" aria-label="Bezugsgrenze in Watt" value=${st.import_w} onValue=${v => upSt(i, { import_w: v == null ? null : Math.max(0, v) })} /></td>
         <td><input type="checkbox" aria-label="steuerbare Verbraucher sperren" checked=${!!st.block_loads} onChange=${e => upSt(i, { block_loads: e.target.checked })} /></td>
         <td style="white-space:nowrap"><button class="small ghost" aria-label="nach oben" onClick=${() => move(i, -1)}>↑</button><button class="small ghost" aria-label="nach unten" onClick=${() => move(i, 1)}>↓</button><button class="small ghost" aria-label="Stufe entfernen" onClick=${() => setD({ ...d, stages: stages.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
     </tbody></table></div>
@@ -2268,8 +2274,8 @@ function InvestEditor({ list, onChange }) {
         <td><input type="date" aria-label="Datum" value=${x.date} onInput=${e => upd(i, "date", e.target.value)} /></td>
         <td><input aria-label="Bezeichnung" value=${x.label} placeholder="z. B. PV 10 kWp" onInput=${e => upd(i, "label", e.target.value)} /></td>
         <td><select aria-label="Art" value=${x.category} onChange=${e => upd(i, "category", e.target.value)}>${Object.entries(INVEST_CAT).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
-        <td class="r"><input type="number" aria-label="Kosten" style="width:8em" min="0" step="any" value=${x.amount} onInput=${e => upd(i, "amount", Number(e.target.value) || 0)} /></td>
-        <td class="r"><input type="number" aria-label="Förderung" style="width:7em" min="0" step="any" value=${x.subsidy} onInput=${e => upd(i, "subsidy", Number(e.target.value) || 0)} /></td>
+        <td class="r"><${DecimalInput} aria-label="Kosten" style="width:8em;text-align:right" value=${x.amount} nullable=${false} onValue=${v => upd(i, "amount", Math.max(0, v))} /></td>
+        <td class="r"><${DecimalInput} aria-label="Förderung" style="width:7em;text-align:right" value=${x.subsidy} nullable=${false} onValue=${v => upd(i, "subsidy", Math.max(0, v))} /></td>
         <td class="r"><button class="ghost small" title="Zeile löschen" onClick=${() => onChange(list.filter((_, j) => j !== i))}>✕</button></td></tr>`)}
       ${list.length > 0 && html`<tr><td colspan="3"><strong>Summe nach Förderung</strong></td><td class="r" colspan="2"><strong>${money(sum)}</strong></td><td></td></tr>`}
     </tbody></table></div>
@@ -2294,7 +2300,7 @@ const PROVIDERS = {
     ["url", "Tarifseite eines Anbieters (Link, täglich geprüft)", { kind: "url" }],
   ],
 };
-const num = (v) => { const n = Number(String(v).replace(",", ".")); return Number.isFinite(n) ? n : 0; };
+const num = (v) => parseDec(v) ?? 0;
 const monthName = (start) => new Date(start + "T00:00").toLocaleDateString("de-DE", { month: "long", year: "numeric" });
 const dayBefore = (iso) => { const d = new Date(iso + "T12:00"); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); };
 const providerOf = (dir, p) => p.provider && PROVIDERS[dir].some(x => x[0] === p.provider) ? p.provider
@@ -2335,8 +2341,8 @@ function PlanEditor({ dir, list, onChange }) {
     onChange([...rest, { from_date: list.length ? today : "2020-01-01", to_date: null, label: "", provider: base[0], ...base[2], ct: 0, factor: 1, add_ct: 0, share_pct: 60 }]);
   };
   const cell = (label, el) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${label}${el}</label>`;
-  const n = (i, k, attrs = {}) => html`<input type="number" step="any" style="width:7em" value=${list[i][k] ?? ""} ...${attrs}
-    onInput=${e => upd(i, { [k]: e.target.value === "" && attrs.nullable ? null : num(e.target.value) })} />`;
+  const n = (i, k, { nullable, ...attrs } = {}) => html`<${DecimalInput} style="width:7em" value=${list[i][k]} nullable=${!!nullable} ...${attrs}
+    onValue=${v => upd(i, { [k]: v })} />`;
   return html`${!list.length && html`<p class="muted small">${dir === "export" ? "Noch kein Einspeisetarif – ohne Tarif wird die Einspeisung mit 0 ct bewertet." : "Kein eigener Tarif – es gelten die Preise unter Regelung → Strompreise."}</p>`}
     ${sorted.map(([p, i]) => html`<div class="card" style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
@@ -2426,7 +2432,7 @@ function ExportMonths({ d, setD, e, reload }) {
         <td class="r">${m.market_ct != null ? nf2.format(m.market_ct) : "–"}</td>
         <td class="r">${m.auto_ct != null ? nf2.format(m.auto_ct) : "–"}</td>
         <td class="r">${m.oemag?.ct != null ? html`<span title=${`Beleg ${m.oemag.refs.join(", ")}${m.oemag.split ? " · aus einem längeren Zeitraum nach Tagen aufgeteilt" : ""}`}>${nf2.format(m.oemag.ct)}${m.oemag.split ? "*" : ""}</span>` : "–"}</td>
-        <td class="r"><input type="number" step="any" style="width:6em" aria-label=${`tatsächlich ausbezahlt ${m.month}`} placeholder="ct/kWh" value=${act[m.start] ?? ""} onInput=${ev => setAct(m.start, ev.target.value)} /></td>
+        <td class="r"><${DecimalInput} style="width:6em" aria-label=${`tatsächlich ausbezahlt ${m.month}`} placeholder="ct/kWh" value=${act[m.start]} onValue=${v => setAct(m.start, v == null ? "" : v)} /></td>
         <td class="r"><strong>${nf2.format(act[m.start] ?? m.used_ct ?? 0)}</strong></td>
         <td class="r small">${m.oemag ? nf0.format(m.oemag.kwh) : "–"} / ${m.measured_kwh != null ? nf0.format(m.measured_kwh) : "–"}${m.oemag && m.oemag.full && !m.oemag.split && m.measured_kwh > 0 && Math.abs(m.oemag.kwh - m.measured_kwh) > Math.max(5, 0.05 * m.oemag.kwh) ? html` <span title="Gutschrift und Messung weichen um mehr als 5 % ab" style="color:var(--critical-text)">⚠</span>` : ""}</td></tr>`)}
       </tbody></table></div>
@@ -2512,8 +2518,8 @@ function CommunityEditor({ list, onChange }) {
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
         ${[["export_ct", "Einspeisung ct/kWh"], ["export_fee_ct", "Gebühr Einspeisung ct/kWh"], ["export_vat_pct", "USt. auf Vergütung %"], ["import_ct", "Bezug ct/kWh"], ["import_fee_ct", "Gebühr Bezug ct/kWh"], ["vat_pct", "USt. Bezug/Gebühren %"],
            ["grid_saving_ct", "Netzentgelt-Ersparnis ct/kWh"], ["annual_fee", "Mitgliedsbeitrag €/Jahr"]].map(([k, l]) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${l}
-          <input type="number" step="any" style="width:7em" aria-label=${l} value=${k === "grid_saving_ct" ? (c[k] || "") : c[k]} placeholder=${k === "grid_saving_ct" ? "auto" : ""}
-            onInput=${e => upd(i, { [k]: k === "grid_saving_ct" && e.target.value === "" ? null : num(e.target.value) })} /></label>`)}
+          <${DecimalInput} style="width:7em" aria-label=${l} value=${k === "grid_saving_ct" ? (c[k] || null) : c[k]} placeholder=${k === "grid_saving_ct" ? "auto" : ""}
+            nullable=${k === "grid_saving_ct"} onValue=${v => upd(i, { [k]: v })} /></label>`)}
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Netz-Bereich (Reduktion)<select value=${c.grid_scope || "auto"} onChange=${e => upd(i, { grid_scope: e.target.value })}>
           ${[["auto", "aus der Art"], ["local", "Lokalbereich"], ["regional", "Regionalbereich"], ["site", "Standortbereich"], ["none", "keine Reduktion"]].map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></label>
       </div>
@@ -2522,8 +2528,8 @@ function CommunityEditor({ list, onChange }) {
       <details open=${!!open[i]} onToggle=${e => setOpen({ ...open, [i]: e.target.open })} style="margin-top:8px"><summary class="small">Monatswerte (${c.months.length} erfasst)</summary>
         <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Einspeisung kWh</th><th class="r">davon verschenkt</th><th class="r">Gutschrift €</th><th class="r">Bezug kWh</th><th class="r">Kosten €</th><th>Quelle · Beleg</th></tr></thead><tbody>
           ${egMonths(c, today).map(mo => { const m = c.months.find(x => x.month === mo) || {};
-            const f = (k, nullable) => html`<input type="number" step="any" style="width:6.5em" aria-label=${`${k} ${mo}`} placeholder=${nullable ? "berechnet" : "0"} value=${m[k] ?? ""}
-              onInput=${e => setMonth(i, mo, { [k]: e.target.value === "" ? (nullable ? null : 0) : num(e.target.value), source: "manual" })} />`;
+            const f = (k, nullable) => html`<${DecimalInput} style="width:6.5em" aria-label=${`${k} ${mo}`} placeholder=${nullable ? "berechnet" : "0"} value=${m[k]}
+              nullable=${!!nullable} onValue=${v => setMonth(i, mo, { [k]: v, source: "manual" })} />`;
             return html`<tr><td>${monthName(mo + "-01")}</td><td class="r">${f("export_kwh")}</td><td class="r">${f("export_free_kwh")}</td><td class="r">${f("export_eur", true)}</td>
               <td class="r">${f("import_kwh")}</td><td class="r">${f("import_eur", true)}</td><td class="muted small">${m.source === "portal" ? (c.eginfo_id ? "eg.info" : "Portal") : m.source === "pdf" ? "PDF" : m.source === "meter" ? "Messdaten" : m.month ? "Hand" : ""}${(m.refs || []).length ? ` · ${m.refs.join(", ")}` : ""}</td></tr>`; })}
         </tbody></table></div>
@@ -2548,7 +2554,7 @@ function ZeroPriceEditor({ c, onChange }) {
     ${sorted.map(([p, i]) => html`<div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
       <label class="small" style="display:flex;flex-direction:column;gap:2px">von<input type="date" aria-label="Zero von" value=${p.from_date} onInput=${e => upd(i, { from_date: e.target.value })} /></label>
       <label class="small" style="display:flex;flex-direction:column;gap:2px">bis (leer = unbefristet)<input type="date" aria-label="Zero bis" value=${p.to_date || ""} onInput=${e => upd(i, { to_date: e.target.value || null })} /></label>
-      <label class="small" style="display:flex;flex-direction:column;gap:2px">Preis ct/kWh (ohne USt.)<input type="number" step="any" min="0" style="width:8em" aria-label="Zero Preis" value=${p.ct} onInput=${e => upd(i, { ct: num(e.target.value) })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Preis ct/kWh (ohne USt.)<${DecimalInput} style="width:8em" aria-label="Zero Preis" value=${p.ct} nullable=${false} onValue=${v => upd(i, { ct: v })} /></label>
       <label class="small" style="display:flex;flex-direction:column;gap:2px">Bezeichnung<input aria-label="Zero Bezeichnung" placeholder="z. B. Vereinbarung 2026" value=${p.label || ""} onInput=${e => upd(i, { label: e.target.value })} /></label>
       <button class="ghost small" title="Zero-Tarif löschen" onClick=${() => confirm(`Zero-Tarif ${planText(p)} wirklich löschen?\n\nWirksam erst nach „Speichern“.`) && onChange({ zero_prices: list.filter((_, j) => j !== i) })}>✕</button></div>`)}
     <div class="row" style="margin:6px 0"><button class="small" onClick=${add}>+ Zero-Tarif mit Zeitraum</button></div></details>`;
