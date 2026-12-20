@@ -1044,6 +1044,41 @@ def create_app(ems: EmsApp) -> FastAPI:
         except Exception:
             raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
 
+    # ------------------------------------------------------------------ OeMAG-Gutschriften (Einspeisevergütung)
+    @app.post("/api/economy/oemag", dependencies=[Depends(admin)])
+    async def economy_oemag_upload(request: Request):
+        """Gutschrift der OeMAG (PDF im Body) einlesen und speichern. Übernommen werden nur Beleg-Nr., Zeiträume,
+        kWh, Tarif und Beträge; die PDF-Datei selbst wird nicht aufbewahrt."""
+        import asyncio
+        from . import oemag
+        from .eginvoice import pdf_text
+        data = await request.body()
+        if not data or len(data) > 5_000_000:
+            raise HTTPException(400, "Bitte eine PDF-Datei bis 5 MB senden")
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, "Das ist keine PDF-Datei")
+        try:
+            text = await asyncio.to_thread(pdf_text, data)
+            st = oemag.parse(text)
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(422, str(e))
+        except Exception:
+            raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
+        new = await db.run(oemag.store, db, st)
+        return {"new": new, **st}
+
+    @app.get("/api/economy/oemag", dependencies=[Depends(viewer)])
+    async def economy_oemag_list():
+        from . import oemag
+        return await db.run(oemag.statements, db)
+
+    @app.delete("/api/economy/oemag/{number}", dependencies=[Depends(admin)])
+    async def economy_oemag_delete(number: str):
+        from . import oemag
+        if not await db.run(oemag.delete, db, number):
+            raise HTTPException(404, "Gutschrift nicht gefunden")
+        return {"ok": True}
+
     # ------------------------------------------------------------------ Strompreise
     @app.get("/api/prices", dependencies=[Depends(viewer)])
     async def get_prices():

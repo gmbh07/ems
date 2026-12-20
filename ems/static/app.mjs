@@ -2124,7 +2124,40 @@ function PlanEditor({ dir, list, onChange }) {
       ${list.length > 0 && html`<span class="muted small">Ein neuer Tarif beendet einen unbefristeten am Vortag. Überschneiden sich Zeiträume, gilt der später begonnene.</span>`}</div>`;
 }
 
-// Monatsübersicht der Einspeisung: gültiger Tarif, Rechenwert, tatsächlich ausbezahlt (überschreibt), verwendet
+// OeMAG-Gutschriften (PDF) einlesen: je Monat tatsächlicher Tarif und kWh
+function OemagStatements({ reload }) {
+  const [list, load] = usePoll(() => api("/api/economy/oemag"), 0);
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const pick = async (ev) => {
+    const files = [...(ev.target.files || [])]; ev.target.value = "";
+    if (!files.length) return;
+    setBusy(true);
+    let fresh = 0, known = 0; const bad = [];
+    for (const f of files) {
+      try {
+        const r = await fetch("/api/economy/oemag", { method: "POST", body: f, credentials: "same-origin", headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems" } });
+        const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
+        j.new ? fresh++ : known++;
+      } catch (err) { bad.push(`${f.name}: ${err.message}`); }
+    }
+    setBusy(false); load(); reload();
+    toast([fresh && `${fresh} Gutschrift${fresh > 1 ? "en" : ""} eingelesen`, known && `${known} schon vorhanden (aktualisiert)`, ...bad].filter(Boolean).join(" · ") || "Nichts eingelesen", bad.length > 0 && !fresh && !known);
+  };
+  const del = async (n) => { if (!confirm(`Gutschrift Nr. ${n} entfernen? Die Monate werden dann wieder mit dem Tarif gerechnet.`)) return;
+    try { await api(`/api/economy/oemag/${encodeURIComponent(n)}`, { method: "DELETE" }); load(); reload(); } catch (err) { toast(err.message, true); } };
+  const dd = (s) => s ? s.split("-").reverse().join(".") : "";
+  return html`<h3 class="small" style="margin-top:12px">OeMAG-Gutschriften</h3>
+    <p class="muted small" style="margin:2px 0 6px">Die Gutschriften der OeMAG (PDF aus der E-Mail „Einspeiseentgelt Nr. …“) einlesen – mehrere auf einmal möglich. Je Monat gilt dann der tatsächlich ausbezahlte Tarif statt des gerechneten. Übernommen werden nur Beleg-Nr., Zeitraum, kWh, Tarif und Betrag; die PDF wird nicht gespeichert.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${busy} onChange=${pick} />${busy ? "Lese …" : "OeMAG-Gutschriften (PDF) einlesen …"}</label>
+      ${list?.length > 0 && html`<button class="ghost small" onClick=${() => setOpen(!open)}>${open ? "Liste ausblenden" : `${list.length} Gutschrift${list.length > 1 ? "en" : ""} · ${nf0.format(list.reduce((a, x) => a + x.kwh, 0))} kWh · ${nf2.format(list.reduce((a, x) => a + (x.total_eur || 0), 0))} €`}</button>`}</div>
+    ${open && list?.length > 0 && html`<div class="scroll"><table><thead><tr><th>Beleg-Nr.</th><th>Zeitraum</th><th class="r">kWh</th><th class="r">Tarif ct/kWh</th><th class="r">Gutschrift €</th><th></th></tr></thead><tbody>
+      ${list.map(x => html`<tr><td>${x.number}${x.kind === "annual" ? html` <span class="badge">Jahr</span>` : ""}</td><td class="small">${dd(x.from)} – ${dd(x.to)}</td><td class="r">${nf2.format(x.kwh)}</td>
+        <td class="r small">${[...new Set(x.lines.map(l => nf2.format(l.ct)))].join(" / ")}</td><td class="r">${nf2.format(x.total_eur || 0)}</td>
+        <td class="r"><button class="ghost small" aria-label=${`Gutschrift ${x.number} entfernen`} onClick=${() => del(x.number)}>Entfernen</button></td></tr>`)}</tbody></table></div>`}`;
+}
+
+// Monatsübersicht der Einspeisung: gültiger Tarif, Rechenwert, OeMAG, von Hand (überschreibt), verwendet
 function ExportMonths({ d, setD, e, reload }) {
   const [busy, setBusy] = useState(false);
   const [all, setAll] = useState(false);
@@ -2145,18 +2178,21 @@ function ExportMonths({ d, setD, e, reload }) {
     <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Online-Tarife jetzt abrufen"}</button>
       <span class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ Marktpreis: ${st.error}` : st.checked ? `Marktpreis zuletzt geprüft ${fmtTs(st.checked)}${st.latest ? ` · ${st.latest.quarter}: ${nf2.format(st.latest.ct)} ct/kWh` : ""}` : "Marktpreis noch nicht abgerufen"}
       ${on.spot?.ok === false ? html` · <span style="color:var(--critical-text)">⚠ Börse: ${on.spot.error}</span>` : ""}${on.url?.ok === false ? html` · <span style="color:var(--critical-text)">⚠ Tarifseite: ${on.url.error}</span>` : ""}</span></div>
+    <${OemagStatements} reload=${reload} />
     <h3 class="small" style="margin-top:12px">Einspeisevergütung je Monat</h3>
-    ${!months.length ? html`<p class="muted small">Die Monate erscheinen nach dem Speichern bzw. dem ersten Abruf.</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th>Tarif</th><th class="r">Marktpreis Quartal</th><th class="r">gerechnet</th><th class="r">tatsächlich ausbezahlt</th><th class="r">verwendet</th></tr></thead><tbody>
+    ${!months.length ? html`<p class="muted small">Die Monate erscheinen nach dem Speichern bzw. dem ersten Abruf.</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th>Tarif</th><th class="r">Marktpreis Quartal</th><th class="r">gerechnet</th><th class="r">OeMAG</th><th class="r">von Hand</th><th class="r">verwendet</th><th class="r" title="Einspeisung laut OeMAG-Gutschrift / vom EMS gemessen">kWh OeMAG / gemessen</th></tr></thead><tbody>
       ${months.slice(0, all ? undefined : 12).map(m => html`<tr style=${m.quarter_first ? "border-bottom:2px solid var(--axis)" : ""}>
         <td>${monthName(m.start)}${m.current ? html` <span class="badge">aktuell</span>` : ""}</td>
         <td class="small">${m.plan || html`<span style="color:var(--critical-text)">kein Tarif</span>`}${m.kind === "market" ? html` <span class="muted">${m.quarter} · ${nf0.format(m.share_pct)} %</span>` : ""}</td>
         <td class="r">${m.market_ct != null ? nf2.format(m.market_ct) : "–"}</td>
         <td class="r">${m.auto_ct != null ? nf2.format(m.auto_ct) : "–"}</td>
-        <td class="r"><input type="number" step="any" style="width:7em" aria-label=${`tatsächlich ausbezahlt ${m.month}`} placeholder="ct/kWh" value=${act[m.start] ?? ""} onInput=${ev => setAct(m.start, ev.target.value)} /></td>
-        <td class="r"><strong>${nf2.format(act[m.start] ?? m.used_ct ?? 0)}</strong></td></tr>`)}
+        <td class="r">${m.oemag?.ct != null ? html`<span title=${`Beleg ${m.oemag.refs.join(", ")}${m.oemag.split ? " · aus einem längeren Zeitraum nach Tagen aufgeteilt" : ""}`}>${nf2.format(m.oemag.ct)}${m.oemag.split ? "*" : ""}</span>` : "–"}</td>
+        <td class="r"><input type="number" step="any" style="width:6em" aria-label=${`tatsächlich ausbezahlt ${m.month}`} placeholder="ct/kWh" value=${act[m.start] ?? ""} onInput=${ev => setAct(m.start, ev.target.value)} /></td>
+        <td class="r"><strong>${nf2.format(act[m.start] ?? m.used_ct ?? 0)}</strong></td>
+        <td class="r small">${m.oemag ? nf0.format(m.oemag.kwh) : "–"} / ${m.measured_kwh != null ? nf0.format(m.measured_kwh) : "–"}${m.oemag && m.oemag.full && !m.oemag.split && m.measured_kwh > 0 && Math.abs(m.oemag.kwh - m.measured_kwh) > Math.max(5, 0.05 * m.oemag.kwh) ? html` <span title="Gutschrift und Messung weichen um mehr als 5 % ab" style="color:var(--critical-text)">⚠</span>` : ""}</td></tr>`)}
       </tbody></table></div>
       ${months.length > 12 && html`<button class="ghost small" onClick=${() => setAll(!all)}>${all ? "Nur die letzten 12 Monate" : `Alle ${months.length} Monate anzeigen`}</button>`}
-      <p class="muted small">Alle Werte in ct/kWh. „gerechnet“ kommt aus dem Tarif des Monats (Marktpreis × Anteil, Monatsmittel der Börse, Tarifseite oder fester Preis). Ein tatsächlich ausbezahlter Wert ersetzt ihn für diesen Monat – nach dem Speichern wird rückwirkend neu gerechnet.</p>`}`;
+      <p class="muted small">Alle Werte in ct/kWh. „gerechnet“ kommt aus dem Tarif des Monats (Marktpreis × Anteil, Monatsmittel der Börse, Tarifseite oder fester Preis). Gibt es eine OeMAG-Gutschrift, gilt deren Tarif (* = aus einer Jahresabrechnung nach Tagen aufgeteilt); ein Wert „von Hand“ hat Vorrang – nach dem Speichern wird rückwirkend neu gerechnet.</p>`}`;
 }
 
 // Energiegemeinschaften (EEG/BEG): Preise wie auf der Abrechnung, Monatswerte von Hand oder aus der PDF-Abrechnung

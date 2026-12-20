@@ -81,8 +81,9 @@ def _rows(db, key) -> tuple[list[int], list[float]]:
 
 def load_data(db, cfg: EconomyConfig) -> dict:
     """Gespeicherte Daten der Online-Quellen, die die Tarife brauchen."""
+    from . import oemag
     plans = [*cfg.import_tariffs, *cfg.export_tariffs]
-    return {"market": market_rows(db),
+    return {"market": market_rows(db), "oemag": oemag.months(db),
             "spot": {m: _rows(db, spot_key(m)) for m in {p.market for p in plans if p.kind == "spot"}},
             "url": {url_key(p): _rows(db, url_key(p)) for p in plans if p.kind == "url"}}
 
@@ -110,6 +111,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
     data = data or {"market": [], "spot": {}, "url": {}}
     mk = ([t for t, _ in data["market"]], [c for _, c in data["market"]])
     actual = {p.date: p.ct for p in cfg.export_actual}
+    oemag_m = data.get("oemag") or {}
     day_cache: dict = {}
     missing: dict[str, str] = {}
 
@@ -150,8 +152,11 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
         d = datetime.fromtimestamp(t, tz).date()
         if key == "grid_export":
             mon = d.replace(day=1).isoformat()
-            if mon in actual:                       # tatsächlich ausbezahlt in diesem Monat
+            if mon in actual:                       # tatsächlich ausbezahlt in diesem Monat (von Hand)
                 return actual[mon]
+            oem = oemag_m.get(mon)
+            if oem and oem.get("ct") is not None:   # laut OeMAG-Gutschrift
+                return oem["ct"]
         ck = (key, d)
         if ck not in day_cache:
             day_cache[ck] = active_plan(cfg.export_tariffs if key == "grid_export" else cfg.import_tariffs, d)
@@ -410,7 +415,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
     # Vorteil je Jahr für die Prognose
     rate, basis, days = None, None, 0.0
     hints = []
-    if not cfg.export_tariffs and not cfg.export_actual:
+    if not cfg.export_tariffs and not cfg.export_actual and not data.get("oemag"):
         hints.append("Kein Einspeisetarif eingetragen – eingespeiste Energie wird mit 0 ct/kWh bewertet.")
     for c in eg_summary:
         if c["pending"]:
@@ -544,7 +549,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         "tariffs": {"import_now": round(price("grid_import", now), 4), "export_now": round(price("grid_export", now), 4),
                     "import_source": plan_name(active_plan(cfg.import_tariffs, today)) or "wie unter Strompreise",
                     "export_source": plan_name(active_plan(cfg.export_tariffs, today)) or "kein Tarif"},
-        "export_months": export_months(cfg, data, price, tz_name, first, today),
+        "export_months": export_months(cfg, data, price, tz_name, first, today, buckets),
         "split": split_months(cfg, buckets, first, today),
         "communities": eg_summary,
         "grid_fees": gf_months,
@@ -553,13 +558,20 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
     }
 
 
-def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: date, today: date) -> list[dict]:
+def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: date, today: date,
+                  buckets: dict[str, dict] | None = None) -> list[dict]:
     """Monate seit der ersten Investition (neueste zuerst): gültiger Einspeisetarif, Rechenwert (Mitte des
-    Monats bzw. heute), Marktpreis des Quartals (bei Marktpreis-Tarif), tatsächlich ausbezahlt und verwendet."""
+    Monats bzw. heute), Marktpreis des Quartals (bei Marktpreis-Tarif), OeMAG-Gutschrift, von Hand eingetragen
+    und verwendet; dazu die gemessene Einspeisung zum Abgleich mit der Gutschrift."""
     tz = ZoneInfo(tz_name)
     mk = {datetime.fromtimestamp(t, tz).date().isoformat(): c for t, c in data["market"]}
     actual = {p.date: p.ct for p in cfg.export_actual}
+    oem = data.get("oemag") or {}
+    buckets = buckets or {}
     out, m = [], first.replace(day=1)
+    # Monate vor der ersten Investition, für die es Gutschriften gibt, auch zeigen
+    if oem:
+        m = min(m, date.fromisoformat(min(oem)))
     while m <= today.replace(day=1):
         ref = min(today, m.replace(day=15))
         p = active_plan(cfg.export_tariffs, ref)
@@ -577,11 +589,21 @@ def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: da
                 t = datetime(ref.year, ref.month, ref.day, 12, tzinfo=tz).timestamp()
                 auto = round(price.plan_value(p, "grid_export", t, ref), 4)
         k = m.isoformat()
+        o = oem.get(k)
+        meas = buckets.get(m.strftime("%Y-%m"), {}).get("grid_export")
+        if k in actual:
+            used, source = actual[k], "manual"
+        elif o and o.get("ct") is not None:
+            used, source = o["ct"], "oemag"
+        else:
+            used, source = (auto if auto is not None else 0.0), "tariff"
         out.append({"month": m.strftime("%Y-%m"), "start": k, "quarter": f"{q.year}-Q{(q.month - 1) // 3 + 1}",
                     "quarter_first": m == q, "plan": plan_name(p), "kind": p.kind if p else None,
                     "market_ct": mp, "share_pct": p.share_pct if p is not None and p.kind == "market" else None,
-                    "auto_ct": auto, "actual_ct": actual.get(k),
-                    "used_ct": actual.get(k, auto if auto is not None else 0.0),
+                    "auto_ct": auto, "actual_ct": actual.get(k), "used_ct": used, "source": source,
+                    "oemag": {"ct": o["ct"], "kwh": o["kwh"], "eur": o["eur"], "split": o["split"], "full": o["full"],
+                              "refs": o["refs"]} if o else None,
+                    "measured_kwh": round(meas / 1000, 1) if meas is not None else None,
                     "current": m == today.replace(day=1)})
         m = _month_add(m, 1)
     return out[::-1]

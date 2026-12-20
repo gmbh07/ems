@@ -461,6 +461,13 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Monat“ zeigt für jeden Monat den gültigen Tarif und den Rechenwert; der **tatsächlich ausbezahlte** Wert lässt sich
   je Monat eintragen (z. B. einmal im Jahr laut Abrechnung) und ersetzt den Rechenwert – die Rechnung läuft
   rückwirkend neu. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
+- **OeMAG-Gutschriften einlesen:** Unter „OeMAG-Gutschriften“ die PDF-Belege aus den E-Mails „Einspeiseentgelt Nr. …“
+  hochladen (mehrere auf einmal, auch Jahresabrechnungen). Je Monat gilt dann der Tarif laut Gutschrift; Zeiträume über
+  mehrere Monate werden nach Tagen aufgeteilt (in der Tabelle mit * markiert). Reihenfolge: von Hand eingetragen →
+  OeMAG-Gutschrift → Tarif. Neben dem Tarif stehen die kWh laut Gutschrift und die vom EMS gemessene Einspeisung; weichen
+  sie in einem ganzen Monat um mehr als 5 % ab, erscheint ⚠. Gespeichert werden nur Beleg-Nr., Zeiträume, kWh, Tarif
+  und Beträge – keine Namen, Anschrift, Zählpunkt oder Bankdaten; die PDF selbst nicht. Dieselbe Gutschrift nochmals
+  hochladen ersetzt sie; einzelne lassen sich wieder entfernen.
 - **Energiegemeinschaften (EEG/BEG):** beliebig viele, je mit Mitgliedszeitraum, Preisen wie auf der Abrechnung
   (Einspeisung, Bezug, Servicegebühr je kWh, USt.), Netzentgelt-Ersparnis und Mitgliedsbeitrag. Je Monat werden
   Einspeisung an die Gemeinschaft (davon verschenkt, Tarif „Zero“), Gutschrift, Bezug und Kosten erfasst – von Hand
