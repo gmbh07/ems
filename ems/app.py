@@ -102,6 +102,9 @@ class EmsApp:
         self.ctrl.flex_ctl.overrides = self.vehicles.overrides
         from .gridfees import GridFeeService
         self.gridfees = GridFeeService(self.db, lambda: self.cfg.grid_fees, lambda: self.cfg.site.timezone)
+        self.prices.grid_fn = self.gridfees.kwh_ct
+        self.gridfees.auto_included = lambda: (self.cfg.prices.grid_import.grid_auto or any(
+            p.grid_auto for p in self.cfg.economy.import_tariffs))
         self.ctrl.quarter.on_complete = self._quarter_done
         self.ctrl.hooks.append(self.vehicles.hook)
         OCPP.authorize = lambda token, typ, cp_id: self.vehicles.authorize(token, typ, self._cp_name(cp_id))

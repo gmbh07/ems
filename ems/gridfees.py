@@ -109,6 +109,8 @@ class GridFeeService:
         self.builtin = json.loads(BUILTIN.read_text(encoding="utf-8"))
         self.checked: float | None = None
         self.error: str | None = None
+        self._day_cache: dict = {}
+        self.auto_included = lambda: False      # Bezugspreis bekommt die Netzentgelte je kWh automatisch
 
     # ------------------------------------------------------------------ Tariftabelle
     @property
@@ -157,23 +159,48 @@ class GridFeeService:
         end = a.get("transition_end") if a else None
         return date.fromisoformat(end) + timedelta(days=1) if end else date.fromisoformat(self.table["valid_from"])
 
+    def _period(self, day: date) -> dict | None:
+        """Frühere Netzentgelte (SNE-V 2018, vor der SNE-G-V) für einen Tag; vor dem ältesten Zeitraum dieser."""
+        ps = sorted(self.table.get("previous") or [], key=lambda p: p["valid_from"])
+        best = None
+        for p in ps:
+            if p["valid_from"] <= day.isoformat():
+                best = p
+        return best or (ps[0] if ps else None)
+
     def tariff(self, day: date, cfg=None) -> dict | None:
-        """Netzentgelt-Werte für einen Tag (ct netto) oder None (nicht eingerichtet / vor Gültigkeit der Tabelle)."""
+        """Netzentgelt-Werte für einen Tag (ct netto) oder None (nicht eingerichtet / keine Werte)."""
         cfg = cfg or self.cfg_fn()
         t = self.table
         a = t["areas"].get(cfg.area or "")
-        if not cfg.enabled or a is None or day < date.fromisoformat(t["valid_from"]):
+        if not cfg.enabled or a is None:
             return None
-        nf = self.new_from(cfg)
-        new = nf is not None and day >= nf
 
         def pick(own, val):
             return float(own) if own is not None else float(val)
-        out = {"area": cfg.area, "area_name": a["name"], "system": "new" if new else "transition",
-               "loss": pick(cfg.loss_ct, a["loss"]), "threshold_kw": float(t.get("threshold_kw", 10)),
-               "min_kw": float(t.get("min_kw", 2)), "snap": cfg.snap, "measured": cfg.measured,
-               "meter_fee_ct": cfg.meter_fee_eur_month * 100, "vat_pct": cfg.vat_pct,
-               "levies": float(cfg.levies_ct)}
+        base = {"area": cfg.area, "area_name": a["name"], "threshold_kw": float(t.get("threshold_kw", 10)),
+                "min_kw": float(t.get("min_kw", 2)), "snap": cfg.snap, "measured": cfg.measured,
+                "meter_fee_ct": cfg.meter_fee_eur_month * 100, "vat_pct": cfg.vat_pct}
+        if day < date.fromisoformat(t["valid_from"]):
+            p = self._period(day)
+            pa = (p or {}).get("areas", {}).get(cfg.area or "")
+            if pa is None:
+                return None
+            flat = cfg.old_flat_eur_year * 100 if cfg.old_flat_eur_year is not None else float(pa.get("flat_year", 0))
+            ap = pick(cfg.old_ap_ct, pa["ap"])
+            # SNAP gab es 2026 nur auf Antrag (Smart Meter mit Viertelstundenwerten), nicht für EEG-Mengen
+            snap = cfg.snap_old and bool(p.get("snap"))
+            low = pick(None, pa.get("ap_low", ap)) if snap else ap
+            out = {**base, "system": "old", "snap": snap, "loss": pick(cfg.loss_ct, pa.get("loss", a["loss"])), "lp": None,
+                   "flat_month": flat / 12, "ap": ap, "ap_low": low,
+                   "levies": pick(cfg.levies_ct, p.get("levies", 0.0)),
+                   "windows": {k: p[k] for k in ("snap", "winap") if p.get(k)}, "source": p.get("source")}
+            return out
+        nf = self.new_from(cfg)
+        new = nf is not None and day >= nf
+        out = {**base, "system": "new" if new else "transition", "loss": pick(cfg.loss_ct, a["loss"]),
+               "levies": pick(cfg.levies_ct, t.get("levies", 0.0)),
+               "windows": {k: t[k] for k in ("snap", "winap") if t.get(k)}, "source": t.get("source")}
         if new:
             f = a["final"]
             out.update(lp_low=pick(cfg.lp_low_ct, f["lp_low"]), lp_high=pick(cfg.lp_high_ct, f["lp_high"]),
@@ -190,6 +217,22 @@ class GridFeeService:
         if not cfg.snap:
             out["ap_low"] = out["ap"]
         return out
+
+    def kwh_ct(self, ts: float) -> float | None:
+        """Netzentgelte + Abgaben je kWh brutto zum Zeitpunkt ts (Arbeitspreis bzw. Nieder-Arbeitspreis in
+        SNAP/WiNAP, Netzverlust, Abgaben, USt.) – für den Bezugspreis. None = nicht eingerichtet."""
+        cfg = self.cfg_fn()
+        dt = datetime.fromtimestamp(ts, ZoneInfo(self.tz_fn()))
+        key = (dt.date(), cfg.model_dump_json(), self.table.get("version"))
+        tf = self._day_cache.get(key)
+        if key not in self._day_cache:
+            if len(self._day_cache) > 4000:
+                self._day_cache.clear()
+            tf = self._day_cache[key] = self.tariff(dt.date(), cfg)
+        if tf is None:
+            return None
+        ap = tf["ap_low"] if tf["snap"] and low_tariff(dt, tf["windows"]) else tf["ap"]
+        return (ap + tf["loss"] + tf["levies"]) * (1 + tf["vat_pct"] / 100)
 
     @staticmethod
     def power_cost(tf: dict, peak_kw: float | None) -> tuple[float, float | None]:
@@ -230,7 +273,7 @@ class GridFeeService:
             for ts, wh in self._hourly(ekey, a, b):
                 day = datetime.fromtimestamp(ts, tz)
                 tfd = self.tariff(day.date(), cfg) or tf
-                low = tf["snap"] and low_tariff(day, table)
+                low = tfd["snap"] and low_tariff(day, tfd["windows"])
                 kwh += wh / 1000
                 if low:
                     kwh_low += wh / 1000
@@ -241,7 +284,7 @@ class GridFeeService:
                 peak, pts = live_peak
             lp, kw_bill = self.power_cost(tf, peak)
             ap = res.pop(label + "_ap_ct", 0.0)
-            loss = kwh * (tf["loss"] + tf.get("levies", 0.0))    # Netzverlust + Abgaben je kWh
+            loss = kwh * (tf["loss"] + tf["levies"])               # Netzverlust + Abgaben je kWh
             net = ap + lp + loss + tf["meter_fee_ct"]
             vat = 1 + tf["vat_pct"] / 100
             res[label] = {"kwh": round(kwh, 2), "kwh_low": round(kwh_low, 2), "peak_kw": None if peak is None
@@ -251,7 +294,9 @@ class GridFeeService:
                           "total_eur": round(net * vat / 100, 2)}
         res["saving_eur"] = round(res["without"]["total_eur"] - res["with"]["total_eur"], 2)
         # Bezugspreis enthält die arbeitsabhängigen Netzentgelte schon: nur der Leistungsanteil zählt zusätzlich
-        if cfg.included_in_import:
+        res["saving_power_eur"] = round(res["without"]["power_eur"] - res["with"]["power_eur"], 2)
+        res["included"] = bool(cfg.included_in_import or self.auto_included())
+        if res["included"]:
             res["saving_extra_eur"] = round(res["without"]["power_eur"] - res["with"]["power_eur"], 2)
         else:
             res["saving_extra_eur"] = res["saving_eur"]
@@ -277,6 +322,6 @@ class GridFeeService:
             return None
         lp, kw = self.power_cost(tf, peak_kw)
         ap = kwh_year * ((1 - low_share) * tf["ap"] + low_share * tf["ap_low"])
-        net = 12 * (lp + tf["meter_fee_ct"]) + ap + kwh_year * (tf["loss"] + tf.get("levies", 0.0))
+        net = 12 * (lp + tf["meter_fee_ct"]) + ap + kwh_year * (tf["loss"] + tf["levies"])
         return {"total_eur": round(net * (1 + tf["vat_pct"] / 100) / 100, 2),
                 "power_eur": round(12 * lp * (1 + tf["vat_pct"] / 100) / 100, 2), "billed_kw": kw}

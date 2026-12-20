@@ -370,6 +370,7 @@ const SETTINGS = {
     ["grid_import.unit", "Bezug: Einheit der Zahl", "sel", { options: [["ct_kwh", "ct/kWh"], ["eur_kwh", "€/kWh"], ["eur_mwh", "€/MWh"]], show: d => d.grid_import?.source === "url" && d.grid_import?.pattern }],
     ["grid_import.market", "Bezug: Börse", "sel", { options: [["awattar_at", "Österreich"], ["awattar_de", "Deutschland"]], show: d => d.grid_import?.source === "spot" }],
     ["grid_import.factor", "Bezug: Faktor", "num", { step: 0.01, nullable: false, help: "z. B. 1,2 wenn die Quelle netto ohne 20 % USt. angibt", show: d => d.grid_import?.source !== "fixed" }],
+    ["grid_import.grid_auto", "Bezug: + Netzentgelte & Abgaben automatisch", "bool", { help: "je Stunde aus Regelung → Netzentgelte: Netznutzung (mit Nieder-Arbeitspreis in SNAP/WiNAP), Netzverlust, Abgaben, USt. – dann im Aufschlag keine Netzentgelte mehr eintragen" }],
     ["grid_import.add_ct", "Bezug: Aufschlag", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: "z. B. Netzentgelte, Abgaben, Händleraufschlag – wird zum ermittelten Preis addiert", show: d => d.grid_import?.source !== "fixed" }],
     ["grid_export.source", "Einspeisung: Quelle", "sel", { options: [["fixed", "Fester Preis"], ["url", "Link zur Tarifseite (wird regelmäßig geprüft)"], ["spot", "Börsenpreis je Stunde (aWATTar)"]] }],
     ["grid_export.fixed_ct", "Einspeisung: Preis", "num", { unit: "ct/kWh", step: 0.01, nullable: false, help: d => d.grid_export?.source === "fixed" ? "brutto, wie auf der Rechnung" : "Rückfallwert, solange noch kein Preis ermittelt wurde" }],
@@ -1607,11 +1608,12 @@ const GF_FIELDS = (areas) => [
   ["new_system", "Neue Netzentgelte (Leistungspreis auf die höchste Viertelstunde) gelten bereits", "bool", { help: "Die SNE-G-V gilt ab 01.01.2027, viele Netzbetreiber stellen aber erst nach einer Übergangszeit um. Erst wenn die Netzrechnung den zweistufigen Leistungspreis zeigt, anhaken." }],
   ["new_system_from", "gilt ab", "text", { placeholder: "JJJJ-MM-TT", nullable: true, show: d => d.new_system, help: "leer = Ende der Übergangszeit des Netzbereichs" }],
   ["measured", "Übergangszeit: Zähler mit Leistungsmessung (Lastprofil)", "bool", { show: d => !d.new_system, help: "sonst Pauschale je Zählpunkt statt Leistungspreis" }],
-  ["snap", "Nieder-Arbeitspreis (Sommer 10–16 Uhr, Winter 23–5 Uhr)", "bool"],
-  ["included_in_import", "Mein Bezugspreis enthält die Netzentgelte je kWh schon", "bool", { help: "dann zählt in der Wirtschaftlichkeit nur die zusätzliche Ersparnis beim Leistungspreis" }],
+  ["snap", "Nieder-Arbeitspreis ab 2027 (Sommer 10–16 Uhr, Winter 23–5 Uhr)", "bool"],
+  ["snap_old", "2026: Sommer-Nieder-Arbeitspreis beim Netzbetreiber beantragt", "bool", { help: "April–September 10–16 Uhr, nur mit Smart Meter (Viertelstundenwerte)" }],
+  ["included_in_import", "Mein Bezugspreis enthält die Netzentgelte je kWh schon (fester Aufschlag)", "bool", { help: "dann zählt in der Wirtschaftlichkeit nur die zusätzliche Ersparnis beim Leistungspreis. Mit „Netzentgelte & Abgaben automatisch“ beim Bezugstarif gilt das von selbst" }],
   ["vat_pct", "Umsatzsteuer", "num", { unit: "%" }],
   ["meter_fee_eur_month", "Messentgelt je Monat (netto)", "num", { unit: "€", help: "von der Netzrechnung, optional – gleich mit und ohne Anlage, ändert die Ersparnis nicht" }],
-  ["levies_ct", "Abgaben je kWh (netto)", "num", { unit: "ct/kWh", digits: 3, help: "Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust laut Rechnung (2026: 0,10 + 0,583 + 0,037 = 0,72 ct)" }],
+  ["levies_ct", "Abgaben je kWh (netto)", "num", { unit: "ct/kWh", digits: 3, nullable: true, placeholder: "laut Tabelle", help: "leer = Tabelle je Jahr. Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust laut Rechnung (2026: 0,10 + 0,583 + 0,037 = 0,72 ct)" }],
   ["auto_update", "Tarifwerte automatisch aktualisieren", "bool", { help: "neue Werte (z. B. die endgültige Verordnung) kommen täglich aus dem Projekt" }],
 ];
 const GF_OWN = [
@@ -1624,6 +1626,8 @@ const GF_OWN = [
   ["transition_lp_ct", "Übergangszeit: Leistungspreis", "num", { unit: "ct/kW·Monat", nullable: true }],
   ["transition_ap_ct", "Übergangszeit: Arbeitspreis", "num", { unit: "ct/kWh", nullable: true }],
   ["transition_ap_low_ct", "Übergangszeit: Nieder-Arbeitspreis", "num", { unit: "ct/kWh", nullable: true }],
+  ["old_ap_ct", "bis 2026: Arbeitspreis Netznutzung", "num", { unit: "ct/kWh", nullable: true }],
+  ["old_flat_eur_year", "bis 2026: Leistungspauschale", "num", { unit: "€/Jahr", nullable: true }],
 ];
 
 function QuarterTiles({ q, t, limit }) {
@@ -1672,18 +1676,19 @@ function ControlGridFees({ user }) {
         ${admin && html`<div class="row"><button class="primary" disabled=${!dirty || busy === "save"} onClick=${save}>Speichern</button>${dirty && html`<button class="ghost" onClick=${() => setD(g.config)}>Verwerfen</button>`}</div>`}</div>
       <div class="card"><h2>Gültige Werte</h2>
         ${!tf ? html`<p class="muted">${!g.config.enabled ? "Netzentgelt-Berechnung ist aus." : !g.config.area ? "Netzbereich wählen." : "Keine Werte für diesen Tag."}</p>` : html`
-        <p class="small">${tf.area_name} · ${tf.system === "new" ? "neue Netzentgelte (Leistungspreis für alle)" : "Übergangszeit"} · Stand ${fmtDate(g.tariff_day)}</p>
+        <p class="small">${tf.area_name} · ${tf.system === "new" ? "neue Netzentgelte (Leistungspreis für alle)" : tf.system === "old" ? "bisherige Netzentgelte (SNE-V 2018)" : "Übergangszeit"} · Stand ${fmtDate(g.tariff_day)}</p>
         <table><tbody>
           ${tf.system === "new" ? html`<tr><td>Leistungspreis bis ${nf1.format(tf.threshold_kw)} kW</td><td class="r">${gfCt(tf.lp_low, "ct/kW·Monat")}</td></tr>
             <tr><td>Leistungspreis darüber</td><td class="r">${gfCt(tf.lp_high, "ct/kW·Monat")}</td></tr>
-            <tr><td>Mindestleistung</td><td class="r">${gfKw(tf.min_kw)}</td></tr>` : tf.flat_month != null ? html`<tr><td>Pauschale je Zählpunkt</td><td class="r">${money(tf.flat_month * 12 / 100)} / Jahr</td></tr>`
+            <tr><td>Mindestleistung</td><td class="r">${gfKw(tf.min_kw)}</td></tr>` : tf.flat_month != null ? html`<tr><td>Leistungspauschale je Zählpunkt</td><td class="r">${money(tf.flat_month * 12 / 100)} / Jahr</td></tr>`
             : html`<tr><td>Leistungspreis (gemessen)</td><td class="r">${gfCt(tf.lp, "ct/kW·Monat")}</td></tr>`}
           <tr><td>Arbeitspreis</td><td class="r">${gfCt(tf.ap, "ct/kWh")}</td></tr>
           <tr><td>Nieder-Arbeitspreis${tf.snap ? "" : " (aus)"}</td><td class="r">${gfCt(tf.ap_low, "ct/kWh")}</td></tr>
           <tr><td>Netzverlustentgelt</td><td class="r">${gfCt(tf.loss, "ct/kWh")}</td></tr>
           <tr><td>Abgaben je kWh</td><td class="r">${gfCt(tf.levies, "ct/kWh")}</td></tr>
+          ${g.kwh_now != null && html`<tr><td><strong>Jetzt je kWh brutto</strong><div class="muted small">Netz + Abgaben + USt., ${g.kwh_now_low ? "Nieder-Arbeitspreis" : "Arbeitspreis"}${g.auto_included ? " – fließt in den Bezugspreis" : ""}</div></td><td class="r"><strong>${gfCt(g.kwh_now, "ct/kWh")}</strong></td></tr>`}
         </tbody></table>
-        <p class="muted small">Netto, zuzüglich ${nf1.format(tf.vat_pct)} % USt. Quelle: ${g.table.source || "Tariftabelle"} (${g.table.version}).</p>`}
+        <p class="muted small">Netto, zuzüglich ${nf1.format(tf.vat_pct)} % USt. Quelle: ${tf.source || g.table.source || "Tariftabelle"} (${g.table.version}).</p>`}
         ${admin && html`<div class="row"><button class="ghost" disabled=${busy === "refresh"} onClick=${refresh}>${busy === "refresh" ? "Prüfe …" : "Tarifwerte jetzt prüfen"}</button>${g.error && html`<span class="muted small">${g.error}</span>`}</div>`}</div>
     </div>
     <div class="card"><h2>Netzentgelte je Monat</h2>
@@ -2055,11 +2060,12 @@ function PlanEditor({ dir, list, onChange }) {
         ${p.kind === "url" && html`${cell("Link", html`<input aria-label="Link" style="min-width:22em" placeholder="https://…" value=${p.url || ""} onInput=${e => upd(i, { url: e.target.value })} />`)}
           ${cell("Suchtext vor dem Preis", html`<input aria-label="Suchtext" placeholder="z. B. Energiepreis" value=${p.anchor || ""} onInput=${e => upd(i, { anchor: e.target.value || null })} />`)}`}
         ${(p.kind === "spot" || p.kind === "url") && html`${cell("Faktor", n(i, "factor", { "aria-label": "Faktor" }))}${cell("Aufschlag ct/kWh", n(i, "add_ct", { "aria-label": "Aufschlag" }))}`}
+        ${dir === "import" && p.kind !== "prices" && html`<label class="check small" title="Netznutzung (mit Nieder-Arbeitspreis in SNAP/WiNAP), Netzverlust, Abgaben und USt. je Stunde aus Regelung → Netzentgelte"><input type="checkbox" checked=${!!p.grid_auto} onChange=${e => upd(i, { grid_auto: e.target.checked })} /><span>+ Netzentgelte & Abgaben automatisch</span></label>`}
         ${dir === "import" && p.kind !== "prices" && cell("davon Energiepreis ct/kWh", n(i, "energy_ct", { "aria-label": "Energiepreis", nullable: true, placeholder: "optional" }))}
         <span class="muted small">${p.kind === "market" ? "Quartalswert wird automatisch abgerufen; je Monat unten korrigierbar."
           : p.kind === "spot" ? "Stundenpreise werden automatisch geladen: Preis = Börse × Faktor + Aufschlag (z. B. Faktor 1,2 für 20 % USt.)."
           : p.kind === "url" ? "Der Preis wird täglich von der Seite gelesen (erster Preis nach dem Suchtext)."
-          : p.kind === "prices" ? "Preise aus Regelung → Strompreise." : ""}</span>
+          : p.kind === "prices" ? "Preise aus Regelung → Strompreise." : ""}${dir === "import" && p.grid_auto ? " Netzentgelte kommen je Stunde aus Regelung → Netzentgelte – der Aufschlag nur noch für Händleraufschlag o. Ä." : ""}</span>
       </div></div>`)}
     <div class="row" style="margin:8px 0"><button onClick=${add}>+ Tarif mit Zeitraum</button>
       ${list.length > 0 && html`<span class="muted small">Ein neuer Tarif beendet einen unbefristeten am Vortag. Überschneiden sich Zeiträume, gilt der später begonnene.</span>`}</div>`;

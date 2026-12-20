@@ -348,6 +348,7 @@ async def fetch_price(src: PriceSource, client: httpx.AsyncClient | None = None,
 # ---------------------------------------------------------------------- Dienst
 class PriceService:
     def __init__(self, db, cfg_getter, tz_getter):
+        self.grid_fn = None              # ts → Netzentgelte + Abgaben je kWh brutto (Regelung → Netzentgelte)
         self.db = db
         self._cfg = cfg_getter          # -> PriceConfig (immer aktuell aus den Einstellungen)
         self._tz = tz_getter            # -> Zeitzone der Anlage
@@ -409,8 +410,23 @@ class PriceService:
     def entries(self, key: str, limit: int = 400) -> list[dict]:
         return self.db.query("SELECT ts, ct, source FROM prices WHERE key=? ORDER BY ts DESC LIMIT ?", (key, limit))
 
+    def grid_part(self, ts: float) -> float:
+        """Netzentgelte + Abgaben (ct/kWh), die automatisch zum Bezugspreis kommen (je Stunde, mit SNAP/WiNAP)."""
+        if not self.grid_fn or not getattr(self.cfg, "grid_import").grid_auto:
+            return 0.0
+        try:
+            return self.grid_fn(ts) or 0.0
+        except Exception:                     # noqa: BLE001 – Preise dürfen daran nicht scheitern
+            return 0.0
+
     def price(self, key: str, ts: float, fallback: bool = True) -> float | None:
-        """Gültiger Preis (ct/kWh) zum Zeitpunkt ts."""
+        """Gültiger Preis (ct/kWh) zum Zeitpunkt ts (Bezug: mit automatischen Netzentgelten, falls eingestellt)."""
+        p = self._price(key, ts, fallback)
+        if p is not None and key == "grid_import":
+            p += self.grid_part(ts)
+        return p
+
+    def _price(self, key: str, ts: float, fallback: bool = True) -> float | None:
         with self._lock:
             tss, cts = self._cache.get(key, ([], []))
         i = bisect.bisect_right(tss, ts) - 1

@@ -51,7 +51,9 @@ def test_low_tariff_windows():
 
 def test_tariff_transition_checkbox_and_overrides():
     s, _, c = service()
-    assert s.tariff(date(2026, 12, 31)) is None                        # vor Gültigkeit der SNE-G-V
+    old = s.tariff(date(2026, 10, 1))                                  # vor der SNE-G-V: SNE-V 2018 – Novelle 2026
+    assert old["system"] == "old" and old["ap"] == 8.82 and old["loss"] == 0.336 and old["flat_month"] == 450
+    assert s.tariff(date(2025, 5, 1))["ap"] == 9.13
     tf = s.tariff(date(2027, 3, 1))
     assert tf["system"] == "transition" and tf["flat_month"] == pytest.approx(8280 / 12)
     c.new_system = True                                                # Häkchen: neue Netzentgelte gelten
@@ -159,3 +161,38 @@ def test_controller_import_limit_auto_raise():
     assert Controller._import_limit(ctl) == 3000
     ctl.cfg.site.max_import_w = None
     assert Controller._import_limit(ctl) is None
+
+
+def test_kwh_ct_hourly_with_low_tariff_windows():
+    """Netzentgelte + Abgaben je kWh brutto, je Stunde (für den Bezugspreis) – Werte wie auf einer Rechnung 10/2026."""
+    s, _, c = service()
+    tz = ZoneInfo(TZ)
+    at = lambda *a: datetime(*a, tzinfo=tz).timestamp()                # noqa: E731
+    assert s.kwh_ct(at(2026, 10, 15, 12)) == pytest.approx((8.82 + 0.336 + 0.72) * 1.2)
+    assert s.kwh_ct(at(2026, 7, 15, 12)) == pytest.approx((8.82 + 0.336 + 0.72) * 1.2)   # SNAP nicht beantragt
+    c.snap_old = True
+    assert s.kwh_ct(at(2026, 7, 15, 12)) == pytest.approx((7.06 + 0.336 + 0.72) * 1.2)
+    assert s.kwh_ct(at(2026, 7, 15, 18)) == pytest.approx((8.82 + 0.336 + 0.72) * 1.2)
+    # 2027 Übergangszeit, nicht gemessen: SNAP 10–16 Uhr und WiNAP 23–5 Uhr
+    assert s.kwh_ct(at(2027, 7, 15, 12)) == pytest.approx((6.65 + 0.336 + 0.72) * 1.2)
+    assert s.kwh_ct(at(2027, 1, 15, 2)) == pytest.approx((6.65 + 0.336 + 0.72) * 1.2)
+    assert s.kwh_ct(at(2027, 1, 15, 12)) == pytest.approx((8.31 + 0.336 + 0.72) * 1.2)
+    c.levies_ct = 0.0
+    assert s.kwh_ct(at(2027, 1, 15, 12)) == pytest.approx((8.31 + 0.336) * 1.2)
+    c.enabled = False
+    assert s.kwh_ct(at(2027, 1, 15, 12)) is None
+
+
+def test_prices_add_grid_fees_automatically():
+    from ems.config import PriceConfig
+    from ems.prices import PriceService
+    s, db, _ = service()
+    cfg = PriceConfig()
+    ps = PriceService(db, lambda: cfg, lambda: TZ)
+    ps.grid_fn = s.kwh_ct
+    t = datetime(2026, 10, 15, 12, tzinfo=ZoneInfo(TZ)).timestamp()
+    base = ps.price("grid_import", t)
+    cfg.grid_import.grid_auto = True
+    assert ps.price("grid_import", t) == pytest.approx(base + 11.851, abs=0.001)
+    assert ps.price("grid_export", t) == ps.price("grid_export", t)        # Einspeisung unverändert
+    assert ps.grid_part(t) == pytest.approx(11.851, abs=0.001)

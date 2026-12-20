@@ -316,6 +316,7 @@ class PriceSource(BaseModel):
     unit: Literal["ct_kwh", "eur_kwh", "eur_mwh"] = "ct_kwh"
     factor: float = 1.0                  # z. B. 1.2 für 20 % USt., wenn die Quelle netto angibt
     add_ct: float = 0.0                  # Aufschlag ct/kWh (z. B. Netzentgelte, Abgaben, Händleraufschlag)
+    grid_auto: bool = False              # Bezug: Netzentgelte + Abgaben je kWh automatisch (Regelung → Netzentgelte)
     market: Literal["awattar_at", "awattar_de"] = "awattar_at"   # nur source = spot
     # Auswahl aus mehreren Preisen auf einer Seite („Preis auswählen“): Tarifname, Umgebungstext, Position
     pick_heading: str | None = None
@@ -390,6 +391,7 @@ class TariffPlan(BaseModel):
     factor: float = Field(1.0, ge=0, le=5)                 # spot: Börsenpreis × Faktor + Aufschlag
     add_ct: float = Field(0.0, ge=-100, le=100)
     energy_ct: float | None = Field(None, ge=-100, le=300)  # Bezug: davon reiner Energiepreis (für Gemeinschaften)
+    grid_auto: bool = False                                 # Bezug: Netzentgelte + Abgaben je kWh automatisch dazu
 
     @field_validator("from_date")
     @classmethod
@@ -587,7 +589,7 @@ class GridFeeConfig(BaseModel):
     vat_pct: float = Field(20.0, ge=0, le=50)
     meter_fee_eur_month: float = Field(0.0, ge=0, le=100)   # Messentgelt je Monat (netto), falls bekannt
     # Abgaben je kWh (netto): Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust (Rechnung 2026)
-    levies_ct: float = Field(0.72, ge=0, le=20)
+    levies_ct: float | None = Field(None, ge=0, le=20)     # leer = Wert der Tariftabelle je Zeitraum
     auto_update: bool = True                 # Tariftabelle regelmäßig aus dem Projekt aktualisieren
     # eigene Werte (ct netto); leer = Wert aus der Tariftabelle
     lp_low_ct: float | None = Field(None, ge=0)        # Monatsleistungspreis bis 10 kW, ct/kW
@@ -599,6 +601,9 @@ class GridFeeConfig(BaseModel):
     transition_lp_ct: float | None = Field(None, ge=0)  # Übergangszeit, gemessen: ct/kW je Monat
     transition_ap_ct: float | None = Field(None, ge=0)
     transition_ap_low_ct: float | None = Field(None, ge=0)
+    snap_old: bool = False                   # 2026: Sommer-Nieder-Arbeitspreis beim Netzbetreiber beantragt
+    old_ap_ct: float | None = Field(None, ge=0)        # bis 2026 (SNE-V 2018): Arbeitspreis ct/kWh
+    old_flat_eur_year: float | None = Field(None, ge=0)  # bis 2026: Leistungspauschale €/Jahr
 
     @field_validator("new_system_from")
     @classmethod

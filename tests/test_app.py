@@ -437,7 +437,12 @@ async def test_gridfees_api_and_quarter_statistics(client, ems):
     cfg = {**g["config"], "enabled": True, "area": "wien", "new_system": True}
     assert (await client.put("/api/settings/grid_fees", json=cfg, headers=H)).status_code == 200
     g = (await client.get("/api/gridfees")).json()
-    assert g["new_from"] == "2028-01-01" and g["tariff"]["system"] == "transition"
+    assert g["new_from"] == "2028-01-01" and g["tariff"]["system"] in ("old", "transition")
+    assert g["kwh_now"] > 5 and g["auto_included"] is False
+    pr = (await client.get("/api/settings")).json()["prices"]
+    pr["grid_import"]["grid_auto"] = True
+    assert (await client.put("/api/settings/prices", json=pr, headers=H)).status_code == 200
+    assert (await client.get("/api/gridfees")).json()["auto_included"] is True
     ems._quarter_done(1_800_000_000, 4.5, 6.0, 900)
     ems.db._pool.submit(lambda: None).result()
     assert ems.db.one("SELECT avg FROM series WHERE key=?", (Q15_IMPORT,))["avg"] == 4.5

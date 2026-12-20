@@ -118,3 +118,26 @@ def test_grid_fee_saving_counts_in_benefit(db):
     assert r1["measured_benefit"] == pytest.approx(r0["measured_benefit"] + 20, abs=0.01)
     assert r1["annual_benefit"] == pytest.approx(r0["annual_benefit"] + 20, abs=0.5)
     assert len(r1["grid_fees"]) == 2
+
+
+def test_import_tariff_with_automatic_grid_fees(db):
+    """Bezugstarif + Netzentgelte automatisch je Stunde; Gemeinschaftsbezug ersetzt nur den Energiepreis."""
+    from ems.config import EnergyCommunity, CommunityMonth, TariffPlan
+    from ems.economy import community_effects, tariff_price
+
+    class Fees:
+        def kwh_ct(self, t):
+            return 12.0 if datetime.fromtimestamp(t, ZoneInfo(TZ)).hour == 12 else 10.0
+    plan = TariffPlan(from_date="2020-01-01", kind="fixed", ct=25.0, grid_auto=True)
+    cfg = EconomyConfig(import_tariffs=[plan], communities=[EnergyCommunity(
+        name="EEG", kind="eeg_regional", from_date="2026-01-01", import_ct=10.0,
+        months=[CommunityMonth(month="2026-10", import_kwh=10.0)])])
+    fn = tariff_price(cfg, price, TZ, None, Fees().kwh_ct)
+    assert fn("grid_import", ts("2026-10-15", 12)) == 37.0
+    assert fn("grid_import", ts("2026-10-15", 20)) == 35.0
+    assert fn("grid_export", ts("2026-10-15", 12)) == 0.0
+    per, _ = community_effects(cfg, {}, fn, TZ)
+    assert per["2026-10"] == pytest.approx(10 * 0.25 - 10 * 0.10)            # nur Energiepreis ersetzt
+    plan.grid_auto = False
+    fn = tariff_price(cfg, price, TZ, None, Fees().kwh_ct)
+    assert fn("grid_import", ts("2026-10-15", 12)) == 25.0

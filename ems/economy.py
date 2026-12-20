@@ -98,12 +98,14 @@ def active_plan(plans, d: date):
     return best
 
 
-def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = None):
+def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = None, grid=None, price_grid=None):
     """Preisfunktion für die Wirtschaftlichkeit (ct/kWh).
     Bezug: der Tarif, dessen Zeitraum passt; ohne Tarif die Preise aus „Strompreise“.
     Einspeisung – absichtlich unabhängig von „Strompreise“: der passende Tarif, ohne Tarif 0 ct. Ein per Hand
     eingetragener tatsächlich ausbezahlter Monatswert ersetzt den Rechenwert.
-    fn.missing sammelt Lücken (Monat → Text) für Hinweise."""
+    fn.missing sammelt Lücken (Monat → Text) für Hinweise.
+    grid(ts) liefert Netzentgelte + Abgaben je kWh brutto (Regelung → Netzentgelte) für Tarife mit „automatisch“;
+    price_grid(ts) den Anteil, den die Preise unter „Strompreise“ schon automatisch enthalten."""
     tz = ZoneInfo(tz_name)
     data = data or {"market": [], "spot": {}, "url": {}}
     mk = ([t for t, _ in data["market"]], [c for _, c in data["market"]])
@@ -159,8 +161,24 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
                 missing.setdefault(d.strftime("%Y-%m"), "kein Einspeisetarif für diesen Zeitraum")
                 return 0.0
             return price(key, t)
-        return plan_value(p, key, t, d)
+        v = plan_value(p, key, t, d)
+        if key == "grid_import" and p.grid_auto and p.kind != "prices":
+            g = grid(t) if grid else None
+            if g is None:
+                missing.setdefault(d.strftime("%Y-%m"), "Netzentgelte automatisch: Netzbereich unter Regelung → "
+                                                        "Netzentgelte einrichten")
+            v += g or 0.0
+        return v
+
+    def grid_part(t):
+        """Anteil Netzentgelte + Abgaben (ct/kWh), der automatisch im Bezugspreis steckt."""
+        d = datetime.fromtimestamp(t, tz).date()
+        p = active_plan(cfg.import_tariffs, d)
+        if p is not None and p.kind != "prices":
+            return (grid(t) or 0.0) if (p.grid_auto and grid) else 0.0
+        return (price_grid(t) or 0.0) if price_grid else 0.0
     fn.missing = missing
+    fn.grid_part = grid_part
     fn.plan_value = plan_value
     return fn
 
@@ -194,9 +212,10 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             ip = active_plan(cfg.import_tariffs, date(int(m.month[:4]), int(m.month[5:7]), 15))
             if ip is not None and ip.energy_ct is not None:
                 energy = ip.energy_ct / 100
-            else:   # Aufschlag (Netzentgelte, Abgaben) fällt auch beim Bezug aus der Gemeinschaft an
+            else:   # Aufschlag bzw. automatische Netzentgelte fallen auch beim Bezug aus der Gemeinschaft an
                 add = ip.add_ct if ip is not None and ip.kind in ("url", "spot") else 0.0
-                energy = (price("grid_import", mid) - add) / 100
+                gp = getattr(price, "grid_part", None)
+                energy = (price("grid_import", mid) - add - (gp(mid) if gp else 0.0)) / 100
             received, paid = community_amounts(c, m)
             zp = zero_price(c, m.month)
             zero_income = m.export_free_kwh * zp.ct / 100 if zp else 0.0      # vom Empfänger bezahlt
@@ -319,14 +338,14 @@ def community_fee(cfg: EconomyConfig, ms: date, me: date) -> float:
     return fee
 
 
-def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=None) -> dict:
+def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=None, price_grid=None) -> dict:
     """Wirtschaftlichkeitsrechnung. price(key, ts) -> ct/kWh (Preise aus „Strompreise“, nur für den Bezug)."""
     tz = ZoneInfo(tz_name)
     invs = sorted(cfg.investments, key=lambda i: i.date)
     if not invs:
         return {"configured": False}
     data = load_data(db, cfg)
-    price = tariff_price(cfg, price, tz_name, data)
+    price = tariff_price(cfg, price, tz_name, data, getattr(gridfees, "kwh_ct", None), price_grid)
     today = datetime.fromtimestamp(now, tz).date()
     first = date.fromisoformat(invs[0].date)
     m0 = first.replace(day=1)
@@ -371,6 +390,11 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
     hints = []
     if not cfg.export_tariffs and not cfg.export_actual:
         hints.append("Kein Einspeisetarif eingetragen – eingespeiste Energie wird mit 0 ct/kWh bewertet.")
+    for p in cfg.import_tariffs:
+        if p.grid_auto and p.kind in ("url", "spot") and p.add_ct >= 5:
+            hints.append(f"Bezugstarif {p.label or p.from_date}: Netzentgelte werden automatisch addiert, der Aufschlag "
+                         f"von {p.add_ct:.2f} ct/kWh wohl zusätzlich – enthält er noch Netzentgelte, auf den "
+                         "Händleraufschlag reduzieren.")
     if cfg.expected_benefit is not None:
         rate, basis = float(cfg.expected_benefit), "manuell eingetragen"
     elif data_start is not None:

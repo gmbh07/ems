@@ -1,5 +1,5 @@
 {
- "version": "2027-entwurf-20261029",
+ "version": "2027-entwurf-20261029-b",
  "status": "Entwurf",
  "source": "SNE-T-V 2027, Begutachtungsentwurf der E-Control vom 29.10.2026 (Netzebene 7, § 5 und § 11); Übergangszeiträume: Entwurf der Novelle der SNE-G-V (§ 6 Abs. 3a); Struktur: SNE-G-V, BGBl. II Nr. 299/2026",
  "valid_from": "2027-01-01",
@@ -297,5 +297,190 @@
     "ap_low_unmeasured": 13.34
    }
   }
- }
+ },
+ "levies": 0.72,
+ "levies_note": "Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust, ct/kWh netto; 2027 angenommen wie 2026",
+ "previous": [
+  {
+   "valid_from": "2025-01-01",
+   "source": "SNE-V 2018 – Novelle 2025, BGBl. II Nr. 370/2024 (§ 5 Abs. 1 Z 6, § 6 lit. b)",
+   "levies": 2.12,
+   "levies_note": "Annahme: Elektrizitätsabgabe 1,5 ct + Förderbeiträge wie 2026",
+   "areas": {
+    "burgenland": {
+     "ap": 7.26,
+     "loss": 0.0,
+     "flat_year": 4800
+    },
+    "kaernten": {
+     "ap": 9.76,
+     "loss": 0.647,
+     "flat_year": 4800
+    },
+    "klagenfurt": {
+     "ap": 7.25,
+     "loss": 0.771,
+     "flat_year": 4800
+    },
+    "niederoesterreich": {
+     "ap": 8.2,
+     "loss": 0.452,
+     "flat_year": 4800
+    },
+    "oberoesterreich": {
+     "ap": 6.23,
+     "loss": 0.554,
+     "flat_year": 4800
+    },
+    "linz": {
+     "ap": 5.28,
+     "loss": 0.416,
+     "flat_year": 4800
+    },
+    "salzburg": {
+     "ap": 7.47,
+     "loss": 0.503,
+     "flat_year": 4800
+    },
+    "steiermark": {
+     "ap": 9.13,
+     "loss": 0.444,
+     "flat_year": 4800
+    },
+    "graz": {
+     "ap": 5.4,
+     "loss": 0.743,
+     "flat_year": 4800
+    },
+    "tirol": {
+     "ap": 5.99,
+     "loss": 0.472,
+     "flat_year": 4800
+    },
+    "innsbruck": {
+     "ap": 7.81,
+     "loss": 0.676,
+     "flat_year": 4800
+    },
+    "vorarlberg": {
+     "ap": 5.4,
+     "loss": 0.485,
+     "flat_year": 4800
+    },
+    "wien": {
+     "ap": 7.4,
+     "loss": 0.7,
+     "flat_year": 4800
+    },
+    "kleinwalsertal": {
+     "ap": 20.01,
+     "loss": 0.53,
+     "flat_year": 4800
+    }
+   }
+  },
+  {
+   "valid_from": "2026-01-01",
+   "source": "SNE-V 2018 – Novelle 2026, BGBl. II Nr. 305/2025 (§ 5 Abs. 1 Z 6, § 6 lit. b)",
+   "levies": 0.72,
+   "snap": {
+    "months": [
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "from": 10,
+    "to": 16
+   },
+   "areas": {
+    "burgenland": {
+     "ap": 8.46,
+     "ap_low": 6.77,
+     "loss": 0.0,
+     "flat_year": 5400
+    },
+    "kaernten": {
+     "ap": 9.67,
+     "ap_low": 7.74,
+     "loss": 0.368,
+     "flat_year": 5400
+    },
+    "klagenfurt": {
+     "ap": 6.9,
+     "ap_low": 5.52,
+     "loss": 0.578,
+     "flat_year": 5400
+    },
+    "niederoesterreich": {
+     "ap": 8.79,
+     "ap_low": 7.03,
+     "loss": 0.384,
+     "flat_year": 5400
+    },
+    "oberoesterreich": {
+     "ap": 6.29,
+     "ap_low": 5.03,
+     "loss": 0.528,
+     "flat_year": 5400
+    },
+    "linz": {
+     "ap": 5.57,
+     "ap_low": 4.46,
+     "loss": 0.487,
+     "flat_year": 5400
+    },
+    "salzburg": {
+     "ap": 6.59,
+     "ap_low": 5.27,
+     "loss": 0.357,
+     "flat_year": 5400
+    },
+    "steiermark": {
+     "ap": 8.82,
+     "ap_low": 7.06,
+     "loss": 0.336,
+     "flat_year": 5400
+    },
+    "graz": {
+     "ap": 5.17,
+     "ap_low": 4.14,
+     "loss": 0.658,
+     "flat_year": 5400
+    },
+    "tirol": {
+     "ap": 6.81,
+     "ap_low": 5.45,
+     "loss": 0.293,
+     "flat_year": 5400
+    },
+    "innsbruck": {
+     "ap": 8.03,
+     "ap_low": 6.42,
+     "loss": 0.453,
+     "flat_year": 5400
+    },
+    "vorarlberg": {
+     "ap": 4.96,
+     "ap_low": 3.97,
+     "loss": 0.393,
+     "flat_year": 5400
+    },
+    "wien": {
+     "ap": 6.98,
+     "ap_low": 5.58,
+     "loss": 0.7,
+     "flat_year": 5400
+    },
+    "kleinwalsertal": {
+     "ap": 17.73,
+     "ap_low": 14.18,
+     "loss": 0.401,
+     "flat_year": 5400
+    }
+   }
+  }
+ ]
 }

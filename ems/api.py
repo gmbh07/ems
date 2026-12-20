@@ -890,7 +890,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         from .economy import calculate
         ems.recorder.flush()
         res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time(),
-                           ems.gridfees)
+                           ems.gridfees, ems.prices.grid_part)
         res["currency"] = ems.cfg.prices.currency
         res["market"] = ems.market.status
         res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
@@ -1113,12 +1113,17 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"ok": True}
 
     # ------------------------------------------------------------------ Netzentgelte (SNE-G-V ab 2027)
+    def _low_now() -> bool:
+        from .gridfees import low_tariff
+        tf = ems.gridfees.tariff(datetime.now(ZoneInfo(ems.cfg.site.timezone)).date())
+        return bool(tf and tf["snap"] and low_tariff(datetime.now(ZoneInfo(ems.cfg.site.timezone)), tf["windows"]))
+
     def _gridfee_view() -> dict:
         from .gridfees import area_from_postcode
         g, cfg = ems.gridfees, ems.cfg.grid_fees
         t = g.table
         today = datetime.now(ZoneInfo(ems.cfg.site.timezone)).date()
-        day = max(today, date.fromisoformat(t["valid_from"]))
+        day = today
         area = t["areas"].get(cfg.area or "")
         q = ems.ctrl.quarter
         nf = g.new_from(cfg)
@@ -1130,7 +1135,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "planned_new_from": (date.fromisoformat(area["transition_end"]) + timedelta(days=1)).isoformat()
                 if area and area.get("transition_end") else None,
                 "quarter": q.status(ems.ctrl.site.get("grid_power")),
-                "checked": g.checked, "error": g.error,
+                "checked": g.checked, "error": g.error, "kwh_now": g.kwh_ct(time.time()),
+                "kwh_now_low": _low_now(), "auto_included": g.auto_included(),
                 "address": ems.cfg.forecast.address}
 
     @app.get("/api/gridfees", dependencies=[Depends(viewer)])
