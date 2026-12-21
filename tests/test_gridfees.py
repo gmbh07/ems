@@ -251,3 +251,21 @@ def test_values_2025_like_invoice():
     t = datetime(2025, 2, 10, 12, tzinfo=ZoneInfo(TZ)).timestamp()
     assert s.kwh_ct(t) == pytest.approx((9.13 + 0.444 + 2.296) * 1.2)
     assert s.community_saving_ct(date(2025, 2, 1), "beg") == 0
+
+
+def test_month_reads_table_once_and_refresh_resets_cache():
+    """Tariftabelle wird nicht je Stunde neu aus der Datenbank gelesen (Wirtschaftlichkeit über viele Jahre)."""
+    s, db, c = service(new_system=True, new_system_from="2027-01-01")
+    tz = ZoneInfo(TZ)
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", [
+        (k, int(datetime(2026, 3, d, h, tzinfo=tz).timestamp()), 500.0)
+        for k in ("site:grid_import", "site:home") for d in range(1, 29) for h in range(24)])
+    reads = []
+    orig = db.get_meta
+    db.get_meta = lambda k, *a: (reads.append(k), orig(k, *a))[1]
+    m = s.month(date(2026, 3, 1))
+    assert m["with"]["kwh"] == 28 * 24 * 0.5
+    assert reads.count(META) <= 1
+    s._table_at -= 1000                                     # nach Ablauf wieder aus der Datenbank
+    s.table
+    assert reads.count(META) == 2

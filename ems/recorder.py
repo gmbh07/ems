@@ -279,8 +279,15 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
     buckets: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     totals: dict[str, float] = defaultdict(float)
     hourly: dict[int, dict[str, float]] = defaultdict(dict)
+    seen: dict[int, str] = {}                       # je Stunde nur einmal umrechnen (mehrere Größen je Stunde)
+
+    def local(ts: int) -> str:
+        b = seen.get(ts)
+        if b is None:
+            b = seen[ts] = _local_bucket(ts, group, tz)
+        return b
     for r in rows:
-        b = _local_bucket(r["bucket"], group, tz)
+        b = local(r["bucket"])
         buckets[b][r["key"]] += r["wh"]
         totals[r["key"]] += r["wh"]
         if r["key"].startswith("site:"):
@@ -290,7 +297,7 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
         from .prices import costs
         per_hour, money = costs(hourly, price)
         for h, c in per_hour.items():
-            b = _local_bucket(h, group, tz)
+            b = local(h)
             for k, v in c.items():
                 buckets[b][f"site:cost_{k}"] += v
 

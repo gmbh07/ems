@@ -110,19 +110,24 @@ class GridFeeService:
         self.checked: float | None = None
         self.error: str | None = None
         self._day_cache: dict = {}
+        self._table: dict | None = None            # zwischengespeicherte Tariftabelle (Lesen + JSON kostet je Aufruf)
+        self._table_at = 0.0
         self.auto_included = lambda: False      # Bezugspreis bekommt die Netzentgelte je kWh automatisch
         self.communities_fn = lambda: []        # Energiegemeinschaften (Wirtschaftlichkeit) für die EEG-Reduktion
 
     # ------------------------------------------------------------------ Tariftabelle
     @property
     def table(self) -> dict:
+        if self._table is not None and time.monotonic() - self._table_at < 300:
+            return self._table
         try:
             remote = json.loads(self.db.get_meta(META) or "null")
         except ValueError:
             remote = None
-        if valid_table(remote) and str(remote.get("version", "")) >= str(self.builtin.get("version", "")):
-            return remote
-        return self.builtin
+        t = remote if valid_table(remote) and str(remote.get("version", "")) >= str(self.builtin.get("version", "")) \
+            else self.builtin
+        self._table, self._table_at = t, time.monotonic()
+        return t
 
     async def refresh(self, client_factory=None) -> dict:
         """Tariftabelle aus dem Projekt holen (z. B. endgültige SNE-T-V); eigene Werte bleiben unberührt."""
@@ -142,6 +147,7 @@ class GridFeeService:
         changed = data.get("version") != self.table.get("version")
         if str(data.get("version", "")) >= str(self.builtin.get("version", "")):
             self.db.set_meta(META, json.dumps(data))
+            self._table = None
         return {"ok": True, "version": self.table.get("version"), "changed": changed}
 
     def areas(self) -> list[dict]:
@@ -308,11 +314,15 @@ class GridFeeService:
         a, b = datetime(ms.year, ms.month, 1, tzinfo=tz).timestamp(), datetime(me.year, me.month, 1, tzinfo=tz).timestamp()
         table = self.table
         res = {"month": ms.strftime("%Y-%m"), "system": tf["system"], "area": tf["area_name"]}
+        per_day: dict[date, dict] = {}                         # Werte gelten je Tag – nicht je Stunde neu ermitteln
         for label, ekey, pkey in (("with", "site:grid_import", Q15_IMPORT), ("without", "site:home", Q15_HOME)):
             kwh = kwh_low = 0.0
             for ts, wh in (self._home_hourly(a, b) if label == "without" else self._hourly(ekey, a, b)):
                 day = datetime.fromtimestamp(ts, tz)
-                tfd = self.tariff(day.date(), cfg) or tf
+                d = day.date()
+                tfd = per_day.get(d)
+                if tfd is None:
+                    tfd = per_day[d] = self.tariff(d, cfg) or tf
                 low = tfd["snap"] and low_tariff(day, tfd["windows"])
                 kwh += wh / 1000
                 if low:

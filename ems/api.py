@@ -941,13 +941,38 @@ def create_app(ems: EmsApp) -> FastAPI:
                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
         return rep
 
+    eco_cache: dict = {}
+
+    def _oemag_stamp():
+        from .oemag import ensure_schema
+        ensure_schema(db)
+        r = db.one("SELECT COUNT(*) AS n, MAX(added) AS a, TOTAL(total_eur) AS s FROM oemag")
+        return tuple(r.values()) if r else None
+
+    def _eco_stamp() -> tuple:
+        """Fingerabdruck aller Eingaben der Wirtschaftlichkeit: Einstellungen, Energie- und Preisdaten."""
+        cfg = ems.cfg
+        e = db.one("SELECT COUNT(*) AS n, MAX(bucket) AS b, TOTAL(wh) AS s FROM energy WHERE key LIKE 'site:%'")
+        p = db.one("SELECT COUNT(*) AS n, MAX(ts) AS t, TOTAL(ct) AS s FROM prices")
+        return (cfg.economy.model_dump_json(), cfg.grid_fees.model_dump_json(), cfg.prices.model_dump_json(),
+                cfg.site.timezone, tuple(e.values()) if e else None, tuple(p.values()) if p else None, _oemag_stamp(),
+                db.get_meta("gridfees_table") is not None)
+
     @app.get("/api/economy", dependencies=[Depends(viewer)])
     async def economy():
-        """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite."""
+        """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite.
+        Das Ergebnis bleibt bis zu 2 Minuten gespeichert, solange sich keine Eingabe ändert (Wechsel der Unterpunkte)."""
         from .economy import calculate
         ems.recorder.flush()
-        res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time(),
-                           ems.gridfees, ems.prices.grid_part)
+        stamp = await db.run(_eco_stamp)
+        hit = eco_cache.get("res")
+        if hit and hit[0] == stamp and time.monotonic() - hit[1] < 120:
+            res = dict(hit[2])
+        else:
+            res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time(),
+                               ems.gridfees, ems.prices.grid_part)
+            eco_cache["res"] = (stamp, time.monotonic(), res)
+            res = dict(res)
         res["currency"] = ems.cfg.prices.currency
         res["market"] = ems.market.status
         res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
