@@ -118,3 +118,50 @@ async def test_api_documents_import_archive_delete(client, monkeypatch, tmp_path
     assert (await client.delete(f"/api/documents/{lst[0]['id']}", headers=H)).status_code == 200
     assert (await client.get("/api/economy/oemag")).json() == []
     assert (await client.get("/api/documents")).json() == []
+
+
+async def test_api_documents_community_groups_and_zip(client, monkeypatch):  # noqa: F811
+    import io
+    import zipfile
+    from tests.test_tariff_plans import INVOICE_EXPORT, INVOICE_QUARTER
+    texts = {b"%PDF-bill": BILL, b"%PDF-oemag": MONTHLY, b"%PDF-eeg": INVOICE_EXPORT, b"%PDF-q": INVOICE_QUARTER}
+    monkeypatch.setattr(estmk, "pdf_text", lambda data: texts.get(data, "nichts"))
+    monkeypatch.setattr(eginvoice, "pdf_text", lambda data: texts.get(data, "nichts"))
+    hp = {**H, "Content-Type": "application/pdf"}
+    for body in texts:
+        r = await client.post("/api/documents", content=body, headers=hp)
+        assert r.status_code == 200, r.text
+    r = (await client.post("/api/documents", content=b"%PDF-eeg", headers=hp)).json()
+    assert r["duplicate"] is True
+    comms = {c["name"]: c for c in (await client.get("/api/settings")).json()["economy"]["communities"]}
+    assert comms["Muster - BEG"]["months"][0]["export_kwh"] == 1200.5 and comms["Muster - BEG"]["kind"] == "beg"
+    assert [m["month"] for m in comms["Muster EEG"]["months"]] == ["2026-01", "2026-02"]
+    lst = (await client.get("/api/documents")).json()
+    assert [(d["year"], d["group"]) for d in lst] == [
+        (2026, "Muster - BEG"), (2026, "Muster EEG"), (2025, "OeMAG-Gutschriften"), (2024, "Stromrechnungen")]
+    assert lst[1]["period_from"] == "2026-01-01" and lst[1]["period_to"] == "2026-02-28"
+    # ZIP: alle bzw. Auswahl, geordnet nach Jahr/Gruppe
+    z = await client.get("/api/documents/zip")
+    assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
+    names = sorted(zipfile.ZipFile(io.BytesIO(z.content)).namelist())
+    assert names[0].startswith("2024/Stromrechnungen/2024-12-01_bis_2025-02-28_12345_100_2025") and len(names) == 4
+    assert any(n.startswith("2026/Muster - BEG/") for n in names)
+    z = await client.get(f"/api/documents/zip?ids={lst[0]['id']},{lst[2]['id']}&name=Auswahl 2026")
+    assert sorted(zipfile.ZipFile(io.BytesIO(z.content)).namelist())[0].startswith("2025/OeMAG-Gutschriften/")
+    assert "Auswahl%202026.zip" in z.headers["content-disposition"]
+    assert (await client.get("/api/documents/zip?ids=999")).status_code == 404
+    # Löschen der Gemeinschafts-Abrechnung nimmt die Monatswerte zurück
+    assert (await client.delete(f"/api/documents/{lst[1]['id']}", headers=H)).status_code == 200
+    comms = {c["name"]: c for c in (await client.get("/api/settings")).json()["economy"]["communities"]}
+    assert comms["Muster EEG"]["months"] == []
+
+
+async def test_older_upload_endpoints_archive_too(client, monkeypatch):  # noqa: F811
+    from tests.test_tariff_plans import INVOICE_IMPORT
+    monkeypatch.setattr(eginvoice, "pdf_text", lambda data: MONTHLY if data == b"%PDF-o" else INVOICE_IMPORT)
+    hp = {**H, "Content-Type": "application/pdf", "X-Filename": "gs.pdf"}
+    assert (await client.post("/api/economy/oemag", content=b"%PDF-o", headers=hp)).status_code == 200
+    assert (await client.post("/api/economy/invoice", content=b"%PDF-i", headers=hp)).status_code == 200
+    assert (await client.post("/api/economy/invoice", content=b"%PDF-i", headers=hp)).status_code == 200
+    lst = (await client.get("/api/documents")).json()
+    assert sorted(d["group"] for d in lst) == ["EEG Musterdorf", "OeMAG-Gutschriften"]

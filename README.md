@@ -474,7 +474,8 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   je Monat eintragen (z. B. einmal im Jahr laut Abrechnung) und ersetzt den Rechenwert – die Rechnung läuft
   rückwirkend neu. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
 - **Belege (Belegimport und Belegarchiv):** Unter *Wirtschaftlichkeit → Belege* Stromrechnungen der Energie
-  Steiermark und Gutschriften der OeMAG als PDF einlesen – mehrere auf einmal, die Art wird am Inhalt erkannt.
+  Steiermark, Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften als PDF einlesen – mehrere auf einmal,
+  die Art wird am Inhalt erkannt.
   Aus einer **Stromrechnung** (Monats-, Zwischen- oder Jahresabrechnung) entsteht je Tag der Gesamtpreis für Netzbezug:
   (Energiepreis + Netznutzung Arbeit + Netzverlust + arbeitsabhängige Abgaben) × (1 + USt.). Gestufte Energiepreise
   werden nach Menge gemittelt; Grundgebühr, Leistungs- und Messpauschalen, Rabatte, Boni und Stromkostenzuschuss zählen
@@ -483,9 +484,15 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Einspeisegutschrift auf der Rechnung (steirerSONNE/AgrarStrom Sonne) als Einspeisetarif (Betrag ÷ Menge). Im Zeitraum
   der Rechnung ersetzen sie Tarife aus Tarifdateien und früheren Rechnungen; von Hand eingetragene Tarife bleiben.
   „Alle Rechnungen erneut übernehmen“ wendet alle archivierten Rechnungen noch einmal an (z. B. nach dem Import einer
-  Tarifdatei). Eine **OeMAG-Gutschrift** wird wie unter *Einspeisevergütung* übernommen. Jeder Beleg landet im
-  **Belegarchiv** – je Jahr (Beginn des Abrechnungszeitraums), im Jahr nach Abrechnungszeitraum sortiert, mit Öffnen,
-  Herunterladen und Löschen (Löschen nimmt auch die übernommenen Tarife bzw. die Gutschrift zurück). Dieselbe Datei
+  Tarifdatei). Eine **OeMAG-Gutschrift** wird wie unter *Einspeisevergütung* übernommen, die **Abrechnung einer
+  Energiegemeinschaft** wie unter *Energiegemeinschaften* (Monatswerte und Preise; die Gemeinschaft wird nach Namen
+  zugeordnet oder angelegt). Jeder Beleg landet im **Belegarchiv** – auch die unter *Einspeisevergütung* und
+  *Energiegemeinschaften* eingelesenen. Das Archiv gliedert je Jahr (Beginn des Abrechnungszeitraums) in die Gruppen
+  „Stromrechnungen“, „OeMAG-Gutschriften“ und je Energiegemeinschaft, darin nach Abrechnungszeitraum sortiert, mit
+  Öffnen, Herunterladen und Löschen (Löschen nimmt auch die übernommenen Tarife, Gutschriften bzw. Monatswerte zurück).
+  Oben gibt es eine **Suche** (Nummer, Zeitraum, Betrag, Gemeinschaft …), Auswahl nach Jahr und Art sowie eine
+  **Schnellauswahl** (letzte 12 Monate, Jahre, Gruppen). **Herunterladen als ZIP:** alle Belege, die gefilterte
+  Auswahl, ein Jahr oder eine Gruppe – im ZIP geordnet nach Jahr/Art/Zeitraum. Dieselbe Datei
   wird nicht doppelt abgelegt, ein erneut zugestellter Beleg mit gleicher Nummer ersetzt den bisherigen. Die PDFs liegen
   in der Datenbank (in der Datensicherung enthalten, im Analyse-Export nicht).
 - **OeMAG-Gutschriften einlesen:** Unter „OeMAG-Gutschriften“ die PDF-Belege aus den E-Mails „Einspeiseentgelt Nr. …“

@@ -99,3 +99,45 @@ def parse_invoice(text: str) -> dict:
         "total_eur": round(_f(total), 2) if total else None,
         "number": number,
     }
+
+
+def _norm(s: str | None) -> str:
+    return re.sub(r"[^a-z0-9äöüß]+", " ", (s or "").lower()).strip()
+
+
+def merge_community(communities: list[dict], inv: dict) -> tuple[list[dict], str]:
+    """Eine ausgelesene Abrechnung in die Gemeinschaften eintragen (wie beim Einlesen unter Energiegemeinschaften):
+    Gemeinschaft nach Namen zuordnen oder anlegen, Monatswerte setzen, Preise nur aus der neuesten Abrechnung."""
+    comms = [dict(c) for c in communities]
+    n = _norm(inv.get("community"))
+    i = next((j for j, c in enumerate(comms) if _norm(c.get("name")) and _norm(c.get("name")) == n), None)
+    if i is None and n:
+        i = next((j for j, c in enumerate(comms) if _norm(c.get("name")) and (n in _norm(c["name"]) or _norm(c["name"]) in n)), None)
+    if i is None:
+        comms.append({"name": inv.get("community") or "Energiegemeinschaft",
+                      "kind": "beg" if "beg" in n.split() else "eeg_regional", "from_date": inv["month"] + "-01",
+                      "months": []})
+        i = len(comms) - 1
+    c = comms[i]
+    months = [dict(m) for m in c.get("months") or []]
+    exp = inv["direction"] == "export"
+    if not any(m["month"] > inv["month"] for m in months):
+        if inv.get("price_ct") is not None:
+            c["export_ct" if exp else "import_ct"] = inv["price_ct"]
+        c["export_fee_ct" if exp else "import_fee_ct"] = inv.get("fee_ct") or 0.0
+        if inv.get("vat_pct"):
+            c["vat_pct"] = inv["vat_pct"]
+        if inv.get("export_vat_pct") is not None:
+            c["export_vat_pct"] = inv["export_vat_pct"]
+    if inv["month"] + "-01" < (c.get("from_date") or "9999"):
+        c["from_date"] = inv["month"] + "-01"
+    cur = next((m for m in months if m["month"] == inv["month"]),
+               {"month": inv["month"], "import_kwh": 0.0, "import_eur": None, "export_kwh": 0.0, "export_free_kwh": 0.0,
+                "export_eur": None, "refs": []})
+    m = {**cur, **({"export_kwh": inv["kwh"], "export_free_kwh": inv.get("free_kwh") or 0.0, "export_eur": inv.get("total_eur")}
+                   if exp else {"import_kwh": inv["kwh"], "import_eur": inv.get("total_eur")})}
+    m["refs"] = sorted(set(cur.get("refs") or []) | ({inv["number"]} if inv.get("number") else set()))
+    m["source"] = "pdf"
+    c["months"] = sorted([x for x in months if x["month"] != inv["month"]] + [m], key=lambda x: x["month"])
+    comms[i] = c
+    return comms, c["name"]

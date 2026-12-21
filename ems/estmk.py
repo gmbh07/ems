@@ -43,7 +43,7 @@ def pdf_text(data: bytes) -> str:
 
 
 def is_estmk(text: str) -> bool:
-    return "Energie Steiermark" in text and "Rechnungsnummer" in text and "Abrechnungszeitraum" in text
+    return "Energie Steiermark Kunden" in text and "Rechnungsnummer" in text and "Abrechnungszeitraum" in text
 
 
 def rows(text: str) -> list[dict]:

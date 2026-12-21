@@ -2621,7 +2621,7 @@ function OemagStatements({ reload }) {
     let fresh = 0, known = 0; const bad = [];
     for (const f of files) {
       try {
-        const r = await fetch("/api/economy/oemag", { method: "POST", body: f, credentials: "same-origin", headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems" } });
+        const r = await fetch("/api/economy/oemag", { method: "POST", body: f, credentials: "same-origin", headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems", "X-Filename": encodeURIComponent(f.name) } });
         const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
         j.new ? fresh++ : known++;
       } catch (err) { bad.push(`${f.name}: ${err.message}`); }
@@ -2633,7 +2633,7 @@ function OemagStatements({ reload }) {
     try { await api(`/api/economy/oemag/${encodeURIComponent(n)}`, { method: "DELETE" }); load(); reload(); } catch (err) { toast(err.message, true); } };
   const dd = (s) => s ? s.split("-").reverse().join(".") : "";
   return html`<h3 class="small" style="margin-top:12px">OeMAG-Gutschriften</h3>
-    <p class="muted small" style="margin:2px 0 6px">Die Gutschriften der OeMAG (PDF aus der E-Mail „Einspeiseentgelt Nr. …“) einlesen – mehrere auf einmal möglich. Je Monat gilt dann der tatsächlich ausbezahlte Tarif statt des gerechneten. Übernommen werden nur Beleg-Nr., Zeitraum, kWh, Tarif und Betrag; die PDF wird hier nicht gespeichert – zum Aufbewahren im Belegarchiv unter <a href="#/economy-documents">Belege</a> einlesen.</p>
+    <p class="muted small" style="margin:2px 0 6px">Die Gutschriften der OeMAG (PDF aus der E-Mail „Einspeiseentgelt Nr. …“) einlesen – mehrere auf einmal möglich. Je Monat gilt dann der tatsächlich ausbezahlte Tarif statt des gerechneten. Übernommen werden nur Beleg-Nr., Zeitraum, kWh, Tarif und Betrag; die PDF wird im Belegarchiv unter <a href="#/economy-documents">Belege</a> abgelegt.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${busy} onChange=${pick} />${busy ? "Lese …" : "OeMAG-Gutschriften (PDF) einlesen …"}</label>
       ${list?.length > 0 && html`<button class="ghost small" onClick=${() => setOpen(!open)}>${open ? "Liste ausblenden" : `${list.length} Gutschrift${list.length > 1 ? "en" : ""} · ${nf0.format(list.reduce((a, x) => a + x.kwh, 0))} kWh · ${nf2.format(list.reduce((a, x) => a + (x.total_eur || 0), 0))} €`}</button>`}</div>
     ${open && list?.length > 0 && html`<div class="scroll"><table><thead><tr><th>Beleg-Nr.</th><th>Zeitraum</th><th class="r">kWh</th><th class="r">Tarif ct/kWh</th><th class="r">Gutschrift €</th><th></th></tr></thead><tbody>
@@ -2708,7 +2708,7 @@ function CommunityEditor({ list, onChange }) {
     setBusy(true); let l = list; const msgs = [];
     for (const f of files) {
       try {
-        const r = await fetch("/api/economy/invoice", { method: "POST", body: f, headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems" }, credentials: "same-origin" });
+        const r = await fetch("/api/economy/invoice", { method: "POST", body: f, headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems", "X-Filename": encodeURIComponent(f.name) }, credentials: "same-origin" });
         const res = await r.json();
         if (!r.ok) throw new Error(res.detail || r.statusText);
         for (const inv of (Array.isArray(res) ? res : [res])) {
@@ -2745,7 +2745,7 @@ function CommunityEditor({ list, onChange }) {
     <div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0"><label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${busy}
         onChange=${e => { upload([...e.target.files]); e.target.value = ""; }} />${busy ? "Lese Abrechnungen …" : "Abrechnungen (PDF) einlesen"}</label>
       <button onClick=${add}>+ Energiegemeinschaft</button>
-      <span class="muted small">Erkannt werden Monatsabrechnungen (z. B. EG-Austria) und Sammelabrechnungen mit Zeilen je Monat (z. B. Quartalsabrechnung). Übernommen werden nur Monat, kWh, Preise und Beträge. Danach Speichern.</span></div>
+      <span class="muted small">Erkannt werden Monatsabrechnungen (z. B. EG-Austria) und Sammelabrechnungen mit Zeilen je Monat (z. B. Quartalsabrechnung). Übernommen werden nur Monat, kWh, Preise und Beträge. Danach Speichern. Die PDFs landen im Belegarchiv unter <a href="#/economy-documents">Belege</a>.</span></div>
     ${log.length > 0 && html`<div class="small" style="margin:6px 0">${log.map(x => html`<div style=${x.startsWith("✕") ? "color:var(--critical-text)" : ""}>${x}</div>`)}</div>`}
     ${list.map((c, i) => html`<div class="card" style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
@@ -3048,6 +3048,10 @@ function EconomyDocuments({ user }) {
   const [busy, setBusy] = useState(null);
   const [log, setLog] = useState([]);
   const [open, setOpen] = useState({});
+  const [q, setQ] = useStored("ems-docs-q", "");
+  const [fYear, setFYear] = useStored("ems-docs-year", "");
+  const [fGroup, setFGroup] = useStored("ems-docs-group", "");
+  const [fRecent, setFRecent] = useState(false);
   const dd = (x) => x ? x.split("-").reverse().join(".") : "";
   const ct = (v) => `${nf2.format(v)} ct`;
   const pick = async (ev) => {
@@ -3074,7 +3078,7 @@ function EconomyDocuments({ user }) {
     catch (err) { toast(err.message, true); } finally { setBusy(null); }
   };
   const del = async (d) => {
-    const what = d.kind === "oemag" ? "Die Gutschrift wird auch aus der Einspeisevergütung entfernt." : "Die aus der Rechnung übernommenen Tarife werden für ihren Zeitraum ebenfalls entfernt.";
+    const what = d.kind === "oemag" ? "Die Gutschrift wird auch aus der Einspeisevergütung entfernt." : d.kind === "eeg" ? "Die Monatswerte dieser Abrechnung werden bei der Gemeinschaft ebenfalls entfernt." : "Die aus der Rechnung übernommenen Tarife werden für ihren Zeitraum ebenfalls entfernt.";
     if (!confirm(`Beleg ${d.number || d.filename} aus dem Archiv löschen? ${what}`)) return;
     try { await api(`/api/documents/${d.id}`, { method: "DELETE" }); load(); } catch (err) { toast(err.message, true); }
   };
@@ -3085,38 +3089,83 @@ function EconomyDocuments({ user }) {
       const r = (l) => { const v = l.map(x => x.ct); const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? ct(lo) : `${ct(lo)} – ${ct(hi)}`; };
       return [imp.length && `Bezug ${r(imp)}`, exp.length && `Einspeisung ${r(exp)}`].filter(Boolean).join(" · ");
     }
+    if (d.kind === "eeg") {
+      const it = d.info.items || [], n = new Set(it.map(x => x.month)).size;
+      const part = (dir, label) => { const l = it.filter(x => x.direction === dir); if (!l.length) return null;
+        const p = l.map(x => x.price_ct).filter(v => v != null), lo = Math.min(...p), hi = Math.max(...p);
+        return `${label} ${nf1.format(l.reduce((a, x) => a + (x.kwh || 0), 0))} kWh${p.length ? ` à ${lo === hi ? ct(lo) : `${ct(lo)} – ${ct(hi)}`}` : ""}`; };
+      return [n > 1 && `${n} Monate`, part("export", "Einspeisung"), part("import", "Bezug")].filter(Boolean).join(" · ");
+    }
     return `${nf0.format(d.info.kwh || 0)} kWh · ${(d.info.ct || []).map(ct).join(" / ")}`;
   };
+  const kindName = (d) => d.kind === "oemag" ? "OeMAG-Gutschrift" : d.kind === "eeg" ? "Energiegemeinschaft" : "Stromrechnung";
+  // Suche und Schnellauswahl
+  const all = list || [];
+  const yearsAll = [...new Set(all.map(d => d.year || "ohne Datum"))];
+  const groupsAll = [...new Set(all.map(d => d.group))];
+  const cutoff = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10);
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = (d) => [d.number, d.title, d.filename, d.group, kindName(d), d.period_from, d.period_to, dd(d.period_from), dd(d.period_to), d.issued, dd(d.issued),
+    d.total_eur != null ? nf2.format(d.total_eur) : "", summary(d)].join(" ").toLowerCase();
+  const shown = all.filter(d => (!fYear || String(d.year || "ohne Datum") === fYear) && (!fGroup || d.group === fGroup)
+    && (!fRecent || (d.period_to || d.issued || "") >= cutoff) && words.every(w => hay(d).includes(w)));
+  const filtered = shown.length !== all.length;
+  const reset = () => { setQ(""); setFYear(""); setFGroup(""); setFRecent(false); };
+  const zipName = ["Belege", fYear, fGroup, fRecent && "letzte-12-Monate", q].filter(Boolean).join("_");
+  const zipHref = (ds) => `/api/documents/zip?name=${encodeURIComponent(zipName)}${ds ? `&ids=${ds.map(d => d.id).join(",")}` : ""}`;
+  const chip = (on, label, click) => html`<button class=${on ? "small primary" : "small"} aria-pressed=${on} onClick=${click}>${label}</button>`;
   const years = [];
-  for (const d of list || []) { const y = d.year || "ohne Datum"; let g = years.find(x => x.y === y); if (!g) years.push(g = { y, docs: [] }); g.docs.push(d); }
-  const yearOpen = (y, i) => open[y] ?? i === 0;
+  for (const d of shown) {
+    const y = d.year || "ohne Datum"; let g = years.find(x => x.y === y); if (!g) years.push(g = { y, groups: [], docs: [] });
+    g.docs.push(d); let sg = g.groups.find(x => x.name === d.group); if (!sg) g.groups.push(sg = { name: d.group, kind: d.kind, docs: [] }); sg.docs.push(d);
+  }
+  const yearOpen = (y, i) => open[y] ?? (filtered || i === 0);
+  const sum = (ds) => ds.reduce((a, d) => a + (d.total_eur || 0), 0);
   return html`<h1>Belege</h1><${EcoTabs} active="economy-documents" admin=${admin} />
     <div class="card"><h2>Belege einlesen</h2>
-      <p class="muted small">Stromrechnungen der Energie Steiermark und Gutschriften der OeMAG als PDF – mehrere auf einmal möglich. Erkannt wird die Art des Belegs am Inhalt.</p>
+      <p class="muted small">Stromrechnungen der Energie Steiermark, Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften als PDF – mehrere auf einmal möglich. Erkannt wird die Art des Belegs am Inhalt.</p>
       <ul class="small" style="margin:6px 0 10px 18px">
         <li><strong>Stromrechnung:</strong> je Tag der Gesamtpreis für Netzbezug (Energiepreis + Netznutzung + Netzverlust + Abgaben, inkl. USt.) als Bezugstarif mit „Preis enthält Netzentgelte & Abgaben“; eine Einspeisegutschrift auf der Rechnung als Einspeisetarif. Grundgebühr, Pauschalen, Boni und Stromkostenzuschuss zählen nicht. Im Zeitraum der Rechnung ersetzt sie Tarife aus Tarifdateien und früheren Rechnungen, von Hand eingetragene Tarife bleiben.</li>
-        <li><strong>OeMAG-Gutschrift:</strong> ausbezahlter Tarif und kWh je Monat (wie unter <a href="#/economy-feedin">Einspeisevergütung</a>).</li></ul>
+        <li><strong>OeMAG-Gutschrift:</strong> ausbezahlter Tarif und kWh je Monat (wie unter <a href="#/economy-feedin">Einspeisevergütung</a>).</li>
+        <li><strong>Abrechnung einer Energiegemeinschaft</strong> (z. B. EG-Austria, Sammelabrechnungen): Monatswerte und Preise der Gemeinschaft wie unter <a href="#/economy-communities">Energiegemeinschaften</a> – die Gemeinschaft wird nach Namen zugeordnet oder angelegt.</li></ul>
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <label class="btn primary" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${!!busy} onChange=${pick} />${busy || "Belege (PDF) auswählen …"}</label>
         ${(list || []).some(d => d.kind === "estmk") && html`<button class="ghost" disabled=${!!busy} onClick=${applyAll} title="z. B. nachdem Tarife von Hand geändert oder eine Tarifdatei importiert wurde">Alle Rechnungen erneut übernehmen</button>`}</div>
       ${log.length > 0 && html`<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Datei</th><th>Ergebnis</th></tr></thead><tbody>
         ${log.map(x => html`<tr><td class="small">${x.name}</td><td class="small">${x.error ? html`<span style="color:var(--critical-text)">✗ ${x.error}</span>`
           : x.duplicate ? html`<span class="muted">schon im Archiv${x.number ? ` (Nr. ${x.number})` : ""}</span>`
-          : html`✓ ${x.kind === "oemag" ? "OeMAG-Gutschrift" : "Stromrechnung"} ${x.number || ""} · ${dd(x.period_from)} – ${dd(x.period_to)}${x.replaced ? " · ersetzt den bisherigen Beleg" : ""}${x.applied?.import != null ? ` · übernommen: ${[x.applied.import && `${x.applied.import} Bezugspreis${x.applied.import > 1 ? "e" : ""}`, x.applied.export && `${x.applied.export} Einspeisepreis${x.applied.export > 1 ? "e" : ""}`].filter(Boolean).join(", ") || "keine Preise"}` : ""}`}</td></tr>`)}
+          : html`✓ ${x.kind === "oemag" ? "OeMAG-Gutschrift" : x.kind === "eeg" ? `Abrechnung ${x.applied?.community || x.info?.community || "Energiegemeinschaft"}` : "Stromrechnung"} ${x.number || ""} · ${dd(x.period_from)} – ${dd(x.period_to)}${x.replaced ? " · ersetzt den bisherigen Beleg" : ""}${x.applied?.import != null ? ` · übernommen: ${[x.applied.import && `${x.applied.import} Bezugspreis${x.applied.import > 1 ? "e" : ""}`, x.applied.export && `${x.applied.export} Einspeisepreis${x.applied.export > 1 ? "e" : ""}`].filter(Boolean).join(", ") || "keine Preise"}` : ""}`}</td></tr>`)}
       </tbody></table></div>`}</div>
     <div class="card"><h2>Belegarchiv</h2>
-      <p class="muted small">Alle eingelesenen Belege als PDF, je Jahr nach Abrechnungszeitraum (Beginn). Die Dateien liegen in der Datenbank des EMS und sind in der Datensicherung enthalten, nicht aber im Analyse-Export.</p>
-      ${!list ? html`<p class="muted">Lade …</p>` : !list.length ? html`<p class="muted">Noch keine Belege.</p>` : years.map((g, i) => html`
-        <details open=${yearOpen(g.y, i)} onToggle=${e => setOpen(o => ({ ...o, [g.y]: e.target.open }))} style="margin-top:8px">
-          <summary><strong>${g.y}</strong> <span class="muted small">· ${g.docs.length} Beleg${g.docs.length > 1 ? "e" : ""}${g.docs.some(d => d.kind === "estmk") ? ` · Rechnungen ${money(g.docs.filter(d => d.kind === "estmk").reduce((a, d) => a + (d.total_eur || 0), 0), "€")}` : ""}${g.docs.some(d => d.kind === "oemag") ? ` · Gutschriften ${money(g.docs.filter(d => d.kind === "oemag").reduce((a, d) => a + (d.total_eur || 0), 0), "€")}` : ""}</span></summary>
-          <div class="scroll"><table><thead><tr><th>Abrechnungszeitraum</th><th>Art</th><th>Nr.</th><th>Datum</th><th class="r">Betrag</th><th>Übernommen</th><th></th></tr></thead><tbody>
-          ${g.docs.map(d => html`<tr><td class="small">${dd(d.period_from)} – ${dd(d.period_to)}</td><td class="small">${d.kind === "oemag" ? "OeMAG-Gutschrift" : "Stromrechnung"}<div class="muted">${d.title || ""}</div></td>
-            <td class="small">${d.number || "–"}</td><td class="small">${dd(d.issued)}</td><td class="r small">${d.total_eur != null ? money(d.total_eur, "€") : "–"}</td>
-            <td class="small">${summary(d)}</td>
-            <td class="r"><div class="row" style="gap:4px;flex-wrap:nowrap;justify-content:flex-end"><a class="btn ghost small" href=${`/api/documents/${d.id}/file`} target="_blank" rel="noopener" title=${d.filename}>Öffnen</a>
-              <a class="btn ghost small" href=${`/api/documents/${d.id}/file?download=true`} download=${d.filename}>Laden</a>
-              <button class="ghost small" aria-label=${`Beleg ${d.number || d.filename} löschen`} onClick=${() => del(d)}>Löschen</button></div></td></tr>`)}
-          </tbody></table></div></details>`)}</div>`;
+      <p class="muted small">Alle eingelesenen Belege als PDF – auch die unter Einspeisevergütung und Energiegemeinschaften eingelesenen –, je Jahr (Beginn des Abrechnungszeitraums) in Stromrechnungen, OeMAG-Gutschriften und je Energiegemeinschaft gruppiert, darin nach Zeitraum. Die Dateien liegen in der Datenbank des EMS und sind in der Datensicherung enthalten, nicht aber im Analyse-Export.</p>
+      ${all.length > 0 && html`<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0">
+          <input type="search" placeholder="Suchen: Nummer, Zeitraum, Betrag, Gemeinschaft …" aria-label="Belege durchsuchen" value=${q} onInput=${e => setQ(e.target.value)} style="flex:1 1 260px;max-width:420px" />
+          <select aria-label="Jahr" style="width:auto" value=${fYear} onChange=${e => setFYear(e.target.value)}><option value="">alle Jahre</option>${yearsAll.map(y => html`<option value=${String(y)}>${y}</option>`)}</select>
+          <select aria-label="Belegart" style="width:auto" value=${fGroup} onChange=${e => setFGroup(e.target.value)}><option value="">alle Arten</option>${groupsAll.map(g => html`<option value=${g}>${g}</option>`)}</select>
+          ${filtered && html`<button class="ghost small" onClick=${reset}>Filter zurücksetzen</button>`}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><span class="muted small">Schnellauswahl:</span>
+          ${chip(fRecent, "letzte 12 Monate", () => setFRecent(!fRecent))}
+          ${yearsAll.slice(0, 4).map(y => chip(fYear === String(y), String(y), () => setFYear(fYear === String(y) ? "" : String(y))))}
+          ${groupsAll.map(g => chip(fGroup === g, g, () => setFGroup(fGroup === g ? "" : g)))}</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <a class="btn" href=${zipHref(null)} download>Alle Belege herunterladen (${all.length}, ZIP)</a>
+          ${filtered && shown.length > 0 && html`<a class="btn primary" href=${zipHref(shown)} download>Auswahl herunterladen (${shown.length}, ZIP)</a>`}
+          <span class="muted small">${filtered ? `${shown.length} von ${all.length} Belegen` : ""} · im ZIP geordnet nach Jahr/Art/Zeitraum</span></div>`}
+      ${!list ? html`<p class="muted">Lade …</p>` : !all.length ? html`<p class="muted">Noch keine Belege.</p>` : !shown.length ? html`<p class="muted">Kein Beleg passt zur Suche.</p>` : years.map((g, i) => html`
+        <details open=${yearOpen(g.y, i)} onToggle=${e => setOpen(o => ({ ...o, [g.y]: e.target.open }))} style="margin-top:10px">
+          <summary><strong>${g.y}</strong> <span class="muted small">· ${g.docs.length} Beleg${g.docs.length > 1 ? "e" : ""}</span>
+            <a class="small" style="margin-left:8px" href=${zipHref(g.docs)} download=${`Belege_${g.y}.zip`} onClick=${e => e.stopPropagation()}>ZIP</a></summary>
+          ${g.groups.map(sg => html`<div style="margin:8px 0 0 12px">
+            <h3 class="small" style="margin:6px 0 2px">${sg.name} <span class="muted">· ${sg.docs.length} · ${money(sum(sg.docs), "€")}</span>
+              <a class="small" style="margin-left:8px;font-weight:normal" href=${zipHref(sg.docs)} download>ZIP</a></h3>
+            <div class="scroll"><table><thead><tr><th>Abrechnungszeitraum</th><th>Beleg</th><th>Nr.</th><th>Datum</th><th class="r">Betrag</th><th>Übernommen</th><th></th></tr></thead><tbody>
+            ${sg.docs.map(d => html`<tr><td class="small" style="white-space:nowrap">${dd(d.period_from)} – ${dd(d.period_to)}</td><td class="small">${d.title || kindName(d)}</td>
+              <td class="small">${d.number || "–"}</td><td class="small">${dd(d.issued)}</td><td class="r small" style="white-space:nowrap">${d.total_eur != null ? money(d.total_eur, "€") : "–"}</td>
+              <td class="small">${summary(d)}</td>
+              <td class="r"><div class="row" style="gap:4px;flex-wrap:nowrap;justify-content:flex-end"><a class="btn ghost small" href=${`/api/documents/${d.id}/file`} target="_blank" rel="noopener" title=${d.filename}>Öffnen</a>
+                <a class="btn ghost small" href=${`/api/documents/${d.id}/file?download=true`} download=${d.filename}>Laden</a>
+                <button class="ghost small" aria-label=${`Beleg ${d.number || d.filename} löschen`} onClick=${() => del(d)}>Löschen</button></div></td></tr>`)}
+            </tbody></table></div></div>`)}</details>`)}</div>`;
 }
 
 // Tarifseite mit mehreren Preisen: alle gefundenen Preise anzeigen, der Anwender wählt seinen Tarif

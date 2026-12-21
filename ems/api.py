@@ -1120,11 +1120,14 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(400, "Das ist keine PDF-Datei")
         try:
             text = await asyncio.to_thread(pdf_text, data)
-            return parse_invoices(text)
+            res = parse_invoices(text)
         except (ValueError, RuntimeError) as e:
             raise HTTPException(422, str(e))
         except Exception:
             raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
+        from urllib.parse import unquote
+        await _archive(data, "eeg", _eeg_meta(res), unquote(request.headers.get("X-Filename") or "abrechnung.pdf"))
+        return res
 
     # ------------------------------------------------------------------ OeMAG-Gutschriften (Einspeisevergütung)
     @app.post("/api/economy/oemag", dependencies=[Depends(admin)])
@@ -1147,6 +1150,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         except Exception:
             raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
         new = await db.run(oemag.store, db, st)
+        from urllib.parse import unquote
+        await _archive(data, "oemag", _oemag_meta(st), unquote(request.headers.get("X-Filename") or "gutschrift.pdf"))
         return {"new": new, **st}
 
     @app.get("/api/economy/oemag", dependencies=[Depends(viewer)])
@@ -1183,8 +1188,39 @@ def create_app(ems: EmsApp) -> FastAPI:
         if oemag.is_oemag(plain):
             st = oemag.parse(plain)
             return "oemag", st
-        raise ValueError("Beleg nicht erkannt – unterstützt werden Stromrechnungen der Energie Steiermark und "
-                         "Gutschriften der OeMAG")
+        try:
+            from .eginvoice import parse_invoices
+            return "eeg", {"items": parse_invoices(plain)}
+        except ValueError:
+            pass
+        raise ValueError("Beleg nicht erkannt – unterstützt werden Stromrechnungen der Energie Steiermark, "
+                         "Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften")
+
+    def _eeg_meta(items: list[dict]) -> dict:
+        import calendar
+        months = sorted(i["month"] for i in items)
+        y, m = map(int, months[-1].split("-"))
+        dirs = {i["direction"] for i in items}
+        title = "Gutschrift Einspeisung" if dirs == {"export"} else "Rechnung Bezug" if dirs == {"import"} \
+            else "Abrechnung Einspeisung und Bezug"
+        tot = [i["total_eur"] for i in items if i.get("total_eur") is not None]
+        return {"number": next((i["number"] for i in items if i.get("number")), None), "title": title,
+                "period_from": months[0] + "-01", "period_to": f"{months[-1]}-{calendar.monthrange(y, m)[1]:02d}",
+                "issued": None, "total_eur": round(sum(tot), 2) if tot else None,
+                "info": {"community": next((i["community"] for i in items if i.get("community")), ""),
+                         "items": [{k: i.get(k) for k in ("month", "direction", "kwh", "free_kwh", "price_ct",
+                                                          "total_eur", "number")} for i in items]}}
+
+    def _oemag_meta(st: dict) -> dict:
+        lines = st["lines"]
+        return {"number": st["number"], "title": "Jahresabrechnung" if st["kind"] == "annual" else "Monatsabrechnung",
+                "period_from": min(x["from"] for x in lines), "period_to": max(x["to"] for x in lines),
+                "issued": st.get("issued"), "total_eur": st.get("total_eur"),
+                "info": {"kwh": round(sum(x["kwh"] for x in lines), 1), "ct": sorted({x["ct"] for x in lines})}}
+
+    async def _archive(data: bytes, kind: str, meta: dict, name: str) -> tuple[int, bool]:
+        from . import documents as docs
+        return await db.run(docs.add, db, data, kind, meta, name)
 
     @app.post("/api/documents", dependencies=[Depends(admin)])
     async def documents_upload(request: Request, apply: bool = True):
@@ -1208,19 +1244,27 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(422, str(e))
         except Exception:
             raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
-        out: dict = {"kind": kind, "number": st["number"]}
+        out: dict = {"kind": kind, "number": st.get("number")}
         if kind == "estmk":
             meta = {k: st[k] for k in ("number", "title", "period_from", "period_to", "issued", "total_eur")}
             meta["info"] = {"import": st["import"], "export": st["export"]}
             if apply and (st["import"] or st["export"]):
                 out["applied"] = await _apply_estmk(st["import"], st["export"])
+        elif kind == "eeg":
+            from .eginvoice import merge_community
+            meta = _eeg_meta(st["items"])
+            out["number"] = meta["number"]
+            if apply:
+                comms = [c.model_dump() for c in ems.cfg.economy.communities]
+                names = set()
+                for inv in st["items"]:
+                    comms, nm = merge_community(comms, inv)
+                    names.add(nm)
+                eco = {**ems.cfg.economy.model_dump(), "communities": comms}
+                await ems.set_settings("economy", type(ems.cfg.economy).model_validate(eco).model_dump())
+                out["applied"] = {"community": ", ".join(sorted(names)), "months": len(st["items"])}
         else:
-            lines = st["lines"]
-            meta = {"number": st["number"], "title": "Jahresabrechnung" if st["kind"] == "annual" else "Monatsabrechnung",
-                    "period_from": min(x["from"] for x in lines), "period_to": max(x["to"] for x in lines),
-                    "issued": st.get("issued"), "total_eur": st.get("total_eur"),
-                    "info": {"kwh": round(sum(x["kwh"] for x in lines), 1),
-                             "ct": sorted({x["ct"] for x in lines})}}
+            meta = _oemag_meta(st)
             if apply:
                 out["applied"] = {"new": await db.run(oemag.store, db, st)}
         did, replaced = await db.run(docs.add, db, data, kind, meta, name)
@@ -1244,6 +1288,26 @@ def create_app(ems: EmsApp) -> FastAPI:
         return Response(data, media_type="application/pdf",
                         headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}",
                                  "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/documents/zip", dependencies=[Depends(admin)])
+    async def documents_zip(ids: str | None = None, name: str = "Belege"):
+        """Belege als ZIP (Jahr/Gruppe/…); ids = kommagetrennte Auswahl, ohne: alle."""
+        import re as _re
+        from urllib.parse import quote
+        from . import documents as docs
+        sel = None
+        if ids:
+            try:
+                sel = [int(x) for x in ids.split(",") if x.strip()]
+            except ValueError:
+                raise HTTPException(400, "ids: Zahlen mit Komma getrennt")
+        data, n = await db.run(docs.zip_bytes, db, sel)
+        if not n:
+            raise HTTPException(404, "Keine Belege ausgewählt")
+        fn = (_re.sub(r"[^\w.\- ]+", "_", name).strip() or "Belege")[:80] + ".zip"
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fn)}",
+                                 "Cache-Control": "no-store"})
 
     @app.post("/api/documents/apply", dependencies=[Depends(admin)])
     async def documents_apply_all():
@@ -1269,6 +1333,29 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(404, "Beleg nicht gefunden")
         if undo and r["kind"] == "oemag" and r["number"]:
             await db.run(oemag.delete, db, r["number"])
+        if undo and r["kind"] == "eeg":
+            from .eginvoice import _norm
+            comms = [c.model_dump() for c in ems.cfg.economy.communities]
+            for it in r["info"].get("items") or []:
+                for c in comms:
+                    if _norm(c["name"]) != _norm(r["info"].get("community")) and not (
+                            it.get("number") and any(it["number"] in (m.get("refs") or []) for m in c["months"])):
+                        continue
+                    keep = []
+                    for m in c["months"]:
+                        if m["month"] == it["month"]:
+                            if it["direction"] == "export":
+                                m.update(export_kwh=0.0, export_free_kwh=0.0, export_eur=None)
+                            else:
+                                m.update(import_kwh=0.0, import_eur=None)
+                            m["refs"] = [x for x in m.get("refs") or [] if x != it.get("number")]
+                            if not (m["export_kwh"] or m["import_kwh"] or m.get("export_eur") is not None
+                                    or m.get("import_eur") is not None):
+                                continue
+                        keep.append(m)
+                    c["months"] = keep
+            eco = {**ems.cfg.economy.model_dump(), "communities": comms}
+            await ems.set_settings("economy", type(ems.cfg.economy).model_validate(eco).model_dump())
         if undo and r["kind"] == "estmk":
             eco = ems.cfg.economy.model_dump()
             mine = lambda p: p.get("label") == estmk.LABEL
