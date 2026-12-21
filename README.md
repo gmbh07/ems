@@ -591,7 +591,7 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 |---|---|
 | Aus | keine Begrenzung |
 | Feste Grenze | Gesamtgrenze, aufgeteilt auf alle steuerbaren WR |
-| Externe Vorgabe | per REST/MQTT (`pv_limit_w` oder `pv_limit_pct`), Rückfall nach Timeout |
+| Externe Vorgabe | per REST/MQTT/Modbus TCP (`pv_limit_w` oder `pv_limit_pct`), Rückfall nach Timeout |
 | Einspeisebegrenzung | Regelung auf die Einspeisegrenze am Netzanschluss (0 = Nulleinspeisung) |
 
 | Speicher-Regelung | Wirkung |
@@ -599,7 +599,7 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Aus | Speicher regeln selbst |
 | Eigenverbrauch | alle Speicher gemeinsam auf den **Netzregelpunkt** (Regelung → Speicher; negativ = Einspeisung, Standard −20 W = Regelpunkt der Anlage; das ⓘ zeigt ein Rechenbeispiel mit aktuellen Werten) |
 | Feste Leistung | + laden / − entladen |
-| Externe Vorgabe | per REST/MQTT (`battery_power_w`) |
+| Externe Vorgabe | per REST/MQTT/Modbus TCP (`battery_power_w`) |
 
 ### Netzentgelte & Peak Shaving (Regelung → Netzentgelte)
 
@@ -847,14 +847,22 @@ Alle Werte, die das EMS einliest, stellt es anderen Systemen per **Modbus TCP** 
 Home Assistant, SPS oder Visualisierungen. So muss nur das EMS die Geräte abfragen; die anderen Systeme lesen
 gesammelt an einer Stelle.
 
-- **Nur lesen:** Funktion 3 (Holding) und 4 (Input) liefern dieselben Register, Schreibbefehle werden abgewiesen.
+- **Lesen:** Funktion 3 (Holding) und 4 (Input) liefern dieselben Register.
+- **Externe Vorgaben schreiben (optional):** Mit „Externe Vorgaben per Modbus annehmen“ nimmt der Server Funktion 6
+  und 16 auf den Registern der Gruppe „Externe Vorgaben (schreibbar)“ an (Block 400): Speicherleistung
+  (+ laden / − entladen, W), Ziel-Netzleistung (W), PV-Grenze (W oder %), Einspeisegrenze (W). Sie wirken wie die
+  Vorgaben per REST/MQTT – also nur in der Betriebsart „Externe Vorgabe“ – und verfallen nach der eingestellten Zeit
+  (Regelung → Externe Vorgaben); die Steuerung schreibt sie daher regelmäßig neu. Der Kennwert „nicht verfügbar“
+  (0x8000 / 0x80000000 / NaN) löscht eine Vorgabe. 32-Bit-Werte in einem Befehl (Funktion 16) schreiben. Alle anderen
+  Register bleiben schreibgeschützt (Ausnahme 2), Werte außerhalb des Bereichs werden abgewiesen (Ausnahme 3).
+  Modbus kennt keine Anmeldung – Schreiben daher möglichst auf die IP-Adressen der Steuerungen beschränken.
 - **Port** 502 (Standard) oder ein freier Port wie 1502; Unit-ID einstellbar, auf Wunsch Antwort auf jede Unit-ID.
 - **Werte:** Lebenszeichen (Sekundenzähler) und Geräte online, Anlage (Netz, PV, Speicher, Hausverbrauch,
   Wallboxen, Heizstäbe, Überschuss, Vorgaben, Ladezustand), Energie der Anlage in kWh, je Gerät Online-Status,
   Messwerte, gewählte Sensoren und die vom EMS gezählte Energie. Geräte werden über ihre Messreihe zugeordnet: ein
   über „Ersetzen“ getauschtes Gerät behält seine Register.
 - **Registervergabe:** „Automatisch vergeben“ legt alles in festen Blöcken an (0 System, 100 Anlage, 200 Energie der
-  Anlage, ab 1000 je Gerät 100 Register). „Automatisch ergänzen“ nimmt neue Geräte/Werte auf und behält alle
+  Anlage, 300 Logik, 400 externe Vorgaben, ab 1000 je Gerät 100 Register). „Automatisch ergänzen“ nimmt neue Geräte/Werte auf und behält alle
   bestehenden Adressen. „Werte auswählen“ übernimmt nur die gewünschten Werte. Adresse, Bezeichnung, Datentyp
   (int16, uint16, int32, uint32, float32), Faktor und Einheit sind jederzeit änderbar; doppelt belegte Register
   werden markiert und nicht gespeichert. Einträge von entfernten Geräten bleiben stehen und sind gekennzeichnet.
@@ -869,6 +877,8 @@ Adressen sind 0-basiert wie im Modbus-Telegramm (manche Programme zählen ab 1).
 Port 502 öffnen darf, enthält die systemd-Einheit `AmbientCapabilities=CAP_NET_BIND_SERVICE` (kommt mit dem Update).
 
 ## Externe Vorgaben (Direktvermarkter, Node-RED, eigene Skripte …)
+
+Vorgaben kommen per REST, MQTT oder Modbus TCP (siehe Modbus-Server) – alle drei Wege wirken gleich.
 
 Unter **System** einen API-Key erzeugen. Vorgaben verfallen nach `timeout_s` und müssen regelmäßig gesendet werden:
 

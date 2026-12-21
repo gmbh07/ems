@@ -3,7 +3,11 @@
 Visualisierungen und Steuerungen (Loxone, Home Assistant, ioBroker, SPS, …) lesen die Werte, die das EMS von allen
 Geräten einliest, gesammelt an einer Stelle: Anlagenwerte, Energiezähler, Messwerte und Online-Status der Geräte.
 
-- Nur lesen: FC 3 (Holding) und FC 4 (Input) liefern dieselben Register; Schreibbefehle werden abgewiesen.
+- Lesen: FC 3 (Holding) und FC 4 (Input) liefern dieselben Register.
+- Schreiben (nur wenn freigegeben, optional nur von bestimmten Adressen): FC 6 und FC 16 auf die Register der
+  externen Vorgaben (ext:…) – wirken wie dieselben Vorgaben per REST oder MQTT (Betriebsart „Externe Vorgabe“),
+  verfallen nach der eingestellten Zeit und müssen deshalb regelmäßig neu geschrieben werden. Der Kennwert
+  „nicht verfügbar“ (0x8000…, NaN) löscht die Vorgabe. Alle anderen Register sind schreibgeschützt.
 - Registerliste: automatisch vergeben (feste Blöcke, bestehende Adressen bleiben beim Ergänzen erhalten) oder von
   Hand angelegt; jederzeit änderbar. Je Eintrag Quelle, Adresse, Datentyp, Faktor, Bezeichnung und Einheit.
 - Rohwert = Wert × Faktor (gerundet); der Empfänger teilt durch den Faktor.
@@ -16,6 +20,7 @@ Quellen (stabil, auch wenn ein Gerät ersetzt wird – Geräte über ihre Messre
   dev:<messreihe>:<wert>                            Gerät: Messwert oder gewählter Sensor
   dev:<messreihe>:online                            Gerät erreichbar (1/0)
   dev:<messreihe>:energy:<zähler>                   Gerät: Energie in kWh (vom EMS gezählt)
+  ext:<vorgabe>                                     externe Vorgabe (lesen: aktuell gültiger Wert, schreiben: setzen)
 """
 from __future__ import annotations
 
@@ -44,7 +49,7 @@ _RANGE = {"int16": (-32768, 32767), "uint16": (0, 65535), "int32": (-2**31, 2**3
 _NAN = {"int16": 0x8000, "uint16": 0xFFFF, "int32": 0x80000000, "uint32": 0xFFFFFFFF}
 
 DEFAULTS = {"enabled": False, "host": "0.0.0.0", "port": 502, "unit_id": 1, "any_unit": True,
-            "word_order": "big", "unavailable": "zero", "registers": []}
+            "word_order": "big", "unavailable": "zero", "write": False, "write_hosts": "", "registers": []}
 
 # Vorschlag Datentyp/Faktor je Einheit (automatische Vergabe)
 _UNIT_DEFAULT = {"W": ("int32", 1), "var": ("int32", 1), "VA": ("int32", 1), "Wh": ("uint32", 1),
@@ -53,6 +58,16 @@ _UNIT_DEFAULT = {"W": ("int32", 1), "var": ("int32", 1), "VA": ("int32", 1), "Wh
 
 SYS_SOURCES = {"sys:heartbeat": ("Lebenszeichen (Sekundenzähler)", "s", "uint16", 1),
                "sys:devices_online": ("Geräte online", "", "uint16", 1)}
+
+# Externe Vorgaben (schreibbar): Quelle → (Bezeichnung, Einheit, Datentyp, Faktor, kleinster, größter Wert)
+EXT_SOURCES = {
+    "ext:battery_power_w": ("Vorgabe Speicherleistung (+ laden / − entladen)", "W", "int32", 1, None, None),
+    "ext:grid_target_w": ("Vorgabe Ziel-Netzleistung", "W", "int32", 1, None, None),
+    "ext:pv_limit_w": ("Vorgabe PV-Grenze", "W", "int32", 1, 0, None),
+    "ext:pv_limit_pct": ("Vorgabe PV-Grenze in % der Nennleistung", "%", "int16", 10, 0, 100),
+    "ext:export_limit_w": ("Vorgabe Einspeisegrenze", "W", "int32", 1, 0, None),
+}
+BLOCK_EXT = 400
 
 # Blöcke der automatischen Vergabe
 BLOCK_SYS, BLOCK_SITE, BLOCK_SITE_ENERGY, BLOCK_DEV0, BLOCK_DEV = 0, 100, 200, 1000, 100
@@ -105,6 +120,8 @@ class ModbusRelay:
         self.requests = 0
         self.last_update: float | None = None
         self._started = time.monotonic()
+        self.writes = 0
+        self.last_write: dict | None = None          # letzte Vorgabe per Modbus (für die Oberfläche)
 
     # ------------------------------------------------------------------ Einstellungen
     def config(self) -> dict:
@@ -131,10 +148,16 @@ class ModbusRelay:
         out["any_unit"] = bool(cfg.get("any_unit", True))
         out["word_order"] = "little" if cfg.get("word_order") == "little" else "big"
         out["unavailable"] = "nan" if cfg.get("unavailable") == "nan" else "zero"
+        out["write"] = bool(cfg.get("write"))
+        hosts = [h.strip() for h in re.split(r"[,;\s]+", str(cfg.get("write_hosts") or "")) if h.strip()]
+        for h in hosts:
+            if not re.fullmatch(r"[0-9A-Fa-f.:]{2,45}", h):
+                raise ValueError(f"Schreibberechtigte Adresse „{h[:40]}“ ist keine IP-Adresse")
+        out["write_hosts"] = ", ".join(hosts)
         regs, used = [], {}
         for i, r in enumerate(cfg.get("registers") or []):
             src = str(r.get("source") or "").strip()
-            if not re.fullmatch(r"(sys|site|site_energy|dev|logic):[A-Za-z0-9_:.\-]{1,120}", src):
+            if not re.fullmatch(r"(sys|site|site_energy|dev|logic|ext):[A-Za-z0-9_:.\-]{1,120}", src):
                 raise ValueError(f"Zeile {i + 1}: ungültige Quelle „{src[:40]}“")
             typ = str(r.get("type") or "int32")
             if typ not in TYPES:
@@ -152,6 +175,8 @@ class ModbusRelay:
                 if a in used:
                     raise ValueError(f"Register {a} doppelt belegt (Zeile {used[a] + 1} und {i + 1})")
                 used[a] = i
+            if src.startswith("ext:") and src not in EXT_SOURCES:
+                raise ValueError(f"Zeile {i + 1}: unbekannte Vorgabe „{src[:40]}“")
             regs.append({"addr": addr, "source": src, "type": typ, "scale": scale,
                          "label": str(r.get("label") or "").strip()[:80],
                          "unit": str(r.get("unit") or "").strip()[:12]})
@@ -185,6 +210,8 @@ class ModbusRelay:
         add("site:battery_soc", "Anlage", "Ladezustand Speicher", "%")
         for k, label in SITE_ENERGY.items():
             add(f"site_energy:{k}", "Anlage – Energie", label, "kWh")
+        for src, (label, unit, typ, scale, _lo, _hi) in EXT_SOURCES.items():
+            add(src, "Externe Vorgaben (schreibbar)", label, unit, typ, scale)
         logic = getattr(self.app, "logic", None)
         for b in (logic.blocks if logic is not None else []):
             if b["type"] == "out_value":
@@ -234,6 +261,10 @@ class ModbusRelay:
                     vals[p + k] = v
             for k, v in ds["energy"].items():
                 vals[p + "energy:" + k] = v
+        ctrl = getattr(self.app, "ctrl", None)
+        if ctrl is not None:
+            for k, e in ctrl.external.to_dict(self.app.cfg.external.timeout_s).items():
+                vals[f"ext:{k}"] = e["value"] if e["valid"] else None
         logic = getattr(self.app, "logic", None)
         if logic is not None:
             for b in logic.blocks:
@@ -253,6 +284,8 @@ class ModbusRelay:
             return BLOCK_SITE_ENERGY
         if src.startswith("logic:"):
             return BLOCK_LOGIC
+        if src.startswith("ext:"):
+            return BLOCK_EXT
         sid = src.split(":")[1]
         mine = [r["addr"] for r in regs if r["source"].startswith(f"dev:{sid}:")]
         if mine:
@@ -361,6 +394,7 @@ class ModbusRelay:
         now = time.time()
         return {"running": self._server is not None, "error": self.error, "enabled": cfg["enabled"],
                 "port": cfg["port"], "requests": self.requests, "last_update": self.last_update,
+                "writes": self.writes, "last_write": self.last_write,
                 "clients": [{"addr": a, "last": t} for a, t in sorted(self.clients.items()) if now - t < 300]}
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -378,7 +412,7 @@ class ModbusRelay:
                 cfg = self.config()
                 if not cfg["any_unit"] and unit not in (cfg["unit_id"], 0, 255):
                     continue                              # andere Unit-ID: keine Antwort (wie ein Gateway ohne Gerät)
-                resp = self._pdu(pdu)
+                resp = self._pdu(pdu, name, cfg)
                 writer.write(struct.pack(">HHHB", tid, pid, len(resp) + 1, unit) + resp)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
@@ -389,8 +423,10 @@ class ModbusRelay:
             except Exception:                              # noqa: BLE001
                 pass
 
-    def _pdu(self, pdu: bytes) -> bytes:
+    def _pdu(self, pdu: bytes, peer: str = "", cfg: dict | None = None) -> bytes:
         fc = pdu[0]
+        if fc in (6, 16):
+            return self._write(pdu, peer, cfg or self.config())
         if fc in (3, 4):
             if len(pdu) < 5:
                 return bytes([fc | 0x80, 3])
@@ -401,9 +437,59 @@ class ModbusRelay:
                 return bytes([fc | 0x80, 2])
             data = b"".join(w.to_bytes(2, "big") for w in self.regs[start:start + count])
             return bytes([fc, len(data)]) + data
-        if fc in (5, 6, 15, 16, 22, 23):
-            return bytes([fc | 0x80, 1])                   # nur lesen
+        if fc in (5, 15, 22, 23):
+            return bytes([fc | 0x80, 1])                   # Spulen/Maskieren nicht unterstützt
         return bytes([fc | 0x80, 1])
+
+    def _write(self, pdu: bytes, peer: str, cfg: dict) -> bytes:
+        """FC 6/16 auf Vorgabe-Register: Ausnahme 1 = Schreiben nicht freigegeben, 2 = Register nicht schreibbar
+        (oder 32-Bit-Wert nur zur Hälfte geschrieben), 3 = Wert außerhalb des erlaubten Bereichs."""
+        fc = pdu[0]
+        if not cfg.get("write"):
+            return bytes([fc | 0x80, 1])
+        allowed = [h.strip() for h in str(cfg.get("write_hosts") or "").split(",") if h.strip()]
+        if allowed and peer not in allowed:
+            log.warning("Modbus-Server: Schreibversuch von %s abgewiesen (nicht freigegeben)", peer)
+            return bytes([fc | 0x80, 1])
+        if fc == 6:
+            if len(pdu) < 5:
+                return bytes([fc | 0x80, 3])
+            start, w = struct.unpack(">HH", pdu[1:5])
+            words = [w]
+        else:
+            if len(pdu) < 6:
+                return bytes([fc | 0x80, 3])
+            start, count, nbytes = struct.unpack(">HHB", pdu[1:6])
+            if not 1 <= count <= 123 or nbytes != 2 * count or len(pdu) < 6 + nbytes:
+                return bytes([fc | 0x80, 3])
+            words = [int.from_bytes(pdu[6 + 2 * i:8 + 2 * i], "big") for i in range(count)]
+        end = start + len(words)
+        hit = [r for r in cfg["registers"] if r["addr"] < end and r["addr"] + TYPES[r["type"]] > start]
+        covered = sum(TYPES[r["type"]] for r in hit)
+        if not hit or covered != len(words) or any(
+                not r["source"].startswith("ext:") or r["addr"] < start or r["addr"] + TYPES[r["type"]] > end
+                for r in hit):
+            return bytes([fc | 0x80, 2])
+        todo = []
+        for r in hit:
+            part = words[r["addr"] - start:r["addr"] - start + TYPES[r["type"]]]
+            raw = part[::-1] if TYPES[r["type"]] == 2 and cfg["word_order"] == "little" else part
+            raw_int = int.from_bytes(b"".join(x.to_bytes(2, "big") for x in raw), "big")
+            val: float | None = decode(part, r["type"], r["scale"], cfg["word_order"])
+            if (r["type"] in _NAN and raw_int == _NAN[r["type"]]) or not math.isfinite(val):
+                val = None                                  # Kennwert „nicht verfügbar“ → Vorgabe löschen
+            _l, _u, _t, _s, lo, hi = EXT_SOURCES[r["source"]]
+            if val is not None and ((lo is not None and val < lo) or (hi is not None and val > hi)):
+                return bytes([fc | 0x80, 3])
+            todo.append((r, val))
+        for r, val in todo:
+            self.app.ctrl.external.set(r["source"][4:], val, "modbus")
+            self.regs[r["addr"]:r["addr"] + TYPES[r["type"]]] = \
+                encode(val, r["type"], r["scale"], cfg["word_order"], cfg["unavailable"])
+            self.last_write = {"source": r["source"], "label": r["label"], "value": val, "peer": peer,
+                               "ts": time.time()}
+        self.writes += 1
+        return pdu[:5] if fc == 6 else bytes([fc]) + struct.pack(">HH", start, len(words))
 
     # ------------------------------------------------------------------ Export
     def export(self, fmt: str, host: str = "") -> tuple[str, str, str]:
@@ -424,15 +510,18 @@ class ModbusRelay:
             buf = io.StringIO()
             w = csv.writer(buf, delimiter=";")
             w.writerow(["Adresse", "Register (1-basiert)", "Anzahl", "Datentyp", "Wortfolge", "Faktor", "Einheit",
-                        "Bezeichnung", "Quelle"])
+                        "Bezeichnung", "Quelle", "Zugriff"])
             for r in regs:
                 w.writerow([r["addr"], r["addr"] + 1, TYPES[r["type"]], r["type"],
                             "high-low" if wo == "big" else "low-high", _num(r["scale"]), r["unit"], r["label"],
-                            r["source"]])
+                            r["source"], "lesen/schreiben (FC 6/16)" if r["source"].startswith("ext:") and cfg["write"]
+                            else "lesen"])
             return "\ufeff" + buf.getvalue(), "text/csv; charset=utf-8", "ems-modbus-register.csv"
         if fmt == "json":
             data = {"server": {"port": cfg["port"], "unit_id": cfg["unit_id"], "word_order": wo,
-                               "functions": [3, 4], "value": "Rohwert / Faktor"}, "registers": regs}
+                               "functions": [3, 4, 6, 16] if cfg["write"] else [3, 4], "value": "Rohwert / Faktor"},
+                    "registers": [{**r, "writable": bool(cfg["write"] and r["source"].startswith("ext:"))}
+                                  for r in regs]}
             return json.dumps(data, ensure_ascii=False, indent=2), "application/json", "ems-modbus-register.json"
         if fmt == "homeassistant":
             lines = ["# Home Assistant: in configuration.yaml einfügen (oder per !include). Adresse anpassen.",
@@ -460,6 +549,14 @@ class ModbusRelay:
                     lines.append("        state_class: total_increasing")
                 elif r["unit"]:
                     lines.append("        state_class: measurement")
+            ext = [r for r in regs if r["source"].startswith("ext:")]
+            if ext and cfg["write"]:
+                lines += ["", "# Vorgaben schreiben (Betriebsart „Externe Vorgabe“; regelmäßig wiederholen, z. B. per",
+                          "# Automation alle 30 s – sonst verfällt die Vorgabe). Rohwert = Wert × Faktor; negative",
+                          "# 32-Bit-Werte als Zweierkomplement in zwei Registern, z. B. mit value: [hi, lo]:"]
+                for r in ext:
+                    lines += [f"#   {r['label'] or r['source']}: action modbus.write_register, hub: ems, "
+                              f"slave: {cfg['unit_id']}, address: {r['addr']}, {r['type']}, Faktor {_num(r['scale'])}"]
             return "\n".join(lines) + "\n", "text/yaml; charset=utf-8", "ems-modbus-homeassistant.yaml"
         if fmt == "iobroker":
             # Import-Format des ioBroker-Modbus-Adapters (Holding-Register, Tabulator-getrennt)

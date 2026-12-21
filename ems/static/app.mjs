@@ -335,7 +335,7 @@ const SETTINGS = {
     ["control_interval_s", "Regelintervall", "num", { unit: "s" }],
   ] },
   pv_control: { title: "PV-Regelung", fields: [
-    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung (Netzanschluss)"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT)"]] }],
+    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung (Netzanschluss)"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
     ["fixed_limit_w", "Feste Gesamtgrenze", "num", { unit: "W", help: "für die Betriebsart „Feste Grenze“ und als Rückfallwert" }],
     ["failsafe_limit_w", "Grenze bei Ausfall des Netzzählers", "num", { unit: "W", help: "leer = Einspeisegrenze" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
@@ -353,7 +353,7 @@ const SETTINGS = {
     ["check_s", "Melden, wenn Grenze überschritten länger als", "num", { unit: "s" }],
   ] },
   battery_control: { title: "Speicher-Regelung", fields: [
-    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT)"]] }],
+    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
     ["grid_target_w", "Ziel-Netzleistung (Verschiebung)", "num", { unit: "W", show: () => false }],   // als „Netzregelpunkt“ unter Regelung → Speicher
     ["fixed_power_w", "Feste Leistung (+ laden / − entladen)", "num", { unit: "W" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
@@ -1653,7 +1653,7 @@ function ModbusServer() {
   const shown = list.map((r, i) => [r, i]).filter(([r]) => !q || `${r.label} ${r.source} ${r.addr}`.toLowerCase().includes(q.toLowerCase()));
   const fmtVal = (v) => v == null ? "–" : typeof v === "number" ? v.toLocaleString("de-DE", { maximumFractionDigits: 3 }) : String(v);
   return html`<h1>Modbus-Server</h1>
-    <p class="muted">Das EMS als zentrales Modbus-Relay: alle eingelesenen Werte (Anlage, Energiezähler, Geräte) stehen anderen Systemen per Modbus TCP zur Verfügung – z. B. Loxone, ioBroker, Home Assistant, SPS oder Visualisierungen. Nur lesen (Funktion 3 und 4 liefern dieselben Register), Schreibbefehle werden abgewiesen.</p>
+    <p class="muted">Das EMS als zentrales Modbus-Relay: alle eingelesenen Werte (Anlage, Energiezähler, Geräte) stehen anderen Systemen per Modbus TCP zur Verfügung – z. B. Loxone, ioBroker, Home Assistant, SPS oder Visualisierungen. Lesen mit Funktion 3 und 4 (liefern dieselben Register). Auf Wunsch nimmt der Server auch externe Vorgaben an (Speicherleistung, PV-Grenze, Einspeisegrenze, Ziel-Netzleistung) – alle anderen Register bleiben schreibgeschützt.</p>
     <div class="card"><h2>Server</h2>
       <div class="row" style="margin-bottom:10px">${st.running ? html`<span class="badge"><i class="dot good"></i>aktiv auf Port ${st.port}</span>` : st.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge"><i class="dot off"></i>aus</span>`}
         ${st.running && html`<span class="muted small">${st.requests.toLocaleString("de-DE")} Anfragen · ${st.clients.length ? `abgefragt von ${st.clients.map(c => c.addr).join(", ")}` : "noch keine Abfrage in den letzten 5 Minuten"}</span>`}</div>
@@ -1665,12 +1665,17 @@ function ModbusServer() {
         ["any_unit", "auf jede Unit-ID antworten", "bool", { help: "aus: nur auf die eingestellte Unit-ID" }],
         ["word_order", "Wortfolge bei 32 Bit", "sel", { options: [["big", "höherwertiges Wort zuerst (Standard)"], ["little", "niederwertiges Wort zuerst"]] }],
         ["unavailable", "Wert nicht verfügbar (Gerät offline)", "sel", { options: [["zero", "0 senden"], ["nan", "Kennwert senden (0x8000… bzw. NaN)"]] }],
+        ["write", "Externe Vorgaben per Modbus annehmen", "bool", { help: "Funktion 6 und 16 auf die Register der Gruppe „Externe Vorgaben (schreibbar)“. Wirkt nur in der Betriebsart „Externe Vorgabe“ (Regelung → Speicher bzw. PV). Modbus hat keine Anmeldung – möglichst auf bestimmte Adressen beschränken" }],
+        ["write_hosts", "Schreiben nur von diesen Adressen", "text", { placeholder: "z. B. 192.0.2.20, 192.0.2.21 – leer = alle", help: "IP-Adressen der Steuerungen (Loxone, SPS …), durch Komma getrennt", show: c => c.write }],
       ]} />
+      ${cfg.write && html`<p class="small muted">Die Vorgabe verfällt nach der Zeit unter Regelung → Externe Vorgaben (dann gilt die dort eingestellte Rückfallebene) und muss deshalb regelmäßig neu geschrieben werden. Den Kennwert „nicht verfügbar“ (0x8000 bzw. 0x80000000, NaN) schreiben = Vorgabe löschen. 32-Bit-Werte immer in einem Befehl (Funktion 16) schreiben.
+        ${!d.registers.some(r => r.source.startsWith("ext:")) && html`<br/><strong>Noch keine Vorgabe-Register</strong> – unter „Werte auswählen …“ die Gruppe „Externe Vorgaben (schreibbar)“ hinzufügen.`}</p>`}
+      ${st.last_write && html`<p class="small">Letzte Vorgabe per Modbus: ${st.last_write.label || st.last_write.source} = ${st.last_write.value == null ? "gelöscht" : st.last_write.value.toLocaleString("de-DE")} von ${st.last_write.peer}, ${fmtTs(st.last_write.ts)} (${st.writes.toLocaleString("de-DE")} ${st.writes === 1 ? "Schreibbefehl" : "Schreibbefehle"})</p>`}
       <div class="row" style="margin-top:10px"><button class="primary" disabled=${busy || !dirtyCfg} onClick=${() => save()}>Einstellungen speichern</button>
         ${dirtyCfg && html`<button class="ghost" onClick=${() => setCfg(d.config)}>Verwerfen</button>`}</div></div>
 
     <div class="card"><h2>Register</h2>
-      <p class="muted small">Adressen 0-basiert (wie im Modbus-Telegramm; manche Programme zählen ab 1 – dann Adresse + 1). Rohwert = Wert × Faktor, der Empfänger teilt durch den Faktor. Automatische Vergabe in festen Blöcken: 0 System · 100 Anlage · 200 Energie der Anlage · ab 1000 je Gerät 100 Register. „Ergänzen“ behält alle bestehenden Adressen.</p>
+      <p class="muted small">Adressen 0-basiert (wie im Modbus-Telegramm; manche Programme zählen ab 1 – dann Adresse + 1). Rohwert = Wert × Faktor, der Empfänger teilt durch den Faktor. Automatische Vergabe in festen Blöcken: 0 System · 100 Anlage · 200 Energie der Anlage · 300 Logik · 400 externe Vorgaben (schreibbar) · ab 1000 je Gerät 100 Register. „Ergänzen“ behält alle bestehenden Adressen.</p>
       <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
         <button class="primary" disabled=${busy} onClick=${() => auto("append")}>${d.registers.length ? "Automatisch ergänzen" : "Automatisch vergeben"}</button>
         <button disabled=${busy} onClick=${() => setPick({})}>Werte auswählen …</button>
@@ -1684,7 +1689,7 @@ function ModbusServer() {
         <td><${DecimalInput} aria-label=${`Adresse ${r.label}`} style="width:70px" digits=${0} nullable=${false} value=${r.addr} onValue=${v => upd(i, "addr", v)} />
           ${MB_LEN[r.type] === 2 && html`<div class="muted" style="font-size:.8em">bis ${Number(r.addr) + 1}</div>`}</td>
         <td><input aria-label="Bezeichnung" value=${r.label} onInput=${e => upd(i, "label", e.target.value)} style="min-width:200px" />
-          <div class="muted" style="font-size:.8em">${r.source}${l?.orphan ? " · Quelle nicht mehr vorhanden" : ""}</div></td>
+          <div class="muted" style="font-size:.8em">${r.source}${l?.orphan ? " · Quelle nicht mehr vorhanden" : ""}${r.source.startsWith("ext:") ? (cfg.write ? " · ✎ schreibbar" : " · schreibbar, wenn „Externe Vorgaben per Modbus annehmen“ an ist") : ""}</div></td>
         <td><select aria-label="Datentyp" value=${r.type} onChange=${e => upd(i, "type", e.target.value)}>${MB_TYPES.map(t => html`<option value=${t}>${t}</option>`)}</select></td>
         <td><${DecimalInput} aria-label="Faktor" style="width:70px" nullable=${false} value=${r.scale} onValue=${v => upd(i, "scale", v)} /></td>
         <td><input aria-label="Einheit" style="width:56px" value=${r.unit} onInput=${e => upd(i, "unit", e.target.value)} /></td>
@@ -1701,6 +1706,7 @@ function ModbusServer() {
         <li><strong>Loxone Config:</strong> Peripherie → Modbus Server hinzufügen (IP des EMS, Port ${cfg.port}) → „Vorlage importieren“ bzw. Gerätevorlage auswählen. Werte und Einheiten sind bereits umgerechnet.</li>
         <li><strong>Home Assistant:</strong> den Inhalt der YAML-Datei in <code>configuration.yaml</code> einfügen (gibt es dort schon einen Abschnitt <code>modbus:</code>, nur den Eintrag ab <code>- name: ems</code> ergänzen) und Home Assistant neu starten.</li>
         <li><strong>ioBroker:</strong> Modbus-Adapter als Master (TCP) auf IP des EMS und Port ${cfg.port}, Geräte-ID ${cfg.unit_id}; unter „Holding-Register“ die TSV-Datei importieren (bzw. Inhalt einfügen).</li>
+        ${cfg.write && html`<li><strong>Vorgaben schreiben:</strong> in Loxone je Vorgabe einen Modbus-Aktor (analog) anlegen – bei int32 „32-Bit signed, Funktion 16“, bei int16 „Funktion 6“, Adresse und Faktor wie in der Liste; in Home Assistant über die Aktion <code>modbus.write_register</code> (Beispiele am Ende der YAML-Datei), in ioBroker durch Schreiben des Holding-Registers. Die Vorgabe regelmäßig wiederholen (z. B. alle 30 s).</li>`}
         <li><strong>Andere (SPS, Node-RED, Grafana …):</strong> Liste als CSV/JSON mit Adresse, Datentyp, Wortfolge und Faktor.</li></ul></details></div>
     ${pick && html`<${MbSourcePicker} onClose=${() => setPick(null)} onAdd=${(src) => { setPick(null); auto("append", src); }} />`}`;
 }

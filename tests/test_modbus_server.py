@@ -173,3 +173,55 @@ async def test_relay_device_blocks(ems):
     finally:
         task.cancel()
         srv.close()
+
+
+async def _req(port, pdu, unit=1):
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(struct.pack(">HHHB", 9, 0, len(pdu) + 1, unit) + pdu)
+    await w.drain()
+    head = await r.readexactly(7)
+    resp = await r.readexactly(struct.unpack(">H", head[4:6])[0] - 1)
+    w.close()
+    return resp
+
+
+async def test_external_setpoints_via_modbus(ems):
+    port = free_port()
+    srv = ems.modbus_server
+    assert {"ext:battery_power_w", "ext:pv_limit_pct"} <= {s["source"] for s in srv.sources()}
+    cfg = srv.auto_assign({**srv.config(), "enabled": True, "port": port}, "rebuild",
+                          ["ext:battery_power_w", "ext:pv_limit_pct", "site:grid_power"])
+    regs = {r["source"]: r["addr"] for r in cfg["registers"]}
+    assert regs["ext:battery_power_w"] == 400
+    await srv.save(cfg)
+    bat, pct, grid = regs["ext:battery_power_w"], regs["ext:pv_limit_pct"], regs["site:grid_power"]
+    w32 = lambda v: struct.pack(">i", v)                         # noqa: E731
+    # Schreiben noch nicht freigegeben → Ausnahme 1
+    resp = await _req(port, struct.pack(">BHHB", 16, bat, 2, 4) + w32(-2500))
+    assert resp == bytes([0x90, 1]) and ems.ctrl.external.get("battery_power_w", 0) is None
+    await srv.save({**srv.config(), "write": True, "write_hosts": "127.0.0.1"})
+    # FC 16: −2500 W entladen
+    resp = await _req(port, struct.pack(">BHHB", 16, bat, 2, 4) + w32(-2500))
+    assert resp == struct.pack(">BHH", 16, bat, 2)
+    assert ems.ctrl.external.get("battery_power_w", 0) == -2500
+    srv.update()
+    pdu = await _read(port, bat, 2)
+    assert struct.unpack(">i", pdu[2:6])[0] == -2500                 # gültige Vorgabe wird zurückgelesen
+    # FC 6: PV-Grenze 55,5 % (Faktor 10)
+    assert await _req(port, struct.pack(">BHH", 6, pct, 555)) == struct.pack(">BHH", 6, pct, 555)
+    assert ems.ctrl.external.get("pv_limit_pct", 0) == pytest.approx(55.5)
+    # außerhalb des Bereichs → Ausnahme 3, nur halber 32-Bit-Wert / Messwert-Register → Ausnahme 2
+    assert await _req(port, struct.pack(">BHH", 6, pct, 1500)) == bytes([0x86, 3])
+    assert await _req(port, struct.pack(">BHH", 6, bat, 1)) == bytes([0x86, 2])
+    assert await _req(port, struct.pack(">BHHB", 16, grid, 2, 4) + w32(5)) == bytes([0x90, 2])
+    assert ems.ctrl.external.get("battery_power_w", 0) == -2500
+    # Kennwert „nicht verfügbar“ löscht die Vorgabe
+    await _req(port, struct.pack(">BHHB", 16, bat, 2, 4) + bytes.fromhex("80000000"))
+    assert ems.ctrl.external.get("battery_power_w", 0) is None
+    assert srv.status()["last_write"]["value"] is None and srv.status()["writes"] == 3
+    # andere Absenderadresse → abgewiesen
+    await srv.save({**srv.config(), "write_hosts": "192.0.2.7"})
+    assert await _req(port, struct.pack(">BHH", 6, pct, 100)) == bytes([0x86, 1])
+    with pytest.raises(ValueError):
+        srv.validate({**srv.config(), "write_hosts": "irgendwas"})
+    await srv.save({**srv.config(), "enabled": False})
