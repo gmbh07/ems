@@ -91,3 +91,24 @@ def test_analyse_months_have_ratios(tmp_path):
     jun = next(m for m in an["months"] if m["month"] == "2024-06")
     assert jun["self_used"] == round(jun["pv"] - jun["grid_export"], 1)
     assert 0 < jun["autarky"] < 100 and 0 < jun["self_consumption"] < 100
+
+
+def test_compare_costs_breakdown_and_unexplained_consumption(tmp_path):
+    db = Database(str(tmp_path / "c.db"))
+    tz = ZoneInfo(TZ)
+    rows = []
+    for d in range(1, 31):
+        ts = int(datetime(2024, 6, d, 12, tzinfo=tz).timestamp())
+        # 20 kWh PV, 8 eingespeist → 12 selbst genutzt; 3 bezogen; Verbrauch gemessen 15 (stimmig) bzw. 25 ab dem 16.
+        rows += [("site:pv", ts, 20000.0), ("site:grid_export", ts, 8000.0), ("site:grid_import", ts, 3000.0),
+                 ("site:home", ts, 15000.0 if d <= 15 else 25000.0)]
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", rows)
+    price = lambda key, t: 30.0 if key == "grid_import" else 10.0          # noqa: E731
+    p, = analysis.compare(db, [{"start": "2024-06-01", "end": "2024-07-01"}], TZ, price)
+    c = p["costs"]
+    assert c["pv_savings"] == 30 * 12 * 0.30 and c["export_revenue"] == 30 * 8 * 0.10
+    assert c["unexplained"] == 15 * 10 * 0.30 and p["unexplained_kwh"] == 150.0
+    assert c["benefit"] == round(c["pv_savings"] + c["export_revenue"] + c["unexplained"], 2)
+    first, last = p["series"][0], p["series"][-1]
+    assert first["unexplained"] == 0 and first["benefit"] == round(12 * 0.30 + 8 * 0.10, 2)
+    assert last["unexplained"] == 3.0

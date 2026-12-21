@@ -583,7 +583,12 @@ mit Daten sind markiert.
 - **Werte wählen**: welche Größen in Tabelle und Diagrammen erscheinen (die Auswahl bleibt im Browser gespeichert).
 - **Diagramme** je Wert als **Balken** oder **Linie** (Linie auf Wunsch aufsummiert), mit einer Reihe je Zeitraum über
   die Monate – bei Zeiträumen bis 62 Tage über die Tage. Die Farbe gehört zum Jahr und bleibt beim Blättern gleich.
-  Kosten erscheinen nur als Summe in der Tabelle.
+- **Zusammensetzung des Vorteils** je Zeitraum: Ersparnis Eigenverbrauch (selbst genutzter PV-Strom × Ø Bezugspreis)
+  + Einspeiseerlös (Einspeisung × Ø Vergütung) + Abweichung. Die Abweichung ist (Verbrauch − Netzbezug −
+  Eigenverbrauch) × Bezugspreis und bei stimmigen Daten 0; ist sie groß (⚠), stammen Verbrauch, PV und Netzwerte
+  meist aus verschiedenen Quellen bzw. fehlen teilweise, und der Vorteil ist zu hoch oder zu niedrig.
+- **Daten ausgeben**: alle Werte je Monat bzw. Tag und als Summe je Zeitraum als Tabelle oder **CSV** (für Excel,
+  Strichpunkt und Dezimalkomma), auch Ø Bezugspreis, Ø Einspeisevergütung, Kosten ohne Anlage und Abweichung.
 - **Blättern mit ‹ ›** (oder den Pfeiltasten): Jahre verschieben das Jahresfenster, „gleicher Monat“ den Monat,
   „Jahr bis heute“ den Stichtag um einen Monat, „frei“ jeden Zeitraum um seine eigene Länge.
 

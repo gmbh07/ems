@@ -726,13 +726,23 @@ const CMP_ROWS = [
   ["pv", "PV-Erzeugung", "kwh"], ["home", "Verbrauch", "kwh"], ["grid_import", "Netzbezug", "kwh"], ["grid_export", "Einspeisung", "kwh"],
   ["self_used", "Eigenverbrauch (PV selbst genutzt)", "kwh"], ["battery_charge", "Speicher geladen", "kwh"], ["battery_discharge", "Speicher entladen", "kwh"],
   ["autarky", "Autarkie", "pct"], ["self_consumption", "Eigenverbrauchsquote", "pct"],
-  ["import_cost", "Bezugskosten", "eur"], ["export_revenue", "Einspeiseerlös (Tarif)", "eur"], ["benefit", "Vorteil durch PV + Speicher", "eur"],
+  ["avg_import", "Ø Bezugspreis (für Eigenverbrauch)", "ct"], ["avg_export", "Ø Einspeisevergütung", "ct"],
+  ["import_cost", "Bezugskosten", "eur"], ["without_pv", "Kosten ohne Anlage", "eur"], ["pv_savings", "Ersparnis Eigenverbrauch", "eur"],
+  ["export_revenue", "Einspeiseerlös (Tarif)", "eur"], ["benefit", "Vorteil durch PV + Speicher", "eur"],
 ];
-const CMP_SHORT = { self_used: "Eigenverbrauch", benefit: "Vorteil PV + Speicher", export_revenue: "Einspeiseerlös" };
+const CMP_SHORT = { self_used: "Eigenverbrauch", benefit: "Vorteil PV + Speicher", export_revenue: "Einspeiseerlös", avg_import: "Ø Bezugspreis",
+  pv_savings: "Ersparnis Eigenverbr.", without_pv: "Kosten ohne Anlage" };
+// Wert aus Energie (kWh) und Kosten (€) eines Zeitraums bzw. Abschnitts; Ø-Preise in ct/kWh daraus abgeleitet
+const cmpVal = (e, c, k) => {
+  if (k === "avg_import") return c?.pv_savings != null && e.self_used > 0.05 ? 100 * c.pv_savings / e.self_used : null;
+  if (k === "avg_export") return c?.export_revenue != null && e.grid_export > 0.05 ? 100 * c.export_revenue / e.grid_export : null;
+  if (k in e) return e[k];
+  return c?.[k] ?? null;
+};
 // bei diesen Größen ist weniger besser (Änderung grün/rot umgekehrt)
 const CMP_LOWER_BETTER = new Set(["grid_import", "import_cost"]);
-const CMP_DEFAULT = ["pv", "home", "grid_import", "grid_export", "self_used", "autarky", "import_cost", "export_revenue", "benefit"];
-const valColor = (k) => color(k === "import_cost" ? "grid_import" : k === "export_revenue" ? "grid_export" : ["benefit", "self_used"].includes(k) ? "pv" : k === "autarky" ? "home" : k === "self_consumption" ? "battery" : k);
+const CMP_DEFAULT = ["pv", "home", "grid_import", "grid_export", "self_used", "autarky", "import_cost", "pv_savings", "export_revenue", "benefit"];
+const valColor = (k) => color(["import_cost", "avg_import", "without_pv"].includes(k) ? "grid_import" : ["export_revenue", "avg_export"].includes(k) ? "grid_export" : ["benefit", "self_used", "pv_savings"].includes(k) ? "pv" : k === "autarky" ? "home" : k === "self_consumption" ? "battery" : k);
 const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privat */ } };
 function useStored(key, init) {
@@ -741,7 +751,8 @@ function useStored(key, init) {
 }
 // Farbe je Zeitraum folgt dem Jahr (bzw. der Position bei freien Zeiträumen), ab der 9. Reihe gestrichelt statt neuer Farbe
 const periodStyle = (i) => ({ color: cssVar(`--s${(i % 8) + 1}`), dash: i >= 8 });
-const fmtVal = (v, t, cur = "€") => v == null ? "–" : t === "kwh" ? (Math.abs(v) < 10 && v !== 0 ? `${nf1.format(v)} kWh` : `${nf0.format(v)} kWh`) : t === "pct" ? `${nf0.format(v)} %` : `${nf0.format(v)} ${cur}`;
+const fmtVal = (v, t, cur = "€") => v == null ? "–" : t === "kwh" ? (Math.abs(v) < 10 && v !== 0 ? `${nf1.format(v)} kWh` : `${nf0.format(v)} kWh`) : t === "pct" ? `${nf0.format(v)} %`
+  : t === "ct" ? `${nf2.format(v)} ct/kWh` : Math.abs(v) < 100 ? `${nf2.format(v)} ${cur}` : `${nf0.format(v)} ${cur}`;
 
 // Gruppierte Säulen oder Linien je Kategorie (Monat/Tag/Jahr), eine Reihe je Zeitraum, Werte ab 0
 function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, label = "Diagramm" }) {
@@ -759,7 +770,7 @@ function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, labe
   const band = pw / cats.length, n = series.length;
   const grp = Math.min(band * 0.8, n * 28), gap = n > 1 ? 2 : 0, bw = Math.max(1, (grp - gap * (n - 1)) / n);
   const ticks = []; for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
-  const tick = (v) => unit === "pct" ? `${nf0.format(v)} %` : `${(step < 1 ? nf1 : nf0).format(v)} kWh`;
+  const tick = (v) => `${(step < 1 ? nf1 : nf0).format(v)} ${{ pct: "%", eur: "€", ct: "ct" }[unit] || "kWh"}`;
   const every = Math.ceil(cats.length / Math.max(1, Math.floor(pw / 38)));
   const bar = (x, v, c) => { const yy = y(v), h = T + ph - yy; if (h < 0.5) return null; const r = Math.min(4, bw / 2, h);
     return html`<path d=${`M${x},${T + ph} v-${h - r} q0,-${r} ${r},-${r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z`} fill=${c} />`; };
@@ -871,9 +882,9 @@ function EnergyCompare() {
         const len = Math.round((b - a) / 86400000) + 1; const sh = (d) => isoD(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n * len)); return { ...f, start: sh(a), end: sh(b) }; })) };
   })();
   const cur = res?.currency || "€";
-  const val = (p, k) => k in (p.kwh || {}) ? p.kwh[k] : k === "autarky" || k === "self_consumption" ? p[k] : p.costs?.[k];
+  const val = (p, k) => cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k);
   const rows = res ? CMP_ROWS.filter(([k]) => sel.includes(k) && res.periods.some(p => (val(p, k) || 0) !== 0)) : [];
-  const charts = rows.filter(([, , t]) => t !== "eur");
+  const charts = rows;
   const group = res?.periods?.[0]?.group;
   const longest = res ? res.periods.reduce((a, p) => p.series.length > a.series.length ? p : a, res.periods[0]) : null;
   const cats = longest ? longest.series.map(b => group === "month" ? (mode === "free" ? `${MONTH_SHORT[Number(b.t.slice(5, 7)) - 1]} ${b.t.slice(2, 4)}` : MONTH_SHORT[Number(b.t.slice(5, 7)) - 1]) : mode === "free" && res.periods.length > 1 ? `Tag ${longest.series.indexOf(b) + 1}` : `${Number(b.t.slice(8, 10))}.`) : [];
@@ -883,7 +894,7 @@ function EnergyCompare() {
     const idx = mode === "free" ? i : allYears.indexOf(per?.y ?? i);
     let run = 0;
     const values = cats.map((_, j) => { const b = p.series[j]; if (!b || !b.covered_days) return null;
-      const v = b[k]; if (v == null) return null; if (cum && t === "kwh") { run += v; return Math.round(run * 10) / 10; } return v; });
+      const v = cmpVal(b, b, k); if (v == null) return null; if (v < 0) return 0; if (cum && (t === "kwh" || t === "eur")) { run += v; return Math.round(run * 10) / 10; } return v; });
     return { label: p.label, ...periodStyle(Math.max(0, idx)), values, sub: cats.map((_, j) => subOf(p.series[j]) && `${p.label} · ${subOf(p.series[j])}`) };
   });
   const ex = { years: "Kalenderjahre nebeneinander", month: "derselbe Monat in allen Jahren", ytd: "1. Jänner bis zum Stichtag in jedem Jahr – fair für das laufende Jahr", free: "eigene Zeiträume" };
@@ -909,22 +920,72 @@ function EnergyCompare() {
       ${!periods.length ? html`<p class="muted">Zeiträume wählen.</p>` : !res ? html`<p class="muted">Lade …</p>` : html`<div style=${busy ? "opacity:.5" : ""}>
       ${charts.length > 0 && html`<div class="row" style="justify-content:space-between;margin:6px 0">
           <span class="muted small">Verlauf je ${group === "month" ? "Monat" : "Tag"} · ${res.periods.length} Zeiträume</span>
-          <${ChartTypeToggle} type=${type} setType=${setType} cum=${cum} setCum=${charts.some(([, , t]) => t === "kwh") ? setCum : null} /></div>
-        <div class="grid g2">${charts.map(([k, n, t]) => html`<div><h3 class="small" style="margin:8px 0 4px">${n}${cum && t === "kwh" ? " – aufsummiert" : ""}</h3>
+          <${ChartTypeToggle} type=${type} setType=${setType} cum=${cum} setCum=${charts.some(([, , t]) => t === "kwh" || t === "eur") ? setCum : null} /></div>
+        <div class="grid g2">${charts.map(([k, n, t]) => html`<div><h3 class="small" style="margin:8px 0 4px">${n}${cum && (t === "kwh" || t === "eur") ? " – aufsummiert" : ""}</h3>
           <${CmpChart} cats=${cats} series=${seriesFor(k, t)} type=${type} unit=${t} label=${`${n} je ${group === "month" ? "Monat" : "Tag"}`} height=${220} /></div>`)}</div>`}
       ${rows.length > 0 ? html`<div class="scroll"><table class="cmp">
         <thead><tr><th></th>${res.periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
         ${rows.map(([k, n, t]) => { const vs = res.periods.map(p => val(p, k)); const mx = Math.max(...vs.map(v => Math.abs(v || 0)), 1e-9); const base = vs[0];
-          return html`<tr><td>${n}</td>${vs.map((v, i) => { const d = i > 0 && base && v != null ? (t === "pct" ? v - base : 100 * (v / base - 1)) : null;
+          return html`<tr><td>${n}</td>${vs.map((v, i) => { const d = i > 0 && base && v != null ? (t === "pct" ? v - base : 100 * (v - base) / Math.abs(base)) : null;
             const better = d == null ? null : (CMP_LOWER_BETTER.has(k) ? d < 0 : d > 0);
             return html`<td class="r" style="min-width:110px"><div>${fmtVal(v, t, cur)}</div>
-              ${t !== "pct" && html`<div aria-hidden="true" style=${`height:6px;border-radius:3px;margin:3px 0 0 auto;background:${valColor(k)};width:${Math.max(2, 100 * Math.abs(v || 0) / mx)}%`}></div>`}
+              ${t !== "pct" && t !== "ct" && html`<div aria-hidden="true" style=${`height:6px;border-radius:3px;margin:3px 0 0 auto;background:${valColor(k)};width:${Math.max(2, 100 * Math.abs(v || 0) / mx)}%`}></div>`}
               ${d != null && Math.abs(d) >= 0.5 && html`<div class="small" style=${`color:var(${better ? "--good-text" : "--text-2"})`}>${d > 0 ? "+" : "−"}${nf0.format(Math.abs(d))}${t === "pct" ? " Pkt." : " %"}</div>`}</td>`; })}</tr>`; })}
         <tr><td class="muted">Tage mit Daten</td>${res.periods.map(p => html`<td class=${`r small ${p.coverage_pct < 90 ? "" : "muted"}`}>${p.covered_days} / ${p.days}${p.coverage_pct < 90 ? " ⚠" : ""}</td>`)}</tr>
       </tbody></table></div>` : html`<p class="muted">Oben Werte auswählen.</p>`}
-      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften) – nur als Summe, nicht im Verlauf. Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. Abschnitte ohne Daten bleiben im Diagramm leer. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p></div>`}
+      ${res.periods.some(p => p.costs) && html`<${BenefitBreakdown} periods=${res.periods} cur=${cur} />`}
+      <${CompareData} periods=${res.periods} sel=${sel} cur=${cur} />
+      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften). Zusammensetzung des Vorteils und alle Werte je Abschnitt darunter. Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. Abschnitte ohne Daten bleiben im Diagramm leer. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p></div>`}
     </div>
     <${PlantAnalysis} an=${an} />`;
+}
+
+// Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös (+ Abweichung, wenn der Verbrauch nicht zu Bezug + Eigenverbrauch passt)
+const unexplainedBig = (c) => c && Math.abs(c.unexplained || 0) > Math.max(5, 0.03 * Math.abs(c.benefit || 0));
+function BenefitBreakdown({ periods, cur }) {
+  const ct = (eur, kwh) => kwh > 0.05 && eur != null ? `${nf2.format(100 * eur / kwh)} ct` : "–";
+  const warn = periods.filter(p => unexplainedBig(p.costs));
+  return html`<h3>Zusammensetzung des Vorteils</h3><div class="scroll"><table class="cmp"><thead><tr><th></th>${periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
+    <tr><td>Ersparnis Eigenverbrauch<div class="small muted">selbst genutzter PV-Strom × Bezugspreis</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.pv_savings, cur)}<div class="small muted">${nf0.format(p.kwh.self_used)} kWh × ${ct(p.costs?.pv_savings, p.kwh.self_used)}</div></td>`)}</tr>
+    <tr><td>+ Einspeiseerlös<div class="small muted">Einspeisung × Vergütung laut Tarif bzw. OeMAG</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.export_revenue, cur)}<div class="small muted">${nf0.format(p.kwh.grid_export)} kWh × ${ct(p.costs?.export_revenue, p.kwh.grid_export)}</div></td>`)}</tr>
+    <tr><td>+ Abweichung Verbrauch<div class="small muted">Verbrauch − Bezug − Eigenverbrauch, × Bezugspreis</div></td>${periods.map(p => html`<td class="r">${unexplainedBig(p.costs) ? html`<strong>⚠ ${money(p.costs.unexplained, cur)}</strong>` : money(p.costs?.unexplained, cur)}<div class="small muted">${nf0.format(p.unexplained_kwh || 0)} kWh</div></td>`)}</tr>
+    <tr><td><strong>= Vorteil durch PV + Speicher</strong></td>${periods.map(p => html`<td class="r"><strong>${money(p.costs?.benefit, cur)}</strong></td>`)}</tr>
+    <tr><td class="muted small">zum Vergleich: Bezugskosten</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.import_cost, cur)}</td>`)}</tr>
+    <tr><td class="muted small">Kosten ohne Anlage</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.without_pv, cur)}</td>`)}</tr>
+  </tbody></table></div>
+  ${warn.length > 0 && html`<div class="alert warn"><strong><span aria-hidden="true">⚠</span> Verbrauch passt nicht zur Bilanz: ${warn.map(p => p.label).join(", ")}</strong>
+    <div class="small">Der gespeicherte Verbrauch ist größer (oder kleiner) als Netzbezug + selbst genutzter PV-Strom. Der Vorteil wird als „Kosten ohne Anlage − Bezugskosten + Einspeiseerlös“ gerechnet, die Differenz × Bezugspreis steckt also im Vorteil. Häufige Ursache: Verbrauch, PV und Netzwerte kommen aus verschiedenen Quellen oder Zeiträumen (z. B. Verbrauch aus Solar.web, Bezug vom Netzbetreiber, PV-Werte fehlen). Unten unter „Daten ausgeben“ lassen sich die Monate bzw. Tage finden, in denen die Abweichung entsteht.</div></div>`}`;
+}
+
+// Alle Werte je Abschnitt (Monat bzw. Tag) als Tabelle und CSV
+function CompareData({ periods, sel, cur }) {
+  const [open, setOpen] = useState(false);
+  const cols = CMP_ROWS.filter(([k]) => sel.includes(k));
+  const n = periods.reduce((a, p) => a + p.series.length, 0);
+  const grp = periods[0]?.group === "month" ? "Monat" : "Tag";
+  const label = (b) => grp === "Monat" ? new Date(b.t + "-01T00:00").toLocaleDateString("de-DE", { month: "short", year: "numeric" }) : new Date(b.t + "T00:00").toLocaleDateString("de-DE");
+  const csv = () => {
+    const num = (v, d) => v == null ? "" : Number(v).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: false });
+    const dig = { kwh: 1, pct: 1, ct: 2, eur: 2 };
+    const head = ["Zeitraum", grp, "Tage mit Daten", ...CMP_ROWS.map(([, nn, t]) => `${nn} [${{ kwh: "kWh", pct: "%", ct: "ct/kWh", eur: cur }[t]}]`), `Abweichung Verbrauch [${cur}]`];
+    const lines = [head];
+    periods.forEach(p => {
+      p.series.forEach(b => lines.push([p.label, b.t, b.covered_days, ...CMP_ROWS.map(([k, , t]) => num(cmpVal(b, b, k), dig[t])), num(b.unexplained, 2)]));
+      lines.push([p.label, "Summe", p.covered_days, ...CMP_ROWS.map(([k, , t]) => num(cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k), dig[t])), num(p.costs?.unexplained, 2)]);
+    });
+    const text = "\ufeff" + lines.map(l => l.map(x => /[;"\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : x).join(";")).join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+    a.download = `Vergleich_${periods[0].start}_bis_${periods[periods.length - 1].end}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  return html`<details class="card" style="margin-top:12px" open=${open} onToggle=${e => setOpen(e.target.open)}>
+    <summary>Daten ausgeben – je ${grp} (${n} Zeilen)</summary>
+    <div class="row" style="margin:8px 0"><button onClick=${csv}>CSV herunterladen</button><span class="muted small">CSV mit allen Werten (nicht nur den gewählten), je ${grp} und als Summe je Zeitraum – für Excel (Strichpunkt, Dezimalkomma).</span></div>
+    ${open && html`<div class="scroll" style="max-height:520px"><table class="small"><thead><tr><th>Zeitraum</th><th>${grp}</th>${cols.map(([k, nn]) => html`<th class="r">${CMP_SHORT[k] || nn}</th>`)}<th class="r">Abweichung</th></tr></thead><tbody>
+      ${periods.map(p => html`${p.series.map(b => html`<tr class=${b.covered_days ? "" : "muted"}><td>${p.label}</td><td>${label(b)}</td>${cols.map(([k, , t]) => html`<td class="r">${b.covered_days ? fmtVal(cmpVal(b, b, k), t, cur) : "–"}</td>`)}
+          <td class="r">${unexplainedBig(b) ? html`<strong>⚠ ${money(b.unexplained, cur)}</strong>` : b.unexplained ? money(b.unexplained, cur) : "–"}</td></tr>`)}
+        <tr style="font-weight:600"><td>${p.label}</td><td>Summe</td>${cols.map(([k, , t]) => html`<td class="r">${fmtVal(cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k), t, cur)}</td>`)}<td class="r">${money(p.costs?.unexplained, cur)}</td></tr>`)}
+    </tbody></table></div>`}
+  </details>`;
 }
 
 function PlantTrend({ an }) {
