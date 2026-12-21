@@ -436,6 +436,7 @@ class EgAustriaService:
         self.http_factory = lambda: httpx.AsyncClient()
         self.pause = 1.0
         self._lock = asyncio.Lock()
+        self.archive = None               # (pdf, Zeilen, Dateiname, Gemeinschaft, Nummer, Quelle) -> Belegarchiv
 
     # Zugang (nur in der lokalen Datenbank)
     def _get(self, k, default=None):
@@ -507,22 +508,34 @@ class EgAustriaService:
                         kwh[cid] = acc
                     rows = await cl.transactions(member)
                     money = settled_amounts(rows)
+                    # Belege: neue (und früher nur ausgewertete) PDFs laden, auswerten und im Belegarchiv ablegen
                     cache = json.loads(self._get("invoice_data") or "{}")
-                    if self._cfg().eg_austria_pdfs:
-                        loaded = 0
-                        for doc_id, d in invoice_documents(rows).items():
-                            if doc_id in cache or loaded >= MAX_DOCS_PER_SYNC:
-                                continue
-                            loaded += 1
+                    loaded = archived = 0
+                    for doc_id, d in invoice_documents(rows).items():
+                        old = cache.get(doc_id)
+                        if (old is not None and (old.get("archived") or not self.archive)) or loaded >= MAX_DOCS_PER_SYNC:
+                            continue
+                        loaded += 1
+                        data = None
+                        try:
+                            data = await cl.document(member, doc_id, d["file"])
+                            entries = old["entries"] if old is not None else parse_invoices(pdf_text(data))
+                        except (ValueError, RuntimeError, PortalError) as err:
+                            if isinstance(err, PortalError) and not str(err).startswith("Beleg"):
+                                raise
+                            log.warning("EG-Austria: Beleg %s nicht auswertbar: %s", doc_id, err)
+                            entries = old["entries"] if old is not None else []
+                        entry = {"community": d["community"], "number": d["number"], "entries": entries}
+                        if data is not None and self.archive:
                             try:
-                                entries = parse_invoices(pdf_text(await cl.document(member, doc_id, d["file"])))
-                            except (ValueError, RuntimeError, PortalError) as err:
-                                if isinstance(err, PortalError) and not str(err).startswith("Beleg"):
-                                    raise
-                                log.warning("EG-Austria: Beleg %s nicht auswertbar: %s", doc_id, err)
-                                entries = []
-                            cache[doc_id] = {"community": d["community"], "number": d["number"], "entries": entries}
-                            self._set("invoice_data", json.dumps(cache))
+                                self.archive(data, entries, d["file"], d["community"], d["number"], "EG-Austria")
+                                entry["archived"] = True
+                                archived += 1
+                            except Exception:                   # noqa: BLE001 – Abgleich nicht abbrechen
+                                log.exception("EG-Austria: Beleg %s nicht archiviert", doc_id)
+                        cache[doc_id] = entry
+                        self._set("invoice_data", json.dumps(cache))
+                    st["archived"] = archived
             except PortalError as e:
                 st.update(ok=False, error=str(e))
                 log.warning("EG-Austria: %s", e)

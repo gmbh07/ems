@@ -81,6 +81,11 @@ class EmsApp:
                                           save_communities)
         from .eginfo import EgInfoService
         self.eginfo = EgInfoService(self.db, lambda: self.cfg.economy, lambda: self.cfg.site.timezone, save_communities)
+        from . import documents as _docs                 # Abrechnungen aus den Portalen ins Belegarchiv
+
+        def archive_eeg(data, items, filename, community, number, source):
+            return _docs.archive_eeg(self.db, data, items, filename, community, number, source)
+        self.egaustria.archive = self.eginfo.archive = archive_eeg
         from .smart1 import Smart1Service
         self.smart1 = Smart1Service(self.db, lambda: self.cfg.site.timezone)
         from .forecast import ForecastService

@@ -28,6 +28,8 @@ import httpx
 from .egaustria import norm
 from .eginvoice import parse_invoices, pdf_text
 
+MAX_DOCS_PER_SYNC = 60            # Rechnungen je Abgleich nachträglich ins Archiv (der Rest folgt beim nächsten Mal)
+
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://app.energiegemeinschaft.info"
@@ -224,6 +226,7 @@ class EgInfoService:
         self.http_factory = lambda: httpx.AsyncClient()
         self.pause = 0.5
         self._lock = asyncio.Lock()
+        self.archive = None               # (pdf, Zeilen, Dateiname, Gemeinschaft, Nummer, Quelle) -> Belegarchiv
 
     def _get(self, k, default=None):
         return self.db.get_meta(META + k, default)
@@ -236,7 +239,7 @@ class EgInfoService:
                 "enabled": self._cfg().eg_info_sync}
 
     def disconnect(self) -> None:
-        for k in ("email", "password", "invoices"):
+        for k in ("email", "password", "invoices", "archived"):
             self._set(k, None)
         self.status.update(ok=None, error=None, communities=[])
 
@@ -262,6 +265,8 @@ class EgInfoService:
             tz = ZoneInfo(self._tz())
             today = datetime.now(tz).date()
             done = set(json.loads(self._get("invoices") or "[]"))
+            archived = set(json.loads(self._get("archived") or "[]"))
+            loaded = n_arch = 0
             try:
                 async with self.http_factory() as http:
                     cl = PlatformClient(http, self.pause)
@@ -293,12 +298,26 @@ class EgInfoService:
                             iid = inv.get("id")
                             if not isinstance(iid, int):
                                 continue
-                            if str(iid) not in cache:
+                            todo = self.archive is not None and iid not in archived
+                            if str(iid) not in cache or (todo and loaded < MAX_DOCS_PER_SYNC):
+                                loaded += 1
+                                data = None
                                 try:
-                                    cache[str(iid)] = parse_invoices(pdf_text(await cl.invoice_pdf(iid)))
+                                    data = await cl.invoice_pdf(iid)
+                                    if str(iid) not in cache:
+                                        cache[str(iid)] = parse_invoices(pdf_text(data))
                                 except (ValueError, RuntimeError) as err:
                                     log.warning("eg.info: Rechnung nicht lesbar: %s", err)
-                                    cache[str(iid)] = []
+                                    cache.setdefault(str(iid), [])
+                                if data is not None and self.archive is not None:
+                                    try:                               # im Belegarchiv ablegen
+                                        self.archive(data, cache[str(iid)], f"eginfo-{iid}.pdf",
+                                                     "", str(inv.get("invoiceNumber") or ""),
+                                                     "eg.info")
+                                        archived.add(iid)
+                                        n_arch += 1
+                                    except Exception:                  # noqa: BLE001 – Abgleich nicht abbrechen
+                                        log.exception("eg.info: Rechnung %s nicht archiviert", iid)
                             done.add(iid)
                     for entries in cache.values():
                         for e in entries:
@@ -317,6 +336,8 @@ class EgInfoService:
                 log.warning("eg.info: %s", e)
                 return self.info()
             self._set("invoices", json.dumps(sorted(done)))
+            self._set("archived", json.dumps(sorted(archived)))
+            st["archived"] = n_arch
             self._set("invoice_data", json.dumps(cache))
             self._set("synced_once", "1")
             cfg = self._cfg()

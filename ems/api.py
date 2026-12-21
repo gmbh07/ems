@@ -1197,19 +1197,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                          "Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften")
 
     def _eeg_meta(items: list[dict]) -> dict:
-        import calendar
-        months = sorted(i["month"] for i in items)
-        y, m = map(int, months[-1].split("-"))
-        dirs = {i["direction"] for i in items}
-        title = "Gutschrift Einspeisung" if dirs == {"export"} else "Rechnung Bezug" if dirs == {"import"} \
-            else "Abrechnung Einspeisung und Bezug"
-        tot = [i["total_eur"] for i in items if i.get("total_eur") is not None]
-        return {"number": next((i["number"] for i in items if i.get("number")), None), "title": title,
-                "period_from": months[0] + "-01", "period_to": f"{months[-1]}-{calendar.monthrange(y, m)[1]:02d}",
-                "issued": None, "total_eur": round(sum(tot), 2) if tot else None,
-                "info": {"community": next((i["community"] for i in items if i.get("community")), ""),
-                         "items": [{k: i.get(k) for k in ("month", "direction", "kwh", "free_kwh", "price_ct",
-                                                          "total_eur", "number")} for i in items]}}
+        from . import documents as docs
+        return docs.eeg_meta(items)
 
     def _oemag_meta(st: dict) -> dict:
         lines = st["lines"]

@@ -536,7 +536,9 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Zu jeder Buchung lädt es außerdem den Beleg (Gutschrift bzw. Rechnung als PDF) und liest daraus die genauen kWh,
   die verschenkten Zero-kWh, Preis, Gebühr, Umsatzsteuer und die Belegnummer; die Preise der Gemeinschaft folgen dem
   neuesten Beleg. Jeder Beleg wird nur einmal geladen (höchstens 60 je Abgleich), Vorschauen werden übersprungen.
-  Abschaltbar mit „Belege (PDF) laden und auswerten“.
+  Die Übernahme der Werte ist abschaltbar mit „Werte aus den Belegen (PDF) übernehmen“. Die PDFs landen in jedem Fall
+  im **Belegarchiv** (Gruppe = Name der Gemeinschaft im Portal) – auch rückwirkend: Belege, die vor dem Belegarchiv
+  schon ausgewertet wurden, lädt der nächste Abgleich einmal neu und legt sie ab.
   Token, Mitgliedsnummer und Zählpunkte bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt.
   Die Schnittstelle ist nicht offiziell dokumentiert (Beschreibung aus dem MIT-Projekt ha-eg-austria, kein Code
   übernommen, siehe THIRD_PARTY_NOTICES.md) und kann sich ändern.
@@ -554,7 +556,8 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   in der Karte „eg.info“ E-Mail und Passwort eintragen. Das EMS meldet sich regelmäßig an (Standard alle 24 h),
   holt die Tageswerte je Zählpunkt (an die Gemeinschaft geliefert, aus ihr bezogen) und summiert sie je Monat. Neue
   Rechnungen lädt es als PDF und übernimmt daraus je Monat kWh, Preise und Bruttobeträge (gelesene Rechnungen werden
-  nicht erneut geladen). Zugangsdaten bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt;
+  nicht erneut geladen) und legt die PDF im **Belegarchiv** ab; früher gelesene Rechnungen holt der nächste Abgleich
+  dafür einmal nach (höchstens 60 je Abgleich). Zugangsdaten bleiben in der lokalen Datenbank und werden nie angezeigt oder geloggt;
   Zwei-Faktor-Anmeldung wird nicht unterstützt. Die Schnittstelle ist nicht offiziell dokumentiert und kann sich ändern.
 
 Vorteil = Verbrauch ohne Anlage × Bezugspreis − (Bezug × Bezugspreis − Einspeisung × Einspeisetarif). Bis heute zählen

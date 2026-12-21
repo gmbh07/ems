@@ -119,3 +119,21 @@ async def test_wrong_password(tmp_path, platform):
     with pytest.raises(PlatformError, match="abgelehnt"):
         await svc.connect("a@b.at", "falsch")
     assert not db.get_meta("eginfo.password")
+
+
+async def test_invoices_archived_also_retroactively(tmp_path, platform, monkeypatch):
+    from ems import documents
+    monkeypatch.setattr(eginfo, "pdf_text", lambda data: INVOICE if data == b"%PDF-7" else "")
+    handler, calls = platform
+    holder = [EconomyConfig()]
+    svc, db = service(tmp_path, handler, holder)
+    await svc.connect("a@b.at", "geheim")                             # früherer Stand: ohne Archiv
+    assert documents.listing(db) == []
+    svc.archive = lambda *a: documents.archive_eeg(db, *a)
+    n = sum(p.endswith("/download") for _, p in calls)
+    await svc.sync()
+    assert sum(p.endswith("/download") for _, p in calls) == n + 1 and svc.status["archived"] == 1
+    d, = documents.listing(db)
+    assert d["kind"] == "eeg" and d["group"] == "Muster EEG" and d["info"]["source"] == "eg.info"
+    await svc.sync()
+    assert sum(p.endswith("/download") for _, p in calls) == n + 1 and len(documents.listing(db)) == 1

@@ -51,6 +51,38 @@ def add(db, data: bytes, kind: str, meta: dict, filename: str) -> tuple[int, boo
     return cur.lastrowid, False
 
 
+def eeg_meta(items: list[dict], community: str = "", number: str = "") -> dict:
+    """Kopfdaten einer Gemeinschafts-Abrechnung aus den ausgewerteten Zeilen (eginvoice.parse_invoices); community
+    (z. B. der Name im Portal, wie er unter Energiegemeinschaften steht) hat Vorrang vor dem Namen auf dem Beleg."""
+    import calendar
+    if not items:                                               # nicht auswertbar: trotzdem ablegen
+        return {"number": number or None, "title": "Abrechnung Energiegemeinschaft", "period_from": None,
+                "period_to": None, "issued": None, "total_eur": None, "info": {"community": community, "items": []}}
+    months = sorted(i["month"] for i in items)
+    y, m = map(int, months[-1].split("-"))
+    dirs = {i["direction"] for i in items}
+    title = "Gutschrift Einspeisung" if dirs == {"export"} else "Rechnung Bezug" if dirs == {"import"} \
+        else "Abrechnung Einspeisung und Bezug"
+    tot = [i["total_eur"] for i in items if i.get("total_eur") is not None]
+    return {"number": next((i["number"] for i in items if i.get("number")), None) or number or None, "title": title,
+            "period_from": months[0] + "-01", "period_to": f"{months[-1]}-{calendar.monthrange(y, m)[1]:02d}",
+            "issued": None, "total_eur": round(sum(tot), 2) if tot else None,
+            "info": {"community": community or next((i["community"] for i in items if i.get("community")), ""),
+                     "items": [{k: i.get(k) for k in ("month", "direction", "kwh", "free_kwh", "price_ct",
+                                                      "total_eur", "number")} for i in items]}}
+
+
+def archive_eeg(db, data: bytes, items: list[dict], filename: str, community: str = "", number: str = "",
+                source: str = "") -> int | None:
+    """Abrechnungs-PDF einer Gemeinschaft (z. B. aus dem Portal-Abgleich) ins Archiv; None, wenn keine PDF."""
+    if not data or not data.startswith(b"%PDF"):
+        return None
+    meta = eeg_meta(items, community, number)
+    if source:
+        meta["info"]["source"] = source
+    return add(db, data, "eeg", meta, filename or "abrechnung.pdf")[0]
+
+
 def _row(r: dict) -> dict:
     r = dict(r)
     r["info"] = json.loads(r.get("info") or "{}")

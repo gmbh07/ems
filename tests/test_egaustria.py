@@ -198,3 +198,33 @@ async def test_invoice_pdfs_from_portal(tmp_path, portal, monkeypatch):
     n = sum(1 for c in calls if "/documents/" in c[1])
     await svc.sync()
     assert sum(1 for c in calls if "/documents/" in c[1]) == n == 1
+
+
+async def test_invoice_pdfs_archived_also_retroactively(tmp_path, portal, monkeypatch):
+    from ems import documents, egaustria
+    base, calls = portal
+    monkeypatch.setattr(egaustria, "pdf_text", lambda data: PDF_EXPORT if data == b"%PDF-beleg" else "")
+
+    def handler(req):
+        p = req.url.path
+        if p.endswith("/billing/transactions"):
+            return httpx.Response(200, json=[
+                {"amount": 9.53, "energyCommunityShortName": "BEG A", "invoiceNumber": "C0001-20260915-0007",
+                 "preview": False, "document": {"id": 55, "fileName": "Gutschrift August.pdf",
+                                                "mimeType": "application/pdf"}}])
+        if "/billing/documents/" in p:
+            calls.append(("GET", p, {}))
+            return httpx.Response(200, content=b"%PDF-beleg", headers={"content-type": "application/pdf"})
+        return base(req)
+    holder = [EconomyConfig(communities=[{"name": "BEG A", "from_date": "2026-07-01"}])]
+    svc, db = service(tmp_path, handler, holder)
+    await svc.connect("ecapi_testtoken", create_token=False)          # früherer Stand: ohne Archiv
+    assert documents.listing(db) == [] and sum("/documents/" in c[1] for c in calls) == 1
+    svc.archive = lambda *a: documents.archive_eeg(db, *a)
+    info = await svc.sync()                                           # rückwirkend: PDF noch einmal laden, ablegen
+    assert info["ok"] and svc.status["archived"] == 1 and sum("/documents/" in c[1] for c in calls) == 2
+    d, = documents.listing(db)
+    assert (d["kind"], d["group"], d["period_from"], d["filename"], d["info"]["source"]) == \
+        ("eeg", "BEG A", "2026-08-01", "Gutschrift August.pdf", "EG-Austria")
+    await svc.sync()                                                  # danach nicht mehr
+    assert sum("/documents/" in c[1] for c in calls) == 2 and len(documents.listing(db)) == 1
