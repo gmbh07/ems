@@ -125,3 +125,32 @@ async def test_wrong_key_and_duplicate_roles(tmp_path, portal):
     info = s.configure(mapping={"pv_global_1": "pv", "unbekannt": "grid_import"}, auto=False)
     assert info["mapping"] == {"pv_global_1": "pv"} and info["auto"] is False
     assert smart1.guess_role({"Name": "Phase 1 V", "Type": "Voltage"}) is None
+
+
+async def test_import_over_daily_history_but_not_over_meter_data(tmp_path, portal):
+    """Tage mit Datei-Importen zählen nicht als eigene Messung: Tageswerte (z. B. Solar.web) ersetzt smart1,
+    Viertelstundenwerte des Netzbetreibers bleiben; Entfernen löscht nur die smart1-Werte."""
+    from ems import history_import as hi
+    handler, _ = portal
+    db, s = service(tmp_path, handler)
+    await s.connect(KEY)
+    tz = ZoneInfo(TZ)
+    today = datetime.now(tz).date()
+    m0 = (today.replace(day=1) - timedelta(days=40)).replace(day=1)
+    s.configure(import_from=m0.isoformat())
+    hi.ensure_schema(db)
+    db.execute("INSERT INTO imports(id, ts, name, info) VALUES(1, 0, 'tage.csv', '{\"interval_s\": 86400}')")
+    db.execute("INSERT INTO imports(id, ts, name, info) VALUES(2, 0, 'netz.csv', '{\"interval_s\": 900}')")
+    h = int(datetime(m0.year, m0.month, 3, 10, tzinfo=tz).timestamp())
+    for key, iid, wh in (("site:pv", 1, 77.0), ("site:grid_import", 2, 55.0)):
+        db.execute("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", (key, h, wh))
+        db.execute("INSERT INTO import_rows(import_id, tbl, key, ts, old) VALUES(?,?,?,?,NULL)", (iid, "energy", key, h))
+    info = await s.sync()
+    assert info["ok"] and info["imported_days"] >= 1
+    val = lambda k: db.one("SELECT wh FROM energy WHERE key=? AND bucket=?", (k, h))["wh"]
+    assert val("site:pv") == pytest.approx(1200)            # Tageswert ersetzt durch 5-min-Werte
+    assert val("site:grid_import") == 55.0                    # Netzbetreiber bleibt
+    assert not db.query("SELECT 1 FROM import_rows WHERE key='site:pv'")   # Rückgängig fasst smart1 nicht an
+    s.remove_imported()
+    assert db.one("SELECT wh FROM energy WHERE key='site:grid_import' AND bucket=?", (h,))["wh"] == 55.0
+    assert db.one("SELECT wh FROM energy WHERE key='site:pv' AND bucket=?", (h,)) is None

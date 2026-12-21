@@ -258,20 +258,44 @@ class Smart1Service:
         """Übernommene smart1-Tage wieder aus der Energiestatistik löschen (eigene EMS-Messungen bleiben)."""
         days = self._json("days", [])
         tz = ZoneInfo(self._tz())
+        _, fine, coarse = self._sources(tz, set(days))
+        keep = fine | coarse                                # Werte aus Datei-Importen bleiben
         n = 0
         for d in days:
             a = datetime.fromisoformat(d).replace(tzinfo=tz).timestamp()
             b = (datetime.fromisoformat(d) + timedelta(days=1)).replace(tzinfo=tz).timestamp()
-            self.db.execute("DELETE FROM energy WHERE key LIKE 'site:%' AND bucket >= ? AND bucket < ?", (a, b))
+            rows = self.db.query("SELECT key, bucket FROM energy WHERE key LIKE 'site:%' AND bucket >= ? AND bucket < ?",
+                                 (a, b))
+            self.db.executemany("DELETE FROM energy WHERE key=? AND bucket=?",
+                                [(r["key"], r["bucket"]) for r in rows if (r["key"], r["bucket"]) not in keep])
             n += 1
         self._set("days", None)
         return n
 
     # ------------------------------------------------------------------ Import
-    def _own_days(self, tz: ZoneInfo, imported: set[str]) -> set[str]:
-        rows = self.db.query("SELECT DISTINCT bucket FROM energy WHERE key LIKE 'site:%'")
-        days = {datetime.fromtimestamp(r["bucket"], tz).date().isoformat() for r in rows}
-        return days - imported
+    def _sources(self, tz: ZoneInfo, imported: set[str]) -> tuple[set[str], set[tuple[str, int]], set[tuple[str, int]]]:
+        """Herkunft der vorhandenen Stundenwerte:
+        own    – Tage mit eigener Messung des EMS (weder aus einem Datei-Import noch aus smart1) → nie anfassen
+        fine   – (Schlüssel, Stunde) aus Importen mit Viertelstunden-/Stundenwerten (z. B. Netzbetreiber) → behalten
+        coarse – (Schlüssel, Stunde) aus Importen mit Tages-/Monatswerten (z. B. Solar.web) → smart1 ist genauer."""
+        from .history_import import ensure_schema
+        ensure_schema(self.db)
+        interval = {}
+        try:
+            for r in self.db.query("SELECT id, info FROM imports"):
+                interval[r["id"]] = (json.loads(r["info"] or "{}") or {}).get("interval_s") or 3600
+            rows = self.db.query("SELECT import_id, key, ts FROM import_rows WHERE tbl='energy' AND key LIKE 'site:%'")
+        except Exception:                                  # noqa: BLE001 – Import-Tabellen gibt es noch nicht
+            rows = []
+        fine, coarse = set(), set()
+        for r in rows:
+            (coarse if interval.get(r["import_id"], 3600) >= 86400 else fine).add((r["key"], r["ts"]))
+        own = set()
+        for r in self.db.query("SELECT key, bucket FROM energy WHERE key LIKE 'site:%'"):
+            k = (r["key"], r["bucket"])
+            if k not in fine and k not in coarse:
+                own.add(datetime.fromtimestamp(r["bucket"], tz).date().isoformat())
+        return own - imported, fine, coarse
 
     async def sync(self) -> dict:
         async with self._lock:
@@ -288,7 +312,7 @@ class Smart1Service:
             tz = ZoneInfo(self._tz())
             today = datetime.now(tz).date()
             imported = set(self._json("days", []))
-            own = self._own_days(tz, imported)
+            own, fine, coarse = self._sources(tz, imported)
             start = date.fromisoformat(self._get("from") or (today - timedelta(days=365)).isoformat())
             # nur Monate mit Tagen, die weder eigene Messung noch bereits vollständig übernommen sind
             months, m = [], start.replace(day=1)
@@ -306,7 +330,8 @@ class Smart1Service:
                     cl = PortalClient(http, key, self.pause)
                     for m in months:
                         rows = await cl.linear_month(plant, m, sorted(mapping))
-                        written += self._store(hourly_wh(rows, tz), mapping, tz, m, start, today, own, imported)
+                        written += self._store(hourly_wh(rows, tz), mapping, tz, m, start, today, own, imported,
+                                               fine, coarse)
             except Smart1Error as e:
                 st.update(ok=False, error=str(e))
                 log.warning("smart1: %s", e)
@@ -318,7 +343,12 @@ class Smart1Service:
             return self.info()
 
     def _store(self, hourly: dict[str, dict[int, float]], mapping: dict, tz: ZoneInfo, month: date,
-               start: date, today: date, own: set[str], imported: set[str]) -> int:
+               start: date, today: date, own: set[str], imported: set[str],
+               fine: set | None = None, coarse: set | None = None) -> int:
+        """Stundenwerte übernehmen: nicht an Tagen mit eigener Messung und nicht über Viertelstundenwerte eines
+        Imports (fine); Werte aus Tages-Importen (coarse) werden ersetzt – deren Rückgängig-Protokoll für diese
+        Stunden wird entfernt, damit ein späteres Rückgängig die smart1-Werte nicht löscht."""
+        fine, coarse = fine or set(), coarse or set()
         by_role: dict[str, dict[int, float]] = {}
         for lid, role in mapping.items():
             by_role[role] = hourly.get(lid, {})
@@ -334,8 +364,14 @@ class Smart1Service:
                 d = datetime.fromtimestamp(h, tz).date()
                 if d.replace(day=1) != month or not (start <= d < today) or d.isoformat() in own:
                     continue
+                if (f"site:{role}", h) in fine:
+                    continue
                 rows.append((f"site:{role}", h, round(wh, 3)))
                 days.add(d.isoformat())
+        took = [(k, h) for k, h, _ in rows if (k, h) in coarse]
+        if took:
+            self.db.executemany("DELETE FROM import_rows WHERE tbl='energy' AND key=? AND ts=?", took)
+            coarse.difference_update(took)
         if rows:
             self.db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?) "
                                 "ON CONFLICT(key,bucket) DO UPDATE SET wh = excluded.wh", rows)

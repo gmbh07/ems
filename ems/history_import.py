@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY, ts REAL, name TEXT, i
 CREATE TABLE IF NOT EXISTS import_rows(import_id INTEGER NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL,
     ts INTEGER NOT NULL, old REAL);
 CREATE INDEX IF NOT EXISTS import_rows_id ON import_rows(import_id);
+CREATE INDEX IF NOT EXISTS import_rows_key ON import_rows(tbl, key, ts);
 """
 
 
