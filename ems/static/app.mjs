@@ -2567,8 +2567,16 @@ function tariffChanges(before, after) {
   return out;
 }
 
-function PlanEditor({ dir, list, onChange }) {
-  const sorted = [...list].map((p, i) => [p, i]).sort((a, b) => a[0].from_date.localeCompare(b[0].from_date));
+// Reihenfolge nach Datum erst nach dem Speichern bzw. Laden (saved = gespeicherte Liste): beim Eintippen eines
+// Datums bleibt die Zeile an ihrem Platz, neue Tarife stehen bis zum Speichern unten
+function PlanEditor({ dir, list, onChange, saved }) {
+  const ord = useRef({ key: null, len: 0, order: [] });
+  const byDate = () => list.map((p, i) => [p, i]).sort((a, b) => (a[0].from_date || "").localeCompare(b[0].from_date || "")).map(x => x[1]);
+  const key = JSON.stringify(saved ?? null), o = ord.current;
+  if (o.key !== key || list.length < o.len) Object.assign(o, { key, order: byDate() });
+  else if (list.length > o.len) o.order = [...o.order, ...list.map((_, i) => i).slice(o.len)];
+  o.len = list.length;
+  const sorted = o.order.filter(i => i < list.length).map(i => [list[i], i]);
   const upd = (i, patch) => onChange(list.map((x, j) => j === i ? { ...x, ...patch } : x));
   const choose = (i, id) => { const pr = PROVIDERS[dir].find(x => x[0] === id);
     upd(i, { provider: id, ...pr[2], label: list[i].label || "" }); };
@@ -2677,7 +2685,7 @@ function ExportMonths({ d, setD, e, reload }) {
         <td class="r small" title=${m.measured_kwh != null ? `gemessen ${nf0.format(m.measured_kwh)} kWh${m.community_kwh ? `, davon an Energiegemeinschaften ${nf0.format(m.community_kwh)} kWh` : ""}` : ""}>${m.oemag ? nf0.format(m.oemag.kwh) : "–"} / ${m.rest_kwh != null ? nf0.format(m.rest_kwh) : "–"}${m.oemag && m.oemag.full && !m.oemag.split && m.measured_kwh > 0 && Math.abs(m.oemag.kwh - m.rest_kwh) > Math.max(5, 0.05 * m.oemag.kwh) ? html` <span title="Gutschrift und Messung (ohne Energiegemeinschaften) weichen um mehr als 5 % ab" style="color:var(--critical-text)">⚠</span>` : ""}</td></tr>`)}
       </tbody></table></div>
       ${months.length > 12 && html`<button class="ghost small" onClick=${() => setAll(!all)}>${all ? "Nur die letzten 12 Monate" : `Alle ${months.length} Monate anzeigen`}</button>`}
-      <p class="muted small">Alle Werte in ct/kWh. „gerechnet“ kommt aus dem Tarif des Monats (Marktpreis × Anteil, Monatsmittel der Börse, Tarifseite oder fester Preis). Gibt es eine OeMAG-Gutschrift, gilt deren Tarif (* = aus einer Jahresabrechnung nach Tagen aufgeteilt); ein Wert „von Hand“ hat Vorrang – nach dem Speichern wird rückwirkend neu gerechnet.</p>`}`;
+      <p class="muted small">Alle Werte in ct/kWh. „gerechnet“ kommt aus dem Tarif des Monats (Marktpreis × Anteil, Monatsmittel der Börse, Tarifseite oder fester Preis). Gibt es eine OeMAG-Gutschrift, gilt deren Tarif (* = aus einer Jahresabrechnung nach Tagen aufgeteilt). Ohne Tarif und noch ohne Gutschrift wird ab der ersten Gutschrift geschätzt: Marktpreis des Quartals × Anteil, den die OeMAG im selben Monat des Vorjahres bezahlt hat; ein Wert „von Hand“ hat Vorrang – nach dem Speichern wird rückwirkend neu gerechnet.</p>`}`;
 }
 
 // Energiegemeinschaften (EEG/BEG): Preise wie auf der Abrechnung, Monatswerte von Hand oder aus der PDF-Abrechnung
@@ -3025,10 +3033,10 @@ function EconomyTariffs({ user }) {
     <${EcoSettings} s=${s} onSaved=${onSaved} title="Einspeise- und Stromtarife" fields=${[]} extra=${(d, setD) => html`
       <h3>Einspeisetarife</h3>
       <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen. Mehrere Tarife mit Zeitraum lassen sich mischen, z. B. 4 Monate OeMAG, 2 Monate Börse, 1 Monat Fixpreis. Die Werte je Monat, OeMAG-Gutschriften und tatsächlich ausbezahlte Beträge stehen unter <a href="#/economy-feedin">Einspeisevergütung</a>.</p>
-      <${PlanEditor} dir="export" list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
+      <${PlanEditor} dir="export" saved=${s?.economy?.export_tariffs} list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
       <h3 style="margin-top:16px">Stromtarife (Bezug)</h3>
       <p class="muted small">Preis je kWh brutto inkl. Netzkosten und Abgaben. Für Zeiten ohne eigenen Tarif gelten die Preise unter Regelung → Strompreise.</p>
-      <${PlanEditor} dir="import" list=${d.import_tariffs || []} onChange=${l => setD({ ...d, import_tariffs: l })} />`} />
+      <${PlanEditor} dir="import" saved=${s?.economy?.import_tariffs} list=${d.import_tariffs || []} onChange=${l => setD({ ...d, import_tariffs: l })} />`} />
     <${LoadProfileCard} />`;
 }
 
