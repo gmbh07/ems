@@ -1247,7 +1247,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         out: dict = {"kind": kind, "number": st.get("number")}
         if kind == "estmk":
             meta = {k: st[k] for k in ("number", "title", "period_from", "period_to", "issued", "total_eur")}
-            meta["info"] = {"import": st["import"], "export": st["export"]}
+            meta["info"] = {k: st[k] for k in ("import", "export", "costs", "fixed")}
             if apply and (st["import"] or st["export"]):
                 out["applied"] = await _apply_estmk(st["import"], st["export"])
         elif kind == "eeg":
@@ -1270,6 +1270,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         did, replaced = await db.run(docs.add, db, data, kind, meta, name)
         return {**out, "id": did, "replaced": replaced, **{k: v for k, v in meta.items() if k != "info"},
                 "info": meta["info"]}
+
+    @app.get("/api/documents/fixed", dependencies=[Depends(admin)])
+    async def documents_fixed():
+        """Fixgebühren laut archivierten Stromrechnungen je Jahr und Position."""
+        from . import documents as docs
+        return await db.run(docs.fixed_costs, db)
 
     @app.get("/api/documents", dependencies=[Depends(admin)])
     async def documents_list():
@@ -1311,8 +1317,21 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     @app.post("/api/documents/apply", dependencies=[Depends(admin)])
     async def documents_apply_all():
-        """Alle archivierten Stromrechnungen erneut als Tarife übernehmen (nach Zeitraum, spätere gewinnen)."""
-        from . import documents as docs
+        """Alle archivierten Stromrechnungen neu auswerten und erneut als Tarife übernehmen (nach Zeitraum, spätere
+        gewinnen) – so bekommen auch früher abgelegte Rechnungen die aktuelle Auswertung (z. B. Fixgebühren)."""
+        import asyncio
+        from . import documents as docs, estmk
+
+        def reparse(did: int) -> dict | None:
+            f = docs.file(db, did)
+            try:
+                return estmk.parse(estmk.pdf_text(f[0])) if f else None
+            except Exception:                                  # noqa: BLE001 – alte Auswertung behalten
+                return None
+        for r in [r for r in await db.run(docs.listing, db) if r["kind"] == "estmk"]:
+            st = await asyncio.to_thread(reparse, r["id"])
+            if st:
+                await db.run(docs.set_info, db, r["id"], {k: st[k] for k in ("import", "export", "costs", "fixed")})
         rows = [r for r in await db.run(docs.listing, db) if r["kind"] == "estmk"]
         rows.sort(key=lambda r: (r["period_from"] or "", r["issued"] or ""))
         imp = exp = 0

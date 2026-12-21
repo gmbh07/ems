@@ -2951,7 +2951,7 @@ function ZeroCard({ s, cur = "€", admin = false }) {
 
 // Wirtschaftlichkeit: Unterpunkte wie bei der Regelung (Übersicht, Investitionen, Tarife, Einspeisevergütung, Gemeinschaften)
 const ECO_TABS = [["economy", "Übersicht", false], ["economy-invest", "Investitionen", true], ["economy-tariffs", "Tarife", true],
-  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false], ["economy-documents", "Belege", true]];
+  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false], ["economy-gridfees", "Netzentgelte", false], ["economy-documents", "Belege", true]];
 const EcoTabs = ({ active, admin }) => html`<${SubTabs} tabs=${ECO_TABS.filter(t => admin || !t[2])} active=${active} label="Wirtschaftlichkeit" />`;
 function useEconomy(user, withCalc = true) {
   const admin = user.role === "admin";
@@ -2991,9 +2991,13 @@ function Economy({ user }) {
     ${e.hints.map(h => html`<div class="alert warn">${h}</div>`)}
     <div class="card"><h2>Amortisationsverlauf</h2><${LineChart} series=${chart} unit="€" height=${280} />
       <p class="muted small">Die Anlage ist amortisiert, wo der Rückfluss (Vorteil − laufende Kosten) die Investitionslinie kreuzt. Erweiterungen erhöhen die Investitionslinie zu ihrem Datum.</p></div>
-    ${e.grid_fees?.length > 0 && html`<div class="card"><h2>Netzentgelte</h2><div class="scroll"><table><thead><tr><th>Monat</th><th class="r">höchste ¼ h</th><th class="r">Netzentgelt</th><th class="r">ohne PV/Speicher</th><th class="r">im Vorteil</th></tr></thead><tbody>
-      ${[...e.grid_fees].reverse().map(m => html`<tr><td>${m.month}</td><td class="r">${m.with.peak_kw == null ? "–" : `${nf2.format(m.with.peak_kw)} kW`}</td><td class="r">${money(m.with.total_eur, cur)}</td><td class="r">${money(m.without.total_eur, cur)}</td><td class="r">${money(m.saving_extra_eur, cur)}</td></tr>`)}
-    </tbody></table></div><p class="muted small">Ersparnis bei den Netzentgelten (SNE-G-V) durch PV, Speicher und Peak Shaving – zusätzlich zur Ersparnis über den Bezugspreis. Einstellungen unter <a href="#/control-gridfees">Regelung → Netzentgelte</a>.</p></div>`}
+    ${e.grid_fees?.length > 0 && (() => { const last = e.grid_fees.slice(-6), t = (k) => last.reduce((a, m) => a + (k(m) || 0), 0);
+      return html`<div class="card"><h2>Netzentgelte – letzte ${last.length} Monate</h2>
+      <${GridFeeChart} months=${last} height=${200} />
+      <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">höchste ¼ h</th><th class="r">Netzentgelt</th><th class="r">ohne PV/Speicher</th><th class="r">im Vorteil</th></tr></thead><tbody>
+      ${[...last].reverse().map(m => html`<tr><td>${monthLabel(m.month)}</td><td class="r">${m.with.peak_kw == null ? "–" : `${nf2.format(m.with.peak_kw)} kW`}</td><td class="r">${money(m.with.total_eur, cur)}</td><td class="r">${money(m.without.total_eur, cur)}</td><td class="r">${money(m.saving_extra_eur, cur)}</td></tr>`)}
+      <tr><th>Summe</th><td></td><th class="r">${money(t(m => m.with.total_eur), cur)}</th><th class="r">${money(t(m => m.without.total_eur), cur)}</th><th class="r">${money(t(m => m.saving_extra_eur), cur)}</th></tr>
+    </tbody></table></div><p class="muted small">Ersparnis bei den Netzentgelten durch PV, Speicher und Peak Shaving – „im Vorteil“ ist der Teil, der zusätzlich zur Ersparnis über den Bezugspreis zählt. <a href="#/economy-gridfees">Alle Monate mit Aufschlüsselung und Fixgebühren →</a></p></div>`; })()}
     <details class="card"><summary>Tabelle je Jahr</summary><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">Investition</th><th class="r">Vorteil gemessen</th><th class="r">Vorteil Prognose</th><th class="r">Lauf. Kosten</th><th class="r">Saldo kumuliert</th></tr></thead><tbody>
       ${e.years.map(y => html`<tr><td>${y.year}${y.future ? html` <span class="muted small">Prognose</span>` : ""}</td><td class="r">${y.invest ? money(y.invest, cur) : "–"}</td><td class="r">${y.benefit ? money(y.benefit, cur) : "–"}</td><td class="r">${y.projected ? money(y.projected, cur) : "–"}</td><td class="r">${y.costs ? money(y.costs, cur) : "–"}</td>
         <td class="r" style=${y.cum >= 0 ? "color:var(--good-text)" : ""}>${money(y.cum, cur)}</td></tr>`)}
@@ -3041,6 +3045,67 @@ function EconomyCommunities({ user }) {
     ${!admin && e && !(e.communities || []).length && html`<div class="card"><p class="muted">Keine Energiegemeinschaft eingetragen.</p></div>`}`;
 }
 
+// Netzentgelte je Monat: mit Anlage und ohne PV/Speicher
+const monthLabel = (m) => new Date(`${m}-01T00:00`).toLocaleDateString("de-DE", { month: "short", year: "numeric" });
+function GridFeeChart({ months, height = 240 }) {
+  const short = months.length > 12;                           // viele Monate: „01/26“ statt „Jan. 2026“
+  return html`<${CmpChart} cats=${months.map(m => short ? `${m.month.slice(5)}/${m.month.slice(2, 4)}` : monthLabel(m.month))} unit="eur" height=${height} label="Netzentgelte je Monat"
+    series=${[{ label: "Netzentgelt mit Anlage", color: color("pv"), values: months.map(m => m.with.total_eur) },
+              { label: "ohne PV/Speicher", color: color("grid_import"), values: months.map(m => m.without.total_eur) }]} />`;
+}
+
+function EconomyGridFees({ user }) {
+  const { admin, e } = useEconomy(user);
+  const [fixed] = usePoll(() => admin ? api("/api/documents/fixed") : Promise.resolve([]), 0);
+  const [year, setYear] = useStored("ems-gf-year", "12");
+  const cur = e?.currency || "€";
+  const all = e?.grid_fees || [];
+  const years = [...new Set(all.map(m => m.month.slice(0, 4)))].reverse();
+  const yr = years.includes(year) ? year : "";
+  const ms = year === "12" ? all.slice(-12) : all.filter(m => !yr || m.month.startsWith(yr));
+  const hasEg = ms.some(m => m.with.community_eur), hasMeter = ms.some(m => m.with.meter_eur);
+  const hasPeak = ms.some(m => m.with.peak_kw != null), hasLow = ms.some(m => m.with.kwh_low);
+  const t = (k) => ms.reduce((a, m) => a + (k(m) || 0), 0);
+  const kw = (v) => v == null ? "–" : `${nf2.format(v)} kW`;
+  const fy = (fixed || []).filter(f => !yr || String(f.year) === yr);
+  const fYears = [...new Set(fy.map(f => f.year))];
+  const sec = { energy: "Energie", grid: "Netz", levy: "Abgaben" };
+  const unit = (f) => f.unit ? `${nf1.format(f.qty)} ${f.unit}` : "";
+  return html`<h1>Netzentgelte</h1><${EcoTabs} active="economy-gridfees" admin=${admin} />
+    ${!e ? html`<p class="muted">Lade …</p>` : html`
+    <div class="card"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><h2 style="margin:0">Netzentgelte je Monat</h2>
+      ${years.length > 0 && html`<label>Zeitraum <select style="width:auto" value=${year === "12" ? "12" : yr} onChange=${ev => setYear(ev.target.value)}><option value="12">letzte 12 Monate</option><option value="">alle Monate</option>${years.map(y => html`<option value=${y}>${y}</option>`)}</select></label>`}</div>
+      ${!ms.length ? html`<p class="muted">Noch keine Monate mit berechneten Netzentgelten – Netzbereich und „Netzentgelte berechnen“ unter <a href="#/control-gridfees">Regelung → Netzentgelte</a>.</p>` : html`
+      <div class="tiles" style="margin:10px 0">
+        <div class="tile"><div class="label">Netzentgelt mit Anlage</div><div class="value">${money(t(m => m.with.total_eur), cur)}</div><div class="sub">${ms.length} Monate · ${nf0.format(t(m => m.with.kwh))} kWh Bezug</div></div>
+        <div class="tile"><div class="label">ohne PV/Speicher</div><div class="value">${money(t(m => m.without.total_eur), cur)}</div><div class="sub">${nf0.format(t(m => m.without.kwh))} kWh Verbrauch</div></div>
+        <div class="tile"><div class="label">Ersparnis</div><div class="value">${money(t(m => m.saving_eur), cur)}</div><div class="sub">davon im Vorteil gezählt ${money(t(m => m.saving_extra_eur), cur)}</div></div>
+      </div>
+      <${GridFeeChart} months=${ms} />
+      <div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Monat</th><th class="r">Bezug</th>${hasPeak && html`<th class="r" title="höchste Viertelstunde / verrechnete Leistung">Spitze ¼ h</th>`}
+        <th class="r">Arbeit</th><th class="r">Leistung</th><th class="r" title="Netzverlust und arbeitsabhängige Abgaben">Verlust+Abg.</th>${hasMeter && html`<th class="r">Messung</th>`}${hasEg && html`<th class="r" title="ermäßigte Netznutzung und entfallende Abgaben für Bezug aus Energiegemeinschaften">EEG</th>`}
+        <th class="r">Netzentgelt</th><th class="r">ohne Anlage</th><th class="r">Ersparnis</th><th class="r">im Vorteil</th></tr></thead><tbody>
+        ${[...ms].reverse().map(m => { const w = m.with; return html`<tr><td>${monthLabel(m.month)}${m.community_pending?.length ? html` <span class="muted small" title=${`Monatswerte fehlen noch: ${m.community_pending.join(", ")}`}>*</span>` : ""}</td>
+          <td class="r" title=${hasLow ? `davon ${nf0.format(w.kwh_low)} kWh im Niedertarif-Fenster` : ""}>${nf0.format(w.kwh)} kWh</td>
+          ${hasPeak && html`<td class="r" title=${w.billed_kw != null ? `verrechnet ${kw(w.billed_kw)}` : ""}>${kw(w.peak_kw)}</td>`}
+          <td class="r">${money(w.energy_eur, cur)}</td><td class="r">${money(w.power_eur, cur)}</td><td class="r">${money(w.loss_eur, cur)}</td>${hasMeter && html`<td class="r">${money(w.meter_eur, cur)}</td>`}
+          ${hasEg && html`<td class="r">${w.community_eur ? money(-w.community_eur, cur) : "–"}</td>`}<th class="r">${money(w.total_eur, cur)}</th><td class="r">${money(m.without.total_eur, cur)}</td>
+          <td class="r">${money(m.saving_eur, cur)}</td><td class="r">${money(m.saving_extra_eur, cur)}</td></tr>`; })}
+        <tr><th>Summe</th><th class="r">${nf0.format(t(m => m.with.kwh))} kWh</th>${hasPeak && html`<td></td>`}<th class="r">${money(t(m => m.with.energy_eur), cur)}</th><th class="r">${money(t(m => m.with.power_eur), cur)}</th>
+          <th class="r">${money(t(m => m.with.loss_eur), cur)}</th>${hasMeter && html`<th class="r">${money(t(m => m.with.meter_eur), cur)}</th>`}${hasEg && html`<th class="r">${money(-t(m => m.with.community_eur), cur)}</th>`}
+          <th class="r">${money(t(m => m.with.total_eur), cur)}</th><th class="r">${money(t(m => m.without.total_eur), cur)}</th><th class="r">${money(t(m => m.saving_eur), cur)}</th><th class="r">${money(t(m => m.saving_extra_eur), cur)}</th></tr>
+      </tbody></table></div>
+      <p class="muted small">Alle Beträge brutto. Arbeit = Netznutzung je kWh (im Niedertarif-Fenster der günstigere Satz), Leistung = Leistungspreis auf die verrechnete Viertelstunde bzw. Pauschale, Verlust+Abg. = Netzverlust und arbeitsabhängige Abgaben, Messung = Messentgelt je Monat, EEG = ermäßigte Netznutzung und entfallende Abgaben für Bezug aus Energiegemeinschaften. „Ohne PV/Speicher“ rechnet den ganzen Hausverbrauch über das Netz. „Im Vorteil“ zählt nur, was nicht schon über den Bezugspreis erfasst ist – enthält der Bezugstarif die Netzentgelte (Gesamtpreis), ist das nur der Leistungsanteil. * Monatswerte einer Gemeinschaft fehlen noch. Einstellungen unter <a href="#/control-gridfees">Regelung → Netzentgelte</a>.</p>`}</div>
+    ${admin && html`<div class="card"><h2>Fixgebühren laut Stromrechnungen</h2>
+      ${fixed == null ? html`<p class="muted">Lade …</p>` : !fy.length ? html`<p class="muted">Keine Fixgebühren${yr ? ` für ${yr}` : ""} in den archivierten Stromrechnungen. Früher abgelegte Rechnungen unter <a href="#/economy-documents">Belege</a> mit „Alle Rechnungen neu auswerten und übernehmen“ nachholen.</p>` : html`
+      <div class="scroll"><table><thead><tr><th>Jahr</th><th>Position</th><th>Bereich</th><th class="r">Menge</th><th class="r">Betrag</th></tr></thead><tbody>
+        ${fYears.map(y => { const l = fy.filter(f => f.year === y); return html`
+          ${l.map((f, i) => html`<tr><td>${i === 0 ? y : ""}</td><td>${f.name}</td><td>${sec[f.section] || f.section}</td><td class="r" style="white-space:nowrap">${unit(f)}</td><td class="r">${money(f.eur, cur)}</td></tr>`)}
+          <tr><td></td><th colspan="3">Summe ${y}</th><th class="r">${money(l.reduce((a, f) => a + f.eur, 0), cur)}</th></tr>`; })}
+      </tbody></table></div>`}
+      <p class="muted small">Grundgebühr, Leistungs- bzw. Messpauschale und ähnliche Positionen je Monat oder Tag, brutto, bei Rechnungen über den Jahreswechsel nach Tagen aufgeteilt. Sie fallen mit und ohne Anlage gleich an und zählen deshalb weder in den Bezugstarif noch in den Vorteil der Anlage. Ab dem Leistungspreis-Modell hängt der Leistungsanteil von der höchsten Viertelstunde ab – diese Ersparnis steht oben unter „Leistung“.</p></div>`}`}`;
+}
+
 // Belege: Stromrechnungen (Energie Steiermark) und OeMAG-Gutschriften einlesen, übernehmen und archivieren
 function EconomyDocuments({ user }) {
   const admin = user.role === "admin";
@@ -3072,7 +3137,7 @@ function EconomyDocuments({ user }) {
     toast([ok && `${ok} Beleg${ok > 1 ? "e" : ""} eingelesen`, dup && `${dup} schon im Archiv`, bad && `${bad} nicht erkannt`].filter(Boolean).join(" · ") || "Nichts eingelesen", bad > 0 && !ok);
   };
   const applyAll = async () => {
-    if (!confirm("Die Preise aller archivierten Stromrechnungen erneut als Tarife übernehmen? Tarife aus Tarifdateien werden in den Rechnungszeiträumen ersetzt, von Hand eingetragene Tarife bleiben.")) return;
+    if (!confirm("Alle archivierten Stromrechnungen neu auswerten (auch Fixgebühren) und ihre Preise erneut als Tarife übernehmen? Tarife aus Tarifdateien werden in den Rechnungszeiträumen ersetzt, von Hand eingetragene Tarife bleiben.")) return;
     setBusy("Übernehme …");
     try { const r = await api("/api/documents/apply", { method: "POST" }); toast(`${r.documents} Rechnungen übernommen (${r.import} Bezugs-, ${r.export} Einspeisezeiträume)`); }
     catch (err) { toast(err.message, true); } finally { setBusy(null); }
@@ -3087,7 +3152,8 @@ function EconomyDocuments({ user }) {
       const imp = d.info.import || [], exp = d.info.export || [];
       if (!imp.length && !exp.length) return html`<span class="muted">keine Preiszeilen</span>`;
       const r = (l) => { const v = l.map(x => x.ct); const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? ct(lo) : `${ct(lo)} – ${ct(hi)}`; };
-      return [imp.length && `Bezug ${r(imp)}`, exp.length && `Einspeisung ${r(exp)}`].filter(Boolean).join(" · ");
+      const fx = (d.info.fixed || []).reduce((a, f) => a + f.eur, 0);
+      return [imp.length && `Bezug ${r(imp)}`, exp.length && `Einspeisung ${r(exp)}`, fx > 0 && `Fixgebühren ${money(fx, "€")}`].filter(Boolean).join(" · ");
     }
     if (d.kind === "eeg") {
       const it = d.info.items || [], n = new Set(it.map(x => x.month)).size;
@@ -3130,7 +3196,7 @@ function EconomyDocuments({ user }) {
         <li><strong>Abrechnung einer Energiegemeinschaft</strong> (z. B. EG-Austria, Sammelabrechnungen): Monatswerte und Preise der Gemeinschaft wie unter <a href="#/economy-communities">Energiegemeinschaften</a> – die Gemeinschaft wird nach Namen zugeordnet oder angelegt.</li></ul>
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <label class="btn primary" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${!!busy} onChange=${pick} />${busy || "Belege (PDF) auswählen …"}</label>
-        ${(list || []).some(d => d.kind === "estmk") && html`<button class="ghost" disabled=${!!busy} onClick=${applyAll} title="z. B. nachdem Tarife von Hand geändert oder eine Tarifdatei importiert wurde">Alle Rechnungen erneut übernehmen</button>`}</div>
+        ${(list || []).some(d => d.kind === "estmk") && html`<button class="ghost" disabled=${!!busy} onClick=${applyAll} title="z. B. nachdem Tarife von Hand geändert oder eine Tarifdatei importiert wurde">Alle Rechnungen neu auswerten und übernehmen</button>`}</div>
       ${log.length > 0 && html`<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Datei</th><th>Ergebnis</th></tr></thead><tbody>
         ${log.map(x => html`<tr><td class="small">${x.name}</td><td class="small">${x.error ? html`<span style="color:var(--critical-text)">✗ ${x.error}</span>`
           : x.duplicate ? html`<span class="muted">schon im Archiv${x.number ? ` (Nr. ${x.number})` : ""}</span>`
@@ -4051,7 +4117,7 @@ const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["energy-compare", "Vergleich & Analyse", "⇋", EnergyCompare, false, "energy"], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
   ["economy-invest", "Investitionen", "⊕", EconomyInvest, true, "economy"], ["economy-tariffs", "Tarife", "%", EconomyTariffs, true, "economy"],
   ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
-  ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
+  ["economy-gridfees", "Netzentgelte", "⚖", EconomyGridFees, false, "economy"], ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
   ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],

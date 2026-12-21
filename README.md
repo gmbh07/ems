@@ -448,11 +448,12 @@ Jeder Preis wird mit dem Tag gespeichert, ab dem er gilt; vergangene Tage behalt
 später nicht erreichbar ist. Fehlende Monate lassen sich unter „Preisverlauf“ nachtragen. Die Energie-Seite zeigt
 für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch und den Vorteil gegenüber „ohne Anlage“.
 
-**Wirtschaftlichkeit** (eigene Seite mit Unterpunkten): *Übersicht* (Amortisation, Rendite, Verlauf, Netzentgelt-
-Ersparnis, Tabelle je Jahr), *Investitionen* (Investitionen, laufende Kosten, Annahmen), *Tarife* (Einspeise- und
+**Wirtschaftlichkeit** (eigene Seite mit Unterpunkten): *Übersicht* (Amortisation, Rendite, Verlauf, Netzentgelte
+der letzten 6 Monate mit Diagramm, Tabelle je Jahr), *Investitionen* (Investitionen, laufende Kosten, Annahmen), *Tarife* (Einspeise- und
 Stromtarife mit Zeitraum), *Einspeisevergütung* (Online-Abruf, OeMAG-Gutschriften, Vergütung je Monat) und
 *Energiegemeinschaften* (Aufteilung je Monat, Gemeinschaften mit Preisen und Monatswerten, EG-Austria/eg.info,
-Zero-Weiterverrechnung) und *Belege* (Belegimport und Belegarchiv, siehe unten). Jeder Unterpunkt speichert für sich; ungespeicherte Änderungen gehen beim Wechseln verloren.
+Zero-Weiterverrechnung), *Netzentgelte* (Auswertung je Monat, siehe unten) und *Belege* (Belegimport und Belegarchiv,
+siehe unten). Jeder Unterpunkt speichert für sich; ungespeicherte Änderungen gehen beim Wechseln verloren.
 Unter *Investitionen* die Investitionen mit Datum, Art, Kosten und Förderung eintragen – die Erstanlage
 und jede spätere Erweiterung (Speicher, Wallbox, zweites PV-Feld …) als eigene Zeile; ein Datum in der Zukunft gilt
 als geplante Investition. Dazu laufende Kosten je Jahr, ein Vorteil aus der Zeit vor der Aufzeichnung, optional ein
@@ -473,6 +474,12 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Monat“ zeigt für jeden Monat den gültigen Tarif und den Rechenwert; der **tatsächlich ausbezahlte** Wert lässt sich
   je Monat eintragen (z. B. einmal im Jahr laut Abrechnung) und ersetzt den Rechenwert – die Rechnung läuft
   rückwirkend neu. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
+- **Netzentgelte:** Unter *Wirtschaftlichkeit → Netzentgelte* je Monat (letzte 12 Monate, ein Jahr oder alle) das
+  Netzentgelt mit Anlage und ohne PV/Speicher als Diagramm und Tabelle, aufgeschlüsselt in Arbeitspreis, Leistung
+  (Leistungspreis bzw. Pauschale), Netzverlust und Abgaben, Messentgelt und Reduktion für Bezug aus Energiegemeinschaften,
+  dazu Ersparnis und der davon im Vorteil gezählte Teil, mit Summen. Darunter die **Fixgebühren laut Stromrechnungen**
+  (Grundgebühr, Leistungs- und Messpauschalen …) je Jahr und Position, bei Rechnungen über den Jahreswechsel nach Tagen
+  aufgeteilt. Fixgebühren fallen mit und ohne Anlage gleich an und zählen deshalb nicht zum Vorteil der Anlage.
 - **Belege (Belegimport und Belegarchiv):** Unter *Wirtschaftlichkeit → Belege* Stromrechnungen der Energie
   Steiermark, Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften als PDF einlesen – mehrere auf einmal,
   die Art wird am Inhalt erkannt.
@@ -480,10 +487,11 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   (Energiepreis + Netznutzung Arbeit + Netzverlust + arbeitsabhängige Abgaben) × (1 + USt.). Gestufte Energiepreise
   werden nach Menge gemittelt; Grundgebühr, Leistungs- und Messpauschalen, Rabatte, Boni und Stromkostenzuschuss zählen
   nicht, ebenso Netzentgelte für Bezug aus einer Energiegemeinschaft und der Sommer-Niedrigpreis. Die Preise werden als
-  Bezugstarife „Rechnung Energie Steiermark“ mit „Preis enthält Netzentgelte & Abgaben“ eingetragen, eine
+  Bezugstarife „Rechnung Energie Steiermark“ mit „Preis enthält Netzentgelte & Abgaben“ eingetragen; die Fixgebühren
+  der Rechnung werden je Position festgehalten (siehe *Netzentgelte*), eine
   Einspeisegutschrift auf der Rechnung (steirerSONNE/AgrarStrom Sonne) als Einspeisetarif (Betrag ÷ Menge). Im Zeitraum
   der Rechnung ersetzen sie Tarife aus Tarifdateien und früheren Rechnungen; von Hand eingetragene Tarife bleiben.
-  „Alle Rechnungen erneut übernehmen“ wendet alle archivierten Rechnungen noch einmal an (z. B. nach dem Import einer
+  „Alle Rechnungen neu auswerten und übernehmen“ wertet alle archivierten Rechnungen neu aus und wendet sie noch einmal an (z. B. nach dem Import einer
   Tarifdatei). Eine **OeMAG-Gutschrift** wird wie unter *Einspeisevergütung* übernommen, die **Abrechnung einer
   Energiegemeinschaft** wie unter *Energiegemeinschaften* (Monatswerte und Preise; die Gemeinschaft wird nach Namen
   zugeordnet oder angelegt). Jeder Beleg landet im **Belegarchiv** – auch die unter *Einspeisevergütung* und

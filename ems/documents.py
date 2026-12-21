@@ -80,6 +80,32 @@ def get(db, did: int) -> dict | None:
     return _row(r) if r else None
 
 
+def set_info(db, did: int, info: dict) -> None:
+    ensure_schema(db)
+    db.execute("UPDATE documents SET info=? WHERE id=?", (json.dumps(info), did))
+
+
+def fixed_costs(db) -> list[dict]:
+    """Fixgebühren laut Stromrechnungen je Jahr und Position (anteilig nach Tagen auf die Kalenderjahre)."""
+    from datetime import date
+    out: dict[tuple, dict] = {}
+    for r in listing(db):
+        for f in (r["info"].get("fixed") or []) if r["kind"] == "estmk" else []:
+            a, b = date.fromisoformat(f["from"]), date.fromisoformat(f["to"])
+            n = (b - a).days + 1
+            for y in range(a.year, b.year + 1):
+                lo, hi = max(a, date(y, 1, 1)), min(b, date(y, 12, 31))
+                share = ((hi - lo).days + 1) / n if n > 0 else 1.0
+                e = out.setdefault((y, f["name"]), {"year": y, "name": f["name"], "section": f["section"],
+                                                     "eur": 0.0, "qty": 0.0, "unit": f.get("unit")})
+                e["eur"] += f["eur"] * share
+                e["qty"] += f["qty"] * share
+    rows = sorted(out.values(), key=lambda e: (-e["year"], e["section"], e["name"]))
+    for e in rows:
+        e["eur"], e["qty"] = round(e["eur"], 2), round(e["qty"], 2)
+    return rows
+
+
 def file(db, did: int) -> tuple[bytes, str] | None:
     ensure_schema(db)
     r = db.one("SELECT data, filename FROM documents WHERE id=?", (did,))

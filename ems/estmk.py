@@ -5,7 +5,9 @@ Aus der Detailaufstellung (Position, Zeitraum, Menge, Preis je kWh, Betrag) ents
   + arbeitsabhängige Abgaben) × (1 + USt.). Gestufte Energiepreise (z. B. „> 3.800 kWh/Jahr“) werden nach Menge
   gemittelt. Nicht enthalten: Grundgebühr, Leistungs- und Messpauschalen (verbrauchsunabhängig), Rabatte, Boni und
   Stromkostenzuschuss (gedeckelt, gilt nicht für die durch PV vermiedenen kWh);
-- die Einspeisevergütung (steirerSONNE/AgrarStrom Sonne) als Betrag ÷ Menge der Gutschriftzeilen.
+- die Einspeisevergütung (steirerSONNE/AgrarStrom Sonne) als Betrag ÷ Menge der Gutschriftzeilen;
+- zur Information die Aufschlüsselung des Rechnungsbetrags (brutto) und die Fixgebühren je Position – sie hängen nicht
+  vom Verbrauch ab, ändern sich durch PV und Speicher also nicht und zählen deshalb nicht zum Vorteil der Anlage.
 Netznutzung wird aus den Zeilen „… Einfach“ (bzw. „Netznutzung …“) genommen – Zeilen für Bezug aus einer
 Energiegemeinschaft („pauschale Leistung“ mit ermäßigtem Satz) und Sommer-Niedrigpreis („SNAP“) zählen nicht.
 
@@ -20,6 +22,10 @@ from datetime import date, timedelta
 NUM = r"-?\d{1,3}(?:\.\d{3})*,\d+|-?\d+,\d+"
 ROW = re.compile(r"^(?P<name>.*?)\s*(?P<a>\d{2}\.\d{2}\.\d{2})-(?P<b>\d{2}\.\d{2}\.\d{2})\s+(?P<kwh>" + NUM +
                  r")\s*kWh\s+(?P<ct>" + NUM + r")\s*ct/kWh\s+(?P<eur>" + NUM + r")\s*$")
+# Position mit Menge in Monaten/Tagen/Stück (Grundgebühr, Leistungs- und Messpauschale, Förderpauschale …)
+FIX = re.compile(r"^(?P<name>.*?)\s*(?P<a>\d{2}\.\d{2}\.\d{2})-(?P<b>\d{2}\.\d{2}\.\d{2})\s+(?P<qty>" + NUM +
+                 r")\s*(?P<unit>[A-Za-zÄÖÜäöüß.]+)\s+(?P<price>" + NUM + r")\s*(?:EUR|€)?\s*/\s*[A-Za-zÄÖÜäöüß.]+\s+(?P<eur>" +
+                 NUM + r")\s*$")
 SECTIONS = {"Energieentgelte": "energy", "Netzentgelte": "grid", "Steuern und Abgaben": "levy",
             "Stromkostenzuschuss": "subsidy", "Boni/Gutschriften": "bonus", "Einspeisung": "feedin"}
 
@@ -60,18 +66,26 @@ def rows(text: str) -> list[dict]:
             name = ""
             continue
         m = ROW.match(line)
-        if not m or section is None:
+        fx = None if m else FIX.match(line)
+        if not (m or fx) or section is None:
             continue
-        nm = m["name"].strip()
+        nm = (m or fx)["name"].strip()
         if nm:
             name = nm
-        out.append({"section": section, "name": name, "from": _d(m["a"]), "to": _d(m["b"]),
-                    "kwh": _f(m["kwh"]), "ct": _f(m["ct"]), "eur": _f(m["eur"])})
+        if m:
+            out.append({"section": section, "name": name, "from": _d(m["a"]), "to": _d(m["b"]),
+                        "kwh": _f(m["kwh"]), "ct": _f(m["ct"]), "eur": _f(m["eur"])})
+        else:
+            out.append({"section": section, "name": name, "from": _d(fx["a"]), "to": _d(fx["b"]), "kwh": None,
+                        "ct": None, "qty": _f(fx["qty"]), "unit": fx["unit"], "price": _f(fx["price"]),
+                        "eur": _f(fx["eur"])})
     return out
 
 
 def _kind(r: dict) -> str | None:
     n = r["name"].lower()
+    if r["kwh"] is None:                                   # verbrauchsunabhängige Position
+        return "fixed" if r["section"] in ("energy", "grid", "levy") else None
     if r["section"] in ("energy", "feedin"):
         if "sonne" in n:
             return "feedin"
@@ -113,7 +127,7 @@ def parse(text: str) -> dict:
         e[k] = (s + v * w, sw + w)
 
     for r in rs:
-        if not r["kind"]:
+        if not r["kind"] or r["kind"] == "fixed":
             continue
         n = (r["to"] - r["from"]).days + 1
         if n <= 0:
@@ -148,7 +162,24 @@ def parse(text: str) -> dict:
         kwh = e.get("feedin_kwh", 0.0)
         if kwh > 0:
             exp[d] = round(100 * e["feedin_eur"] / kwh, 2)
+    # Aufschlüsselung (brutto): verbrauchsabhängig je Abschnitt, Fixgebühren je Position
+    costs = {k: 0.0 for k in ("energy", "grid", "levy", "fixed", "subsidy", "bonus", "feedin")}
+    fixed: dict[str, dict] = {}
+    for r in rs:
+        k = "fixed" if r["kind"] == "fixed" else "feedin" if r["kind"] == "feedin" else r["section"]
+        if k not in costs:
+            continue
+        costs[k] += r["eur"] * (1 if k == "feedin" else vat_f)       # Einspeisegutschrift ohne USt.
+        if k == "fixed":
+            f = fixed.setdefault(r["name"], {"name": r["name"], "section": r["section"], "from": r["from"].isoformat(),
+                                             "to": r["to"].isoformat(), "qty": 0.0, "unit": r["unit"], "eur": 0.0})
+            f["qty"] += r["qty"]
+            f["eur"] += r["eur"] * vat_f
+            f["from"], f["to"] = min(f["from"], r["from"].isoformat()), max(f["to"], r["to"].isoformat())
+    for f in fixed.values():
+        f["qty"], f["eur"] = round(f["qty"], 2), round(f["eur"], 2)
     return {"number": num.group(1), "issued": _d(issued.group(1)).isoformat() if issued else None,
+            "costs": {k: round(v, 2) for k, v in costs.items()}, "fixed": list(fixed.values()),
             "period_from": a.isoformat(), "period_to": b.isoformat(),
             "total_eur": _f(total.group(1)) if total else None,
             "title": re.sub(r"\s+", " ", title.group(1)).strip() if title else "Stromrechnung",

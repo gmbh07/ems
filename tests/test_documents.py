@@ -165,3 +165,32 @@ async def test_older_upload_endpoints_archive_too(client, monkeypatch):  # noqa:
     assert (await client.post("/api/economy/invoice", content=b"%PDF-i", headers=hp)).status_code == 200
     lst = (await client.get("/api/documents")).json()
     assert sorted(d["group"] for d in lst) == ["EEG Musterdorf", "OeMAG-Gutschriften"]
+
+
+def test_parse_bill_fixed_fees_and_breakdown():
+    r = estmk.parse(BILL)
+    # Grundgebühr 3 × 3,50 und Netz-Pauschale 3 × 4,00 netto, × 1,2 USt.
+    assert [(f["name"], f["section"], f["qty"], f["unit"], f["eur"]) for f in r["fixed"]] == [
+        ("Grundgebühr", "energy", 3.0, "Monate", 12.6),
+        ("Netzleistung NE 7 pauschale Leistung", "grid", 3.0, "Monate", 14.4)]
+    # Energie 90 (mit Rabatt), Netz 71,40, Abgaben 11,40, Zuschuss −40 netto; Einspeisung ohne USt.
+    assert r["costs"] == {"energy": 108.0, "grid": 85.68, "levy": 13.68, "fixed": 27.0, "subsidy": -48.0,
+                          "bonus": 0.0, "feedin": -20.0}
+
+
+async def test_api_fixed_costs_per_year_and_reparse(client, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(estmk, "pdf_text", lambda data: BILL)
+    hp = {**H, "Content-Type": "application/pdf"}
+    did = (await client.post("/api/documents", content=b"%PDF-bill", headers=hp)).json()["id"]
+    rows = (await client.get("/api/documents/fixed")).json()
+    # 01.12.2024–28.02.2025: 31 von 90 Tagen in 2024
+    got = {(x["year"], x["name"]): x["eur"] for x in rows}
+    assert got[(2024, "Grundgebühr")] == round(12.6 * 31 / 90, 2) and got[(2025, "Grundgebühr")] == round(12.6 * 59 / 90, 2)
+    assert rows[0]["year"] == 2025
+    # „neu auswerten“ liest die abgelegte PDF erneut (früher abgelegte Rechnungen bekommen so die Fixgebühren)
+    calls = []
+    monkeypatch.setattr(estmk, "pdf_text", lambda data: calls.append(data) or BILL)
+    r = (await client.post("/api/documents/apply", headers=H)).json()
+    assert calls == [b"%PDF-bill"] and did
+    assert r["documents"] == 1 and r["import"] == 2
+    assert len((await client.get("/api/documents/fixed")).json()) == 4
