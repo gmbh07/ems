@@ -81,7 +81,9 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
         "name": "Smart Meter (über Wechselrichter, SunSpec)", "vendor": "Fronius", "kind": "meter",
         "port": 502, "unit_id": 200, "controls": [], "options": {},
         "hint": "IP-Adresse des Wechselrichters verwenden. Unit-ID 200 bei GEN24/Tauro, 240 bei Symo/Primo mit "
-                "Datamanager. Als Netzanschlusspunkt einsetzen, wenn der Zähler am Einspeisepunkt sitzt.",
+                "Datamanager. Als Netzanschlusspunkt einsetzen, wenn der Zähler am Einspeisepunkt sitzt. "
+                "Weitere Smart Meter am RS485-Bus (Unterzähler) haben eigene Unit-IDs: 201, 202 … bzw. 241, 242 … – "
+                "die Gerätesuche findet sie automatisch; jeden als eigenes Gerät (Rolle Unterverteilung) anlegen.",
     },
     # Weitere SunSpec-Geräte mit passenden Voreinstellungen
     "fronius_argeno": {

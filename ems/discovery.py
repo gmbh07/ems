@@ -25,6 +25,11 @@ from .modbus import REG_COUNT, ModbusConnection, decode, decode_str
 log = logging.getLogger(__name__)
 
 SUNSPEC_UNITS = (1, 2, 3, 126, 71, 125, 200, 240)
+# Weitere Fronius Smart Meter am RS485-Bus des Wechselrichters (Unterzähler): GEN24/Tauro/Verto ab 201,
+# Symo/Primo mit Datamanager ab 241. Gesucht wird nur, wenn an der Adresse ein Fronius-Gerät antwortet.
+FRONIUS_METER_UNITS = (*range(201, 210), *range(241, 250))
+# Einbauort laut Solar API (Meter_Location_Current)
+FRONIUS_LOCATION = {0: "Einspeisepunkt", 1: "Verbrauchszweig", 3: "Erzeuger (AC)"}
 SUNSPEC_BASES = (40000, 0, 50000)
 MODBUS_PORTS = (502, 1502)
 
@@ -305,11 +310,15 @@ class Discovery:
         own = conn is None
         conn = conn or ModbusConnection(host, port, timeout=1.5)
         try:
+            fronius = False
             for unit in SUNSPEC_UNITS:
                 hit = await self._sunspec(conn, unit)
                 if hit:
+                    fronius = fronius or hit.get("driver", "").startswith("fronius")
                     self._add(host, port, unit, hit.get("driver", "sunspec"), hit["name"], hit["kind"],
                               hit["detail"])
+            if fronius:
+                await self._fronius_meters(host, port, conn)
             if port == 502 or not own:
                 if await self._shrdzm_probe(conn):
                     self._add(host, port, 1, "shrdzm_modbus", "SHRDZM Smartmeter-Modul (Modbus TCP)", "meter",
@@ -326,8 +335,28 @@ class Discovery:
             if own:
                 await conn.close()
 
-    async def _sunspec(self, conn: ModbusConnection, unit: int) -> dict | None:
-        for base in SUNSPEC_BASES:
+    async def _fronius_meters(self, host: str, port: int, conn: ModbusConnection) -> None:
+        """Unterzähler am RS485-Bus eines Fronius-Wechselrichters suchen (weitere Smart Meter, eigene Unit-IDs).
+
+        Der Einbauort kommt, wenn erreichbar, aus der Solar API (Zuordnung über die Seriennummer)."""
+        found = []
+        for unit in FRONIUS_METER_UNITS:
+            hit = await self._sunspec(conn, unit, bases=(40000,))
+            if hit and hit["kind"] == "meter":
+                found.append((unit, hit))
+        if not found:
+            return
+        where = await fronius_meter_locations(host)
+        for unit, hit in found:
+            loc = where.get(hit.get("serial") or "")
+            label = ("Unterzähler" if loc is None else "Unterzähler (Verbraucher)" if loc >= 256
+                     else FRONIUS_LOCATION.get(loc, "Unterzähler"))
+            sn = f", Seriennr. {hit['serial']}" if hit.get("serial") else ""
+            self._add(host, port, unit, "fronius_smart_meter", f"{hit['name']} – {label}", "meter",
+                      f"am RS485-Bus des Wechselrichters, Unit {unit}{sn}")
+
+    async def _sunspec(self, conn: ModbusConnection, unit: int, bases=SUNSPEC_BASES) -> dict | None:
+        for base in bases:
             try:
                 regs = await conn.read(base, 2, unit)
             except Exception:
@@ -368,7 +397,7 @@ class Discovery:
                 elif kind != "meter" and "opendtu" in vl:
                     driver = "opendtu_sunspec"
                 return {"name": f"{vendor} {model}".strip() or "SunSpec-Gerät", "kind": kind, "driver": driver,
-                        "detail": f"SunSpec, Unit {unit}"}
+                        "detail": f"SunSpec, Unit {unit}", "serial": decode_str(common[48:64]) if len(common) >= 64 else ""}
             except Exception:
                 return {"name": "SunSpec-Gerät", "kind": "inverter", "detail": f"SunSpec, Unit {unit}"}
         return None
@@ -463,3 +492,28 @@ class Discovery:
                               "Solar API gefunden – Modbus TCP (SunSpec) im Wechselrichter aktivieren")
             except Exception:
                 pass
+
+
+async def fronius_meter_locations(host: str) -> dict[str, int]:
+    """Seriennummer → Einbauort aller Smart Meter laut Fronius Solar API (0 Einspeisepunkt, 1 Verbrauchszweig,
+    3 Erzeuger, 256–511 Unterverbraucher). Leer, wenn die Solar API nicht erreichbar ist."""
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as http:
+            r = await http.get(f"http://{host}/solar_api/v1/GetMeterRealtimeData.cgi", params={"Scope": "System"})
+            data = (r.json().get("Body") or {}).get("Data") or {} if r.status_code == 200 else {}
+    except Exception:
+        return {}
+    return meter_locations(data)
+
+
+def meter_locations(data) -> dict[str, int]:
+    """Antwort von GetMeterRealtimeData (Body.Data) → {Seriennummer: Einbauort}."""
+    out: dict[str, int] = {}
+    for m in data.values() if isinstance(data, dict) else []:
+        if not isinstance(m, dict):
+            continue
+        sn = str((m.get("Details") or {}).get("Serial") or "").strip()
+        loc = next((v for k, v in m.items() if "location" in k.lower() and isinstance(v, (int, float))), None)
+        if sn and loc is not None:
+            out[sn] = int(loc)
+    return out

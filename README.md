@@ -63,7 +63,7 @@ Modbus-TCP-Server (Relay mit Vorlagen für Loxone, ioBroker, Home Assistant), Pr
 | Wechselrichter / Hybrid | **Fronius Symo/Primo/Eco** (Datamanager) und **Symo/Primo GEN24 Plus** mit Speicher – SunSpec float oder int+SF; SunSpec mit Auto-Erkennung (SolarEdge, SMA, Kostal, KACO, ABB/FIMER …), Huawei SUN2000, Sungrow SH/SG, SMA nativ, GoodWe ET/EH, **Solinteg MHT/MHS/Integ ONE** (GEN3, auch M-TEC/Wattsonic), Victron GX, Deye/Sunsynk |
 | Weitere Wechselrichter und Speicher (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
 | Mikrowechselrichter | **OpenDTU** (Hoymiles/TSUN): Modbus TCP/SunSpec (Unit 125, Summe aller WR) oder Web-API |
-| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240), SunSpec-Zähler, Shelly Pro 3EM/EM, SHRDZM Smartmeter-Modul (Kundenschnittstelle des Smart Meters, REST) |
+| Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240, Unterzähler ab 201 bzw. 241), SunSpec-Zähler, Shelly Pro 3EM/EM, SHRDZM Smartmeter-Modul (Kundenschnittstelle des Smart Meters, REST) |
 | Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-Wallbox (1.6J und 2.0.1)** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, **Askoma AHIR/ASHP**, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
 | Wärmepumpen | SG-Ready über zwei Modbus-Relais (Coils) oder Shelly (zwei Kanäle) |
@@ -205,11 +205,19 @@ lassen sich mit dem Geräte-Assistenten suchen.
 | Einstellung am Gerät | Datamanager → Modbus: *Datenausgabe über Modbus* = TCP, Port 502, *SunSpec Model Type* = **float**, *Wechselrichter-Steuerung über Modbus* ein | Web-Interface → Kommunikation → Modbus: *Slave als Modbus TCP* ein, Port 502, Zähleradresse 200, *SunSpec Model Type* = **float**, *Wechselrichter-Steuerung* erlauben |
 | Eintrag in der Geräteliste | Fronius · Symo / Primo / Eco (Unit-ID = WR-Nummer, meist 1) | Fronius · Symo GEN24 Plus / Primo GEN24 Plus (Unit-ID 1) |
 | Smart Meter | Fronius · Smart Meter, Unit-ID **240** | Fronius · Smart Meter, Unit-ID **200** |
+| Weitere Smart Meter (Unterzähler am RS485-Bus) | Unit-ID **241, 242 …** | Unit-ID **201, 202 …** |
 | Werte | AC-/PV-Leistung, Zählerstand, Ströme, Spannungen, Frequenz, Status, Temperatur (falls geliefert) | dazu Speicherleistung (Modell 160), Ladestand und Ladegrenzen (Modell 124) |
 | Steuerung | Leistungsbegrenzung (Modell 123) | Leistungsbegrenzung, Speicher laden/entladen (Modell 124); Laden aus dem Netz nur mit Freigabe im Assistenten |
 
 Im Float-Modus sind nur das Wechselrichter- (111–113) und das Zählermodell (211–213) float, die Modelle 120–124 und
 160 bleiben int+SF; beides wird automatisch erkannt. Die automatische Suche ordnet Fronius-Geräte selbst zu.
+
+**Unterzähler:** Weitere Fronius Smart Meter am RS485-Bus des Wechselrichters (z. B. für Stockwerke oder Nebengebäude)
+gibt der Wechselrichter über Modbus TCP unter eigenen Unit-IDs weiter. Antwortet an einer Adresse ein Fronius-Gerät,
+prüft die Gerätesuche zusätzlich die Unit-IDs 201–209 und 241–249 und meldet jeden gefundenen Zähler einzeln – mit
+Seriennummer und, wenn die Solar API des Wechselrichters erreichbar ist, mit dem dort eingestellten Einbauort
+(Einspeisepunkt, Verbrauchszweig, Erzeuger, Unterverbraucher). Unterzähler werden als eigene Zähler mit der Rolle
+„Unterverteilung“ angelegt und nicht als Netzanschlusspunkt verwendet.
 
 ## Installation auf Proxmox (automatisch, mit Menü)
 

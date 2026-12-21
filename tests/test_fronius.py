@@ -134,3 +134,64 @@ async def test_discovery_maps_fronius(gen24):
     found = {(r["unit_id"], r["driver"]) for r in d.results}
     assert (1, "fronius_gen24") in found
     assert (200, "fronius_smart_meter") in found
+
+
+def submeter_bank(serial: str, watts: float):
+    bank = RegisterBank()
+    hr, a = bank.hr, 40000
+    put(hr, a, [0x5375, 0x6E53]); a += 2
+    put(hr, a, [1, 65] + text("Fronius", 16) + text("Smart Meter TS 65A-3", 16) + text("", 8) + text("1.0", 8)
+        + text(serial, 16) + [1]); a += 67
+    m213 = a + 2
+    put(hr, a, [213, 124]); a += 126
+    put(hr, m213 + 26, f32(watts))
+    put(hr, a, [0xFFFF, 0])
+    return bank
+
+
+async def test_discovery_finds_fronius_submeters(monkeypatch):
+    """Weitere Smart Meter am RS485-Bus des Wechselrichters (Unit 201 ff.) werden mit Einbauort gefunden."""
+    import ems.discovery as disc
+
+    async def locations(host):
+        return {"SM-0201": 256, "SM-0202": 257}
+
+    monkeypatch.setattr(disc, "fronius_meter_locations", locations)
+    inv, meter, _, _ = gen24_banks()
+    units = {1: inv, 200: meter, 201: submeter_bank("SM-0201", 850.0), 202: submeter_bank("SM-0202", 120.0)}
+    srv = await asyncio.start_server(ModbusTcpServer(units).handle, "127.0.0.1", PORT + 1)
+    try:
+        d = Discovery()
+        d.start("127.0.0.1/32", [PORT + 1])
+        for _ in range(150):
+            await asyncio.sleep(0.1)
+            if not d.running:
+                break
+        by_unit = {r["unit_id"]: r for r in d.results}
+        assert by_unit[1]["driver"] == "fronius_gen24"
+        assert by_unit[200]["driver"] == "fronius_smart_meter"
+        for u in (201, 202):
+            assert by_unit[u]["driver"] == "fronius_smart_meter" and by_unit[u]["kind"] == "meter"
+            assert "Unterzähler (Verbraucher)" in by_unit[u]["name"]
+            assert f"SM-0{u}" in by_unit[u]["detail"]
+        assert not any(r["unit_id"] in (203, 241) for r in d.results)
+
+        pool = ConnectionPool()
+        try:
+            m = create_driver(DeviceConfig(id="eg", driver="fronius_smart_meter", host="127.0.0.1", port=PORT + 1,
+                                           unit_id=201), pool)
+            await m.setup()
+            assert (await m.read())["power"] == pytest.approx(850)
+        finally:
+            await pool.close_all()
+    finally:
+        srv.close()
+
+
+def test_solar_api_meter_locations():
+    from ems.discovery import meter_locations
+    data = {"0": {"Details": {"Serial": "A1", "Model": "Smart Meter TS 65A-3"}, "Meter_Location_Current": 0},
+            "1": {"Details": {"Serial": "B2"}, "SMARTMETER_VALUE_LOCATION_U16": 258.0},
+            "2": {"Details": {}, "Meter_Location_Current": 256}, "x": "kaputt"}
+    assert meter_locations(data) == {"A1": 0, "B2": 258}
+    assert meter_locations(None) == {}
