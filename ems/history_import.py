@@ -856,9 +856,18 @@ def price_periods(info: dict, mapping: dict[int, dict]) -> dict[str, list[dict]]
 def merge_tariffs(plans: list[dict], periods: list[dict], label: str, grid_included: bool = False
                   ) -> tuple[list[dict], int, int]:
     """Zeiträume als manuelle Tarife eintragen. Tarife eines früheren Imports derselben Datei (gleiche Bezeichnung)
-    werden ersetzt; andere Tarife bleiben – im Zeitraum eines importierten Tarifs gilt er, weil er später beginnt
-    (sonst gilt der von Hand eingetragene)."""
-    kept = [p for p in plans if p.get("label") != label]
+    werden ersetzt, ebenso Tarife anderer Importe, die ganz im Zeitraum der neuen Datei liegen (eine erweiterte Datei
+    löst die alte ab); von Hand eingetragene Tarife bleiben – im Zeitraum eines importierten Tarifs gilt er, weil er
+    später beginnt (sonst gilt der von Hand eingetragene)."""
+    lo = min((p["from_date"] for p in periods), default=None)
+    hi_ = max((p["to_date"] or "9999-12-31" for p in periods), default=None)
+
+    def replaced(p: dict) -> bool:
+        if p.get("label") == label:
+            return True
+        return bool(lo and str(p.get("label") or "").startswith("Import:") and p.get("from_date")
+                    and p["from_date"] >= lo and (p.get("to_date") or "9999-12-31") <= hi_)
+    kept = [p for p in plans if not replaced(p)]
     removed = len(plans) - len(kept)
     new = [{"from_date": p["from_date"], "to_date": p["to_date"], "kind": "fixed", "ct": p["ct"], "label": label,
             **({"grid_included": True} if grid_included else {})} for p in periods]

@@ -365,6 +365,16 @@ def test_merge_tariffs_replaces_previous_import():
     assert [(p["label"], p["ct"]) for p in plans] == [("Mein Tarif", 20.0), ("Import: a.csv", 18.5)]
 
 
+def test_merge_tariffs_extended_file_replaces_older_import():
+    own = {"from_date": "2019-06-01", "to_date": "2019-06-30", "kind": "fixed", "ct": 9.0, "label": "Mein Tarif"}
+    old = [{"from_date": "2019-01-01", "to_date": "2019-12-31", "kind": "fixed", "ct": 1.0, "label": "Import: alt.csv"},
+           {"from_date": "2030-01-01", "to_date": None, "kind": "fixed", "ct": 2.0, "label": "Import: zukunft.csv"}]
+    plans, n, removed = hi.merge_tariffs([own, *old], [{"from_date": "2018-01-01", "to_date": "2024-12-31", "ct": 20.0}],
+                                         "Import: neu.csv")
+    assert (n, removed) == (1, 1)
+    assert sorted(p["label"] for p in plans) == ["Import: neu.csv", "Import: zukunft.csv", "Mein Tarif"]
+
+
 def test_merge_tariffs_marks_grid_included():
     plans, n, _ = hi.merge_tariffs([], [{"from_date": "2020-01-01", "to_date": "2020-12-31", "ct": 21.0}],
                                    "Import: b.csv", grid_included=True)
