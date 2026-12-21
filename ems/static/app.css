@@ -237,3 +237,6 @@ a.tile.link:hover { border-color: var(--accent); }
 .wiz-steps li.done button::before { content: "✓ "; }
 .wiz-nav .spacer { flex: 1; }
 .wiz-embed > .topbar h1 { font-size: 1rem; }
+/* Tarife je Jahr */
+.plan-year { margin: 6px 0; }
+.plan-year > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }

@@ -238,8 +238,14 @@ class MarketService:
             key = url_key(p)
             try:
                 async with self.client_factory() as c:
-                    ct, snippet, _ = await fetch_price(PriceSource(source="url", url=p.url, anchor=p.anchor), c, now,
-                                                       self._tz())
+                    ct, snippet, series = await fetch_price(PriceSource(source="url", url=p.url, anchor=p.anchor), c,
+                                                            now, self._tz())
+                # Preisverlauf der Seite (z. B. Monatswerte eines Floater-/Flex-Tarifs) rückwirkend speichern;
+                # bereits gespeicherte Werte bleiben, damit vergangene Monate ihren damaligen Preis behalten
+                for d, v in series or []:
+                    t0 = int(datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=z).timestamp())
+                    self.db.execute("INSERT OR IGNORE INTO prices(key, ts, ct, source) VALUES(?,?,?,?)",
+                                    (key, t0, round(v, 4), "verlauf"))
                 ts = int(datetime(today.year, today.month, today.day, tzinfo=z).timestamp())
                 last = self.db.one("SELECT ct FROM prices WHERE key=? AND ts<=? ORDER BY ts DESC LIMIT 1", (key, ts))
                 if last is None or abs(last["ct"] - ct) > 1e-6:

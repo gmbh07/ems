@@ -2573,12 +2573,28 @@ function tariffChanges(before, after) {
 // Datums bleibt die Zeile an ihrem Platz, neue Tarife stehen bis zum Speichern unten
 function PlanEditor({ dir, list, onChange, saved }) {
   const ord = useRef({ key: null, len: 0, order: [] });
-  const byDate = () => list.map((p, i) => [p, i]).sort((a, b) => (a[0].from_date || "").localeCompare(b[0].from_date || "")).map(x => x[1]);
+  // neueste zuerst; je Jahr (Beginn des Zeitraums) eine aufklappbare Gruppe, ungespeicherte neue Tarife oben
+  const byDate = () => list.map((p, i) => [p, i]).sort((a, b) => (b[0].from_date || "").localeCompare(a[0].from_date || "")).map(x => x[1]);
   const key = JSON.stringify(saved ?? null), o = ord.current;
-  if (o.key !== key || list.length < o.len) Object.assign(o, { key, order: byDate() });
+  if (o.key !== key || list.length < o.len) Object.assign(o, { key, order: byDate(), base: list.length });
   else if (list.length > o.len) o.order = [...o.order, ...list.map((_, i) => i).slice(o.len)];
   o.len = list.length;
   const sorted = o.order.filter(i => i < list.length).map(i => [list[i], i]);
+  const today = isoToday(), groups = [];
+  const fresh = sorted.filter(([, i]) => i >= o.base);
+  if (fresh.length) groups.push(["new", `Neu – noch nicht gespeichert (${fresh.length})`, fresh, true]);
+  for (const r of sorted.filter(([, i]) => i < o.base)) {
+    const y = (r[0].from_date || "").slice(0, 4) || "ohne Datum";
+    let g = groups.find(x => x[0] === y);
+    if (!g) groups.push(g = [y, y, [], false]);
+    g[2].push(r);
+  }
+  for (const g of groups) {
+    if (g[0] === "new") continue;
+    g[1] = `${g[0]} · ${g[2].length} ${g[2].length === 1 ? "Tarif" : "Tarife"}`;
+    // aufgeklappt: das neueste Jahr und Jahre mit einem heute gültigen Tarif
+    g[3] = g === groups.find(x => x[0] !== "new") || g[2].some(([p]) => p.from_date <= today && (!p.to_date || p.to_date >= today));
+  }
   const upd = (i, patch) => onChange(list.map((x, j) => j === i ? { ...x, ...patch } : x));
   const choose = (i, id) => { const pr = PROVIDERS[dir].find(x => x[0] === id);
     upd(i, { provider: id, ...pr[2], label: list[i].label || "" }); };
@@ -2593,7 +2609,8 @@ function PlanEditor({ dir, list, onChange, saved }) {
   const n = (i, k, { nullable, ...attrs } = {}) => html`<${DecimalInput} style="width:7em" value=${list[i][k]} nullable=${!!nullable} ...${attrs}
     onValue=${v => upd(i, { [k]: v })} />`;
   return html`${!list.length && html`<p class="muted small">${dir === "export" ? "Noch kein Einspeisetarif – ohne Tarif wird die Einspeisung mit 0 ct bewertet." : "Kein eigener Tarif – es gelten die Preise unter Regelung → Strompreise."}</p>`}
-    ${sorted.map(([p, i]) => html`<div class="card" style="padding:10px;margin:8px 0">
+    ${list.length > 3 && html`<div class="row" style="margin:8px 0"><button onClick=${add}>+ Tarif mit Zeitraum</button></div>`}
+    ${groups.map(([gk, title, rows, open]) => html`<details key=${gk} class="plan-year" open=${open}><summary>${title}</summary>${rows.map(([p, i]) => html`<div class="card" style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
         ${cell("von", html`<input type="date" aria-label="von" value=${p.from_date} onInput=${e => upd(i, { from_date: e.target.value })} />`)}
         ${cell("bis (leer = unbefristet)", html`<input type="date" aria-label="bis" value=${p.to_date || ""} onInput=${e => upd(i, { to_date: e.target.value || null })} />`)}
@@ -2614,7 +2631,7 @@ function PlanEditor({ dir, list, onChange, saved }) {
           : p.kind === "spot" ? "Stundenpreise werden automatisch geladen: Preis = Börse × Faktor + Aufschlag (z. B. Faktor 1,2 für 20 % USt.)."
           : p.kind === "url" ? "Der Preis wird täglich von der Seite gelesen (erster Preis nach dem Suchtext)."
           : p.kind === "prices" ? "Preise aus Regelung → Strompreise." : ""}${dir === "import" && p.grid_auto ? " Netzentgelte kommen je Stunde aus Regelung → Netzentgelte – der Aufschlag nur noch für Händleraufschlag o. Ä." : ""}</span>
-      </div></div>`)}
+      </div></div>`)}</details>`)}
     <div class="row" style="margin:8px 0"><button onClick=${add}>+ Tarif mit Zeitraum</button>
       ${list.length > 0 && html`<span class="muted small">Ein neuer Tarif beendet einen unbefristeten am Vortag. Überschneiden sich Zeiträume, gilt der später begonnene.</span>`}</div>`;
 }
