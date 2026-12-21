@@ -448,3 +448,21 @@ async def test_gridfees_api_and_quarter_statistics(client, ems):
     assert ems.db.one("SELECT avg FROM series WHERE key=?", (Q15_IMPORT,))["avg"] == 4.5
     assert "months" in (await client.get("/api/gridfees/months")).json()
     assert (await client.get("/api/economy")).status_code == 200
+
+
+async def test_fresh_install_records_nothing_without_devices(tmp_path):
+    """Frische Installation ohne Geräte: Anlagenwerte bleiben leer und es wird nichts aufgezeichnet."""
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"control_interval_s": 0.1}}
+    app = EmsApp(Config.model_validate(raw), raw)
+    await app.start()
+    try:
+        await asyncio.sleep(0.6)
+        site = app.ctrl.site
+        assert site["devices_online"] == 0
+        assert all(site[k] is None for k in ("pv_power", "ev_power", "heater_power", "switch_power", "grid_power"))
+        app.recorder.flush()
+        assert app.db.query("SELECT COUNT(*) AS n FROM series")[0]["n"] == 0
+        assert app.db.query("SELECT COUNT(*) AS n FROM energy")[0]["n"] == 0
+        assert not app.recorder._acc and not app.recorder._fine_acc
+    finally:
+        await app.stop()

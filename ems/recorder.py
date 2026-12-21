@@ -61,9 +61,11 @@ class Recorder:
     def hook(self, ctrl, dt: float) -> None:
         now = time.time()
         site = ctrl.site
-        if 0 < dt <= MAX_GAP_S:
-            self._integrate(ctrl, site, dt, now)
-        self._sample(ctrl, site, now)
+        # Erst aufzeichnen, wenn ein Gerät Werte liefert (frische Installation, alle offline: keine Nullreihen)
+        if site.get("devices_online"):
+            if 0 < dt <= MAX_GAP_S:
+                self._integrate(ctrl, site, dt, now)
+            self._sample(ctrl, site, now)
         if time.monotonic() - self._last_flush >= 60:
             self.flush_async()
 

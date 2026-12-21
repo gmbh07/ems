@@ -258,7 +258,7 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
 // Energiefluss (live)
 function Flow({ site }) {
   const g = site.grid_power, pv = site.pv_power, b = site.battery_power, home = site.load_power == null ? null : Math.max(0, site.load_power);
-  const ev = site.ev_power || 0, heat = site.heater_power || 0;
+  const ev = site.ev_power, heat = site.heater_power;     // null = kein solches Gerät → Knoten ausblenden
   const node = (x, y, k, name, v, sub) => html`<g class="node" transform=${`translate(${x},${y})`}>
     <circle r="40" stroke=${color(k)} /><text class="v" text-anchor="middle" y="2">${v}</text>
     <text class="n" text-anchor="middle" y="18">${name}</text>${sub && html`<text class="n" text-anchor="middle" y="58">${sub}</text>`}</g>`;
@@ -266,15 +266,15 @@ function Flow({ site }) {
   return html`<div class="flow"><svg viewBox="0 0 520 300" role="img" aria-label="Energiefluss">
     ${line("M120,70 L220,130", pv > 20)}
     ${line("M120,230 L220,170", g != null && Math.abs(g) > 20, g < 0)}
-    ${line("M260,190 L260,240", b != null && Math.abs(b) > 20, b > 0)}
-    ${line("M300,130 L400,70", ev > 20)}
-    ${line("M300,170 L400,230", heat > 20)}
+    ${b != null && line("M260,190 L260,240", Math.abs(b) > 20, b > 0)}
+    ${ev != null && line("M300,130 L400,70", ev > 20)}
+    ${heat != null && line("M300,170 L400,230", heat > 20)}
     ${node(80, 60, "pv", "PV", W(pv))}
     ${node(80, 240, "grid", g != null && g < 0 ? "Einspeisung" : "Netz", W(g == null ? null : Math.abs(g)))}
     ${node(260, 150, "home", "Haus", W(home))}
     ${b != null && node(260, 255, "battery", b > 0 ? "Speicher lädt" : "Speicher", W(Math.abs(b)), site.battery_soc != null ? pct(site.battery_soc) : null)}
-    ${node(440, 60, "ev", "Wallboxen", W(ev))}
-    ${node(440, 240, "heater", "Heizstäbe", W(heat))}
+    ${ev != null && node(440, 60, "ev", "Wallboxen", W(ev))}
+    ${heat != null && node(440, 240, "heater", "Heizstäbe", W(heat))}
   </svg></div>`;
 }
 
@@ -500,7 +500,8 @@ function Overview({ user }) {
   if (fcDay.length && series.length) series.push({ key: "pv", label: "PV-Prognose", t: fcDay.map(x => x.t + 1800), v: fcDay.map(x => x.pv_w), dash: [6, 4], span: true });
   return html`
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
-    ${s.grid_power == null && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid") ? "der Netzzähler antwortet nicht." : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
+    ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
+    ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid") ? "der Netzzähler antwortet nicht." : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
     <div class="tiles">
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
         <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
@@ -509,12 +510,12 @@ function Overview({ user }) {
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("battery")}`}></i>Speicher</div><div class="value">${pct(s.battery_soc)}</div>
         <div class="sub">${s.battery_power == null ? "kein Speicher" : s.battery_power > 20 ? `lädt ${W(s.battery_power)}` : s.battery_power < -20 ? `entlädt ${W(-s.battery_power)}` : "Ruhe"}${st.battery_note ? html`<br/>${st.battery_note}` : ""}</div></div>
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</div><div class="value">${W(s.load_power == null ? null : Math.max(0, s.load_power))}</div>
-        <div class="sub">${s.load_power < -50 ? html`<span>⚠ Messwerte passen nicht zusammen: ${W(-s.grid_power)} Einspeisung bei ${W(s.inverter_ac_power)} Erzeugung – Erzeuger fehlt oder Vorzeichen des Netzzählers prüfen</span>` : `davon Wallbox ${W(s.ev_power)}, Heizstab ${W(s.heater_power)}`}</div></div>
+        <div class="sub">${s.load_power < -50 ? html`<span>⚠ Messwerte passen nicht zusammen: ${W(-s.grid_power)} Einspeisung bei ${W(s.inverter_ac_power)} Erzeugung – Erzeuger fehlt oder Vorzeichen des Netzzählers prüfen</span>` : [s.ev_power != null && `Wallbox ${W(s.ev_power)}`, s.heater_power != null && `Heizung ${W(s.heater_power)}`].filter(Boolean).join(", ").replace(/^./, m => `davon ${m}`)}</div></div>
       ${st.tariff?.price_ct != null && html`<div class="tile"><div class="label">Strompreis jetzt</div><div class="value">${nf1.format(st.tariff.price_ct)} ct</div>
         <div class="sub">${st.tariff.cheap_now ? "günstige Stunde – Netzladen erlaubt" : st.tariff.min_ct != null ? `heute ab ${nf1.format(st.tariff.min_ct)} ct/kWh` : ""}</div></div>`}
       ${fc?.enabled && fc.today_kwh != null && html`<div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Prognose</div><div class="value">${nf1.format(fc.today_kwh)} kWh</div>
         <div class="sub">heute noch ${nf1.format(fc.remaining_kwh)} kWh · morgen ${nf1.format(fc.tomorrow_kwh)} kWh</div></div>`}
-      ${today && html`<div class="tile"><div class="label">Autarkie heute</div><div class="value">${pct(today.kpi.self_sufficiency)}</div>
+      ${today && today.kpi.self_sufficiency != null && html`<div class="tile"><div class="label">Autarkie heute</div><div class="value">${pct(today.kpi.self_sufficiency)}</div>
         <div class="sub">PV ${kWh(today.site.pv)} · Bezug ${kWh(today.site.grid_import)}</div></div>`}
     </div>
     <div class="grid g2">

@@ -225,7 +225,11 @@ class Controller:
         configured_meters = [d for d in self.devices if d.cfg.grid_meter]
         grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
         gens = [d for d in online if d.kind in ("inverter", "hybrid", "ems")]   # ems: Erzeugung aus einem Fremd-EMS
-        loads = {k: sum(d.load_power for d in online if d.kind == k) for k in ("wallbox", "heater", "switch", "heatpump")}
+        # Werte ohne passendes Gerät bleiben None (keine Nullreihen in Anzeige und Aufzeichnung)
+        loads = {k: sum(d.load_power for d in online if d.kind == k) if any(d.kind == k for d in online) else None
+                 for k in ("wallbox", "heater", "switch", "heatpump")}
+        heat = None if loads["heater"] is None and loads["heatpump"] is None else \
+            (loads["heater"] or 0.0) + (loads["heatpump"] or 0.0)
         pv = sum(d.v("pv_power") if d.v("pv_power") is not None
                  else (d.v("ac_power") or 0) if d.kind == "inverter" else 0 for d in gens)
         ac = sum(d.v("ac_power") or 0 for d in gens)
@@ -236,13 +240,13 @@ class Controller:
         soc = sum(s * w for s, w in socs) / sum(w for _, w in socs) if socs else None
         return {
             "grid_power": grid,
-            "pv_power": pv,
-            "inverter_ac_power": ac,
+            "pv_power": pv if gens else None,
+            "inverter_ac_power": ac if gens else None,
             "battery_power": batt if batts else None,
             "battery_soc": soc,
             "load_power": (grid + ac) if grid is not None else None,
             "ev_power": loads["wallbox"],
-            "heater_power": loads["heater"] + loads["heatpump"],    # Heizung gesamt (Heizstab + Wärmepumpe)
+            "heater_power": heat,                                   # Heizung gesamt (Heizstab + Wärmepumpe)
             "heatpump_power": loads["heatpump"],
             "switch_power": loads["switch"],
             "devices_online": len(online),
