@@ -252,6 +252,13 @@ Wartungsmenü in der VM: `sudo ems-setup` (Update, Demo-Modus, Port, Administrat
 | `/etc/ems/config.yaml` | Startkonfiguration: nur Port und Datenbankpfad |
 | `/var/lib/ems/ems.db` | Geräte, Einstellungen, Benutzer, Statistik (Sicherung unter **System → Datensicherung**) |
 
+**Analyse-Export** (System → „Analyse-Export herunterladen“): gzip-komprimierte Kopie der Datenbank zum
+Weitergeben, etwa zur Fehlersuche. Energie, Verläufe, Preise, Importe, Gemeinschaften, Gutschriften, Einstellungen und
+Geräte bleiben vollständig; Sitzungen werden gelöscht, Passwort-Hashes geleert, Benutzernamen ersetzt und Passwörter,
+Tokens, API-Schlüssel, Cookies sowie Zugangs-Benutzer und -E-Mails entfernt. Die wirksame Konfiguration (ohne
+Geheimnisse) steht in der Tabelle `export_info`. „ohne Verläufe“ lässt die 5-Minuten-Werte weg und ist deutlich
+kleiner. Die normale Datensicherung enthält dagegen auch die Zugangsdaten und gehört nicht weitergegeben.
+
 Ältere Installationen (0.1) werden beim Update übernommen: Geräte und Einstellungen aus `config.yaml` landen
 beim ersten Start in der Datenbank.
 

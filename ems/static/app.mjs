@@ -3359,7 +3359,11 @@ function System({ onDemo }) {
       <div class="card"><h2>Status</h2><dl class="kv"><dt>Version</dt><dd>${sys.version}</dd><dt>Laufzeit</dt><dd>${days} Tage, ${hrs} Std.</dd>
         <dt>Geräte aktiv</dt><dd>${sys.devices}</dd><dt>Regelzyklus</dt><dd>${nf1.format(sys.cycle_ms)} ms</dd><dt>Datenbank</dt><dd>${nf1.format(sys.database_size / 1048576)} MB</dd></dl>
         <p style="margin-top:14px"><a class="btn" href="/api/system/backup" download>Datensicherung herunterladen</a></p>
-        <p class="muted small">Enthält Geräte, Einstellungen, Benutzer und die komplette Statistik.</p></div>
+        <p class="muted small">Enthält Geräte, Einstellungen, Benutzer und die komplette Statistik – auch Zugangsdaten, daher nicht weitergeben.</p>
+        <h3 style="margin-top:14px">Datenbank für Analyse exportieren</h3>
+        <p class="muted small">Zum Weitergeben, etwa zur Fehlersuche: alle Energie-, Preis-, Import-, Gemeinschafts- und Gutschriftsdaten sowie Einstellungen und Geräte – <strong>ohne</strong> Passwörter, Sitzungen, Tokens, API-Schlüssel, Cookies und Zugangs-E-Mails. Benutzernamen werden ersetzt. Gzip-komprimiert.</p>
+        <div class="row"><a class="btn" href="/api/system/dbexport" download>Analyse-Export herunterladen</a>
+          <a class="btn ghost" href="/api/system/dbexport?series=false" download title="ohne 5-Minuten-Verläufe – deutlich kleiner; Energie je Stunde bleibt vollständig">ohne Verläufe (kleiner)</a></div></div>
       <div class="card"><h2>Demo-Modus</h2><p>${sys.demo ? "Der Demo-Modus ist aktiv: ein eingebauter Simulator stellt eine Beispielanlage mit PV, Speicher, Wallbox, Heizstab und Unterzähler bereit." : "Der Demo-Modus ist aus."}</p>
         <button class=${sys.demo ? "danger" : ""} disabled=${busy} onClick=${() => demo(!sys.demo)}>${sys.demo ? "Demo-Modus beenden" : "Demo-Modus einschalten"}</button></div>
       <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small">Für Vorgaben per REST (z. B. Direktvermarkter, Home Assistant): Header <code>X-API-Key</code>. Dokumentation: <a href="/api/docs" target="_blank">/api/docs</a></p>

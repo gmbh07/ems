@@ -1610,6 +1610,22 @@ def create_app(ems: EmsApp) -> FastAPI:
         return FileResponse(path, filename=name, media_type="application/octet-stream",
                             background=BackgroundTask(os.unlink, path))
 
+    @app.get("/api/system/dbexport", dependencies=[Depends(admin)])
+    async def db_export(series: bool = True):
+        """Datenbank zur Analyse: komprimierte Kopie ohne Zugangsdaten (Passwörter, Sitzungen, Tokens, Schlüssel)."""
+        from .dbexport import export
+        ems.recorder.flush()
+        fd, path = tempfile.mkstemp(suffix=".db.gz")
+        os.close(fd)
+        cfg = ems.cfg.model_dump(mode="json")
+        try:
+            await db.run(export, db, path, cfg, series)
+        except Exception:
+            os.unlink(path)
+            raise
+        name = f"ems-analyse-{datetime.now().strftime('%Y%m%d-%H%M')}.db.gz"
+        return FileResponse(path, filename=name, media_type="application/gzip", background=BackgroundTask(os.unlink, path))
+
     # ------------------------------------------------------------------ Vorgaben (externe Systeme)
     @app.get("/api/setpoints", dependencies=[Depends(viewer)])
     def get_setpoints():
