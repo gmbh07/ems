@@ -231,3 +231,28 @@ def test_export_months_subtracts_community_export_for_oemag_check():
                          date(2025, 3, 1), date(2025, 3, 20), {"2025-03": {"grid_export": 1_000_000.0}})
     m = rows[0]
     assert (m["measured_kwh"], m["community_kwh"], m["rest_kwh"]) == (1000.0, 150.0, 850.0)
+
+
+def test_import_price_split_into_energy_and_grid_fees(db):
+    """Aktueller Bezugspreis = Energiepreis + Netzentgelte & Abgaben (Netznutzung, Netzverlust, Abgaben)."""
+    from ems.config import TariffPlan
+
+    class Fees:
+        def months(self, first, last):
+            return []
+
+        def kwh_ct(self, t):
+            return 12.0
+
+        def kwh_parts(self, t):
+            return {"use": 9.0, "loss": 1.0, "levies": 2.0, "vat_pct": 20.0, "low": False}
+    base = [Investment(date="2025-12-01", label="PV", category="pv", amount=8000)]
+    now = ts("2026-12-17", 13)
+    plan = TariffPlan(from_date="2020-01-01", kind="fixed", ct=40.0, grid_included=True)
+    cfg = EconomyConfig(investments=base, export_prices=FEED, import_tariffs=[plan])
+    ip = calculate(db, cfg, price, TZ, now, Fees())["tariffs"]["import_parts"]
+    assert (ip["energy"], ip["grid"], ip["mode"]) == (28.0, 12.0, "included")
+    plan.grid_included, plan.grid_auto = False, True                 # automatisch: Netzentgelte kommen dazu
+    r = calculate(db, cfg, price, TZ, now, Fees())
+    assert r["tariffs"]["import_now"] == 52.0 and r["tariffs"]["import_parts"]["energy"] == 40.0
+    assert calculate(db, cfg, price, TZ, now)["tariffs"]["import_parts"] is None

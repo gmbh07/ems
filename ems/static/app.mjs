@@ -2986,7 +2986,11 @@ function Economy({ user }) {
       <div class="tile"><div class="label">Rendite p. a.</div><div class="value">${e.roi_pct != null ? `${nf1.format(e.roi_pct)} %` : "–"}</div><div class="sub">Jahresvorteil ÷ Investition${e.irr_pct != null ? ` · interner Zinsfuß ${nf1.format(e.irr_pct)} %` : ""}</div></div>
       <div class="tile"><div class="label">Ergebnis am Ende</div><div class="value">${eur0(e.profit_end, cur)}</div><div class="sub">bis ${fmtDate(e.end)} (Vorteil − Kosten − Investition)</div></div>
     </div>
-    <p class="muted small">Stromtarif aktuell ${nf2.format(e.tariffs.import_now)} ct/kWh (${e.tariffs.import_source}) · Einspeisetarif ${nf2.format(e.tariffs.export_now)} ct/kWh (${e.tariffs.export_source})${e.communities?.length ? ` · ${e.communities.length} Energiegemeinschaft${e.communities.length > 1 ? "en" : ""}` : ""}</p>
+    <p class="muted small">Stromtarif aktuell ${(() => { const t = e.tariffs, ip = t.import_parts;
+      if (!ip) return `${nf2.format(t.import_now)} ct/kWh (${t.import_source})`;
+      const tip = `Netzentgelte und Abgaben je kWh brutto laut Regelung → Netzentgelte: Netznutzung ${nf2.format(ip.use)} ct${ip.low ? " (Niedertarif)" : ""} + Netzverlust ${nf2.format(ip.loss)} ct + Abgaben ${nf2.format(ip.levies)} ct, inkl. ${nf0.format(ip.vat_pct)} % USt.`
+        + (ip.mode === "auto" ? " Sie werden zum Tarifpreis addiert." : " Der Tarif gilt als Gesamtpreis, der Energiepreis ist der Rest.");
+      return html`<strong>${nf2.format(t.import_now)} ct/kWh</strong> = Energiepreis ${nf2.format(ip.energy)} ct + <span title=${tip} style="text-decoration:underline dotted;cursor:help">Netzentgelte & Abgaben ${nf2.format(ip.grid)} ct</span> (Netznutzung ${nf2.format(ip.use)} · Netzverlust ${nf2.format(ip.loss)} · Abgaben ${nf2.format(ip.levies)}, brutto; ${t.import_source}${ip.mode === "assumed" ? ", Tarif als Gesamtpreis angenommen" : ""})`; })()} · Einspeisetarif ${nf2.format(e.tariffs.export_now)} ct/kWh (${e.tariffs.export_source})${e.communities?.length ? ` · ${e.communities.length} Energiegemeinschaft${e.communities.length > 1 ? "en" : ""}` : ""}</p>
     ${e.hints.map(h => html`<div class="alert warn">${h}</div>`)}
     <div class="card"><h2>Amortisationsverlauf</h2><${LineChart} series=${chart} unit="€" height=${280} />
       <p class="muted small">Die Anlage ist amortisiert, wo der Rückfluss (Vorteil − laufende Kosten) die Investitionslinie kreuzt. Erweiterungen erhöhen die Investitionslinie zu ihrem Datum.</p></div>

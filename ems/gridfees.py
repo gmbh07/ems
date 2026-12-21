@@ -260,6 +260,18 @@ class GridFeeService:
         ap = tf["ap_low"] if tf["snap"] and low_tariff(dt, tf["windows"]) else tf["ap"]
         return (ap + tf["loss"] + tf["levies"]) * (1 + tf["vat_pct"] / 100)
 
+    def kwh_parts(self, ts: float) -> dict | None:
+        """Wie kwh_ct, aufgeschlüsselt (je kWh brutto): Netznutzung, Netzverlust, Abgaben."""
+        cfg = self.cfg_fn()
+        dt = datetime.fromtimestamp(ts, ZoneInfo(self.tz_fn()))
+        tf = self.tariff(dt.date(), cfg)
+        if tf is None:
+            return None
+        vat = 1 + tf["vat_pct"] / 100
+        low = bool(tf["snap"] and low_tariff(dt, tf["windows"]))
+        return {"use": round((tf["ap_low"] if low else tf["ap"]) * vat, 4), "loss": round(tf["loss"] * vat, 4),
+                "levies": round(tf["levies"] * vat, 4), "vat_pct": tf["vat_pct"], "low": low}
+
     @staticmethod
     def power_cost(tf: dict, peak_kw: float | None) -> tuple[float, float | None]:
         """Leistungsanteil eines Monats in ct → (Kosten, verrechnete kW)."""

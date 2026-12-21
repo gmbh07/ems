@@ -188,6 +188,32 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
     return fn
 
 
+def import_parts(cfg: EconomyConfig, price, gridfees, now: float, today: date) -> dict | None:
+    """Aktueller Bezugspreis aufgeteilt in Energiepreis (Arbeitspreis des Lieferanten) und Netzentgelte + Abgaben.
+    Bei „automatisch“ kommen die Netzentgelte dazu; sonst gilt der Tarif als Gesamtpreis und der Energiepreis ist
+    der Rest nach den Netzentgelten laut Regelung → Netzentgelte."""
+    parts = None
+    if gridfees is not None:
+        try:
+            parts = gridfees.kwh_parts(now)
+        except Exception:                                   # noqa: BLE001 – nur Anzeige
+            parts = None
+    if not parts:
+        return None
+    total = price("grid_import", now)
+    grid = parts["use"] + parts["loss"] + parts["levies"]
+    p = active_plan(cfg.import_tariffs, today)
+    if p is not None and p.grid_included:
+        mode = "included"
+    elif (p is not None and p.grid_auto and p.kind != "prices") or \
+            ((p is None or p.kind == "prices") and getattr(price, "grid_part", None) and price.grid_part(now) > 0):
+        mode = "auto"                                       # Netzentgelte werden zum Preis addiert
+    else:
+        mode = "assumed"
+    return {"energy": round(total - grid, 4), "grid": round(grid, 4), "use": parts["use"], "loss": parts["loss"],
+            "levies": parts["levies"], "vat_pct": parts["vat_pct"], "low": parts["low"], "mode": mode}
+
+
 def plan_name(p) -> str:
     if p is None:
         return ""
@@ -595,6 +621,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         "data_start": int(data_start) if data_start is not None else None,
         "hints": hints,
         "tariffs": {"import_now": round(price("grid_import", now), 4), "export_now": round(price("grid_export", now), 4),
+                    "import_parts": import_parts(cfg, price, gridfees, now, today),
                     "import_source": plan_name(active_plan(cfg.import_tariffs, today)) or "wie unter Strompreise",
                     "export_source": plan_name(active_plan(cfg.export_tariffs, today)) or "kein Tarif"},
         "export_months": export_months(cfg, data, price, tz_name, first, today, buckets),

@@ -448,7 +448,8 @@ Jeder Preis wird mit dem Tag gespeichert, ab dem er gilt; vergangene Tage behalt
 später nicht erreichbar ist. Fehlende Monate lassen sich unter „Preisverlauf“ nachtragen. Die Energie-Seite zeigt
 für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch und den Vorteil gegenüber „ohne Anlage“.
 
-**Wirtschaftlichkeit** (eigene Seite mit Unterpunkten): *Übersicht* (Amortisation, Rendite, Verlauf, Netzentgelte
+**Wirtschaftlichkeit** (eigene Seite mit Unterpunkten): *Übersicht* (Amortisation, Rendite, aktueller Bezugspreis aufgeteilt in Energiepreis + Netzentgelte & Abgaben
+mit Netznutzung, Netzverlust und Abgaben laut Regelung → Netzentgelte, Verlauf, Netzentgelte
 der letzten 6 Monate mit Diagramm, Tabelle je Jahr), *Investitionen* (Investitionen, laufende Kosten, Annahmen), *Tarife* (Einspeise- und
 Stromtarife mit Zeitraum), *Einspeisevergütung* (Online-Abruf, OeMAG-Gutschriften, Vergütung je Monat) und
 *Energiegemeinschaften* (Aufteilung je Monat, Gemeinschaften mit Preisen und Monatswerten, EG-Austria/eg.info,
