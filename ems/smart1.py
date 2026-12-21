@@ -231,10 +231,10 @@ class Smart1Service:
     def configure(self, mapping: dict | None = None, auto: bool | None = None, import_from: str | None = None) -> dict:
         if mapping is not None:
             ids = {c["id"] for c in self._json("counters", [])}
+            # mehrere Zähler je Rolle werden addiert (z. B. zwei PV-Anlagen)
             clean = {str(k): str(v) for k, v in mapping.items() if str(k) in ids and v in ROLES}
-            roles = list(clean.values())
-            if len(roles) != len(set(roles)):
-                raise Smart1Error("Jede Rolle darf nur einem Zähler zugeordnet sein.")
+            if clean != self._json("mapping", {}):
+                self._set("refetch", "1")       # geänderte Zuordnung: alle übernommenen Tage neu holen
             self._set("mapping", json.dumps(clean))
         if auto is not None:
             self._set("auto", "1" if auto else "0")
@@ -312,6 +312,7 @@ class Smart1Service:
             tz = ZoneInfo(self._tz())
             today = datetime.now(tz).date()
             imported = set(self._json("days", []))
+            refetch = self._get("refetch") == "1"
             own, fine, coarse = self._sources(tz, imported)
             start = date.fromisoformat(self._get("from") or (today - timedelta(days=365)).isoformat())
             # nur Monate mit Tagen, die weder eigene Messung noch bereits vollständig übernommen sind
@@ -321,7 +322,7 @@ class Smart1Service:
                 days = [m + timedelta(days=i) for i in range((nxt - m).days)]
                 want = [d for d in days if start <= d < today and d.isoformat() not in own]
                 recent = nxt > today - timedelta(days=3)            # jüngste Tage immer auffrischen
-                if want and (recent or any(d.isoformat() not in imported for d in want)):
+                if want and (recent or refetch or any(d.isoformat() not in imported for d in want)):
                     months.append(m)
                 m = nxt
             written = 0
@@ -338,6 +339,7 @@ class Smart1Service:
                 return self.info()
             finally:
                 self._set("days", json.dumps(sorted(imported)))
+            self._set("refetch", None)
             st.update(ok=True, error=None, last_import=time.time(), written=written)
             log.info("smart1: %d Monate abgefragt, %d Stundenwerte übernommen", len(months), written)
             return self.info()
@@ -350,8 +352,10 @@ class Smart1Service:
         Stunden wird entfernt, damit ein späteres Rückgängig die smart1-Werte nicht löscht."""
         fine, coarse = fine or set(), coarse or set()
         by_role: dict[str, dict[int, float]] = {}
-        for lid, role in mapping.items():
-            by_role[role] = hourly.get(lid, {})
+        for lid, role in mapping.items():                   # gleiche Rolle: Zähler addieren
+            acc = by_role.setdefault(role, {})
+            for h, wh in hourly.get(lid, {}).items():
+                acc[h] = acc.get(h, 0.0) + wh
         if "home" not in by_role and {"pv", "grid_import", "grid_export"} <= by_role.keys():
             hours = set().union(*(by_role[r].keys() for r in by_role))
             def g(r, h):

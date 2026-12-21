@@ -1554,7 +1554,7 @@ function Smart1Card({ st, reload }) {
   const used = Object.values(map);
   const dirty = JSON.stringify(map) !== JSON.stringify(st.mapping || {}) || from !== (st.import_from || "");
   return html`<div class="card"><h2>smart1-Portal</h2>
-    <p class="muted small">Liest über die CSV-Export-API des smart1-Portals die 5-Minuten-Werte deiner Zähler (PV-Erzeugung, Bezug, Einspeisung …) und übernimmt sie als Stundenenergie in Energie- und Wirtschaftlichkeitsauswertung – für alle Tage, an denen das EMS selbst noch nicht gemessen hat (z. B. die Jahre vor dem EMS). Eigene Messungen des EMS werden nie überschrieben. Nur lesend.</p>
+    <p class="muted small">Liest über die CSV-Export-API des smart1-Portals die 5-Minuten-Werte deiner Zähler (PV-Erzeugung, Bezug, Einspeisung …) und übernimmt sie als Stundenenergie in Energie- und Wirtschaftlichkeitsauswertung – für alle Tage, an denen das EMS selbst noch nicht gemessen hat (z. B. die Jahre vor dem EMS). Eigene Messungen des EMS und Viertelstundenwerte des Netzbetreibers werden nie überschrieben; Tageswerte aus einem Datei-Import (z. B. Solar.web) ersetzt smart1 durch die genaueren 5-Minuten-Werte. Nur lesend.</p>
     ${st.connected ? html`
       <p class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : `✓ verbunden${st.last_import ? ` · zuletzt importiert ${fmtTs(st.last_import)}` : ""} · ${st.imported_days || 0} Tage übernommen${st.imported_range ? ` (${st.imported_range[0]} bis ${st.imported_range[1]})` : ""}`}</p>
       <div class="grid g2" style="gap:10px;margin:8px 0">
@@ -1565,9 +1565,11 @@ function Smart1Card({ st, reload }) {
       <table><thead><tr><th>Zähler im Portal</th><th>Verwendung im EMS</th></tr></thead><tbody>
         ${energy.map(c => html`<tr><td>${c.name}<div class="muted small">${c.id}${c.hardware ? ` · ${c.hardware}` : ""}</div></td>
           <td><select aria-label=${`Rolle ${c.name}`} value=${map[c.id] || ""} onChange=${e => { const m = { ...map }; if (e.target.value) m[c.id] = e.target.value; else delete m[c.id]; setMap(m); }}>
-            <option value="">nicht verwenden</option>${Object.entries(st.roles || {}).map(([r, n]) => html`<option value=${r} disabled=${used.includes(r) && map[c.id] !== r}>${n}</option>`)}</select></td></tr>`)}
+            <option value="">nicht verwenden</option>${Object.entries(st.roles || {}).map(([r, n]) => html`<option value=${r}>${n}</option>`)}</select>
+            ${map[c.id] === "home" && /eigenverbrauch/i.test(c.name) && html`<div class="small" style="color:var(--critical-text)">⚠ „Eigenverbrauch“ ist der selbst genutzte PV-Strom, nicht der Hausverbrauch</div>`}
+            ${map[c.id] && used.filter(x => x === map[c.id]).length > 1 && html`<div class="small muted">wird mit den anderen „${st.roles?.[map[c.id]]}“-Zählern addiert</div>`}</td></tr>`)}
         ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table>
-      <p class="muted small">Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet.</p>
+      <p class="muted small">Mehrere Zähler mit derselben Verwendung werden addiert – z. B. zwei PV-Anlagen (nur, wenn ein Gesamtzähler die zweite nicht schon enthält). Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet. Nach einer geänderten Zuordnung werden beim nächsten Import alle übernommenen Tage neu geholt.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
         <button class="primary" disabled=${!dirty || !!busy} onClick=${() => put({ mapping: map, import_from: from })}>Speichern</button>
         <button disabled=${dirty || !!busy || !Object.keys(st.mapping || {}).length} onClick=${() => run("import", () => api("/api/integrations/smart1/sync", { method: "POST" }), r => `smart1 importiert – ${r.imported_days} Tage in der Statistik`)}>${busy === "import" ? "Importiere … (kann bei mehreren Jahren einige Minuten dauern)" : "Jetzt importieren"}</button>

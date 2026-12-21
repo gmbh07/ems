@@ -120,8 +120,8 @@ async def test_wrong_key_and_duplicate_roles(tmp_path, portal):
     with pytest.raises(Smart1Error, match="HTML statt CSV"):
         await s.connect("ffffffffffffffffffffffffffffffff")
     await s.connect(KEY)
-    with pytest.raises(Smart1Error, match="nur einem Zähler"):
-        s.configure(mapping={"pv_global_1": "pv", "buscounter_2": "pv"})
+    info = s.configure(mapping={"pv_global_1": "pv", "buscounter_2": "pv"})   # zwei PV-Zähler: addiert
+    assert info["mapping"] == {"pv_global_1": "pv", "buscounter_2": "pv"}
     info = s.configure(mapping={"pv_global_1": "pv", "unbekannt": "grid_import"}, auto=False)
     assert info["mapping"] == {"pv_global_1": "pv"} and info["auto"] is False
     assert smart1.guess_role({"Name": "Phase 1 V", "Type": "Voltage"}) is None
@@ -154,3 +154,25 @@ async def test_import_over_daily_history_but_not_over_meter_data(tmp_path, porta
     s.remove_imported()
     assert db.one("SELECT wh FROM energy WHERE key='site:grid_import' AND bucket=?", (h,))["wh"] == 55.0
     assert db.one("SELECT wh FROM energy WHERE key='site:pv' AND bucket=?", (h,)) is None
+
+
+async def test_mapping_change_refetches_and_sums_counters(tmp_path, portal):
+    """Geänderte Zuordnung holt übernommene Tage neu; zwei Zähler mit gleicher Rolle werden addiert."""
+    handler, calls = portal
+    db, s = service(tmp_path, handler)
+    await s.connect(KEY)
+    tz = ZoneInfo(TZ)
+    today = datetime.now(tz).date()
+    m0 = (today.replace(day=1) - timedelta(days=70)).replace(day=1)
+    s.configure(import_from=m0.isoformat())
+    await s.sync()
+    h = int(datetime(m0.year, m0.month, 3, 10, tzinfo=tz).timestamp())
+    val = lambda k: db.one("SELECT wh FROM energy WHERE key=? AND bucket=?", (k, h))["wh"]
+    assert val("site:pv") == pytest.approx(1200)
+    s.configure(mapping={"pv_global_1": "pv", "buscounter_2": "pv", "buscounter_3": "grid_import"})
+    assert s._get("refetch") == "1"
+    await s.sync()
+    assert val("site:pv") == pytest.approx(1800)                         # 1200 + 600 addiert
+    assert s._get("refetch") != "1"
+    s.configure(mapping={"pv_global_1": "pv", "buscounter_2": "pv", "buscounter_3": "grid_import"})
+    assert s._get("refetch") != "1"                                      # unverändert: kein Neuladen
