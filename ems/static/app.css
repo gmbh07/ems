@@ -230,3 +230,10 @@ a.tile.link:hover { border-color: var(--accent); }
   background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15);
   padding: 10px 12px; font-size: .82rem; line-height: 1.45; white-space: normal; text-align: left; }
 .info:hover .info-pop, .info:focus .info-pop, .info:focus-within .info-pop { display: block; }
+/* Einrichtungsassistent */
+.wiz-steps { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 0 0 12px; }
+.wiz-steps li button { padding: 6px 10px; border-radius: 6px; color: var(--text-2); }
+.wiz-steps li.active button { background: var(--surface-2); color: inherit; font-weight: 600; }
+.wiz-steps li.done button::before { content: "✓ "; }
+.wiz-nav .spacer { flex: 1; }
+.wiz-embed > .topbar h1 { font-size: 1rem; }

@@ -3627,7 +3627,7 @@ function Login({ setup, onDone, siteName }) {
     e.preventDefault(); setErr(null);
     if (setup && p !== p2) return setErr("Die Passwörter stimmen nicht überein");
     setBusy(true);
-    try { await api(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", body: { username: u, password: p, role: "admin" } }); onDone(); }
+    try { await api(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", body: { username: u, password: p, role: "admin" } }); if (setup) location.hash = "#/setup"; onDone(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return html`<div class="center"><form class="card login" onSubmit=${submit}>
@@ -4153,6 +4153,114 @@ function Vehicles({ user }) {
       ${form.what === "vehicle" && html`<p class="muted small">Leere Felder übernehmen die Einstellung der Wallbox. Das Profil gilt, solange das Fahrzeug an einer Wallbox erkannt ist.</p>`}</${Dialog}>`}`;
 }
 
+// ====================================================================== Einrichtungsassistent (erste Inbetriebnahme)
+const WIZ_STEPS = [["site", "Anlage & Standort"], ["devices", "Geräte"], ["planes", "Modulflächen"], ["communities", "Energiegemeinschaften"],
+  ["invest", "Investitionen"], ["done", "Fertig"]];
+const TIMEZONES = [["Europe/Vienna", "Österreich (Europe/Vienna)"], ["Europe/Berlin", "Deutschland (Europe/Berlin)"], ["Europe/Zurich", "Schweiz (Europe/Zurich)"],
+  ["Europe/Rome", "Italien (Europe/Rome)"]];
+function SetupWizard({ user }) {
+  const [s, reload] = useSettings();
+  const [step, setStep] = useState(0);
+  const [d, setD] = useState(null);          // Entwurf aller betroffenen Bereiche
+  const [busy, setBusy] = useState(false);
+  const [addr, setAddr] = useState(""), [hits, setHits] = useState(null), [gf, setGf] = useState(true), [gfHint, setGfHint] = useState("");
+  const [eco, setEco] = useState(null);      // Zustand EG-Austria / eg.info (Schritt Energiegemeinschaften)
+  const loadEco = () => api("/api/economy").then(setEco).catch(() => setEco({}));
+  useEffect(() => { if (WIZ_STEPS[step][0] === "communities") loadEco(); }, [step]);
+  // Abruf aus einem Portal ändert die Gemeinschaften auf dem Server – Entwurf nachziehen
+  const synced = async () => { const ss = await api("/api/settings"); setD(x => ({ ...x, economy: { ...x.economy, communities: ss.economy.communities } })); reload(); loadEco(); };
+  useEffect(() => { if (s && !d) { setD({ site: { ...s.site }, forecast: { ...s.forecast }, economy: { ...s.economy } }); setAddr(s.forecast.address || ""); } }, [s]);
+  if (user.role !== "admin") return html`<h1>Einrichtung</h1><p class="muted">Nur für Administratoren.</p>`;
+  if (!s || !d) return html`<h1>Einrichtung</h1><p class="muted">Lade …</p>`;
+  const [id, title] = WIZ_STEPS[step];
+  const put = (section, body) => api(`/api/settings/${section}`, { method: "PUT", body });
+  const search = async () => {
+    setBusy(true);
+    try { const r = await api("/api/forecast/geocode", { method: "POST", body: { address: addr } }); setHits(r.results);
+      if (r.results.length === 1) pick(r.results[0]); else if (!r.results.length) toast("Adresse nicht gefunden", true); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const pick = (h) => { setD({ ...d, forecast: { ...d.forecast, address: addr, latitude: h.lat, longitude: h.lon } }); setHits(null); };
+  // Speichern des aktuellen Schritts; true = weiter
+  const saveStep = async () => {
+    if (id === "site") {
+      await put("site", d.site);
+      const fc = { ...d.forecast, address: addr || d.forecast.address };
+      await put("forecast", fc);
+      setD({ ...d, forecast: fc });
+      if (gf && addr.trim().length >= 3) {
+        try { const r = await api("/api/gridfees/detect", { method: "POST", body: { address: addr } });
+          const g = await api("/api/gridfees");
+          await put("grid_fees", { ...g.config, enabled: true, postcode: r.postcode, area: r.area });
+          setGfHint(`Netzentgelte: ${r.area_name} (${r.postcode})`); }
+        catch (e) { setGfHint(`Netzentgelte nicht zugeordnet: ${e.message}`); }
+      }
+      dispatchEvent(new Event("ems-auth"));        // Anlagenname in der Navigation
+    } else if (id === "planes") {
+      const fc = { ...d.forecast, enabled: d.forecast.enabled || (d.forecast.planes || []).some(p => p.kwp > 0) };
+      await put("forecast", fc); setD({ ...d, forecast: fc });
+    } else if (id === "communities" || id === "invest") {
+      const cur = (await api("/api/settings")).economy;          // andere Bereiche der Wirtschaftlichkeit unverändert lassen
+      // leere Zeilen (ohne Namen bzw. ohne Bezeichnung und Betrag) nicht speichern
+      const eco = id === "communities" ? { ...cur, communities: (d.economy.communities || []).filter(c => (c.name || "").trim()) }
+        : { ...cur, investments: (d.economy.investments || []).filter(x => (x.label || "").trim() || Number(x.amount) > 0) };
+      await put("economy", eco); setD({ ...d, economy: { ...d.economy, ...eco } });
+    }
+    return true;
+  };
+  const go = async (to, save = true) => {
+    setBusy(true);
+    try { if (save) await saveStep(); reload(); setStep(to); scrollTo(0, 0); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const finish = () => { location.hash = "#/overview"; };
+  const body = {
+    site: html`<p class="muted">Name der Anlage, Zeitzone und Adresse. Die Adresse wird für die PV-Prognose (Wetter am Standort) und für die Netzentgelte (Netzbereich nach Postleitzahl, Österreich) verwendet.</p>
+      <div class="fields"><label class="f"><span>Name der Anlage</span><input value=${d.site.name} onInput=${e => setD({ ...d, site: { ...d.site, name: e.target.value } })} /></label>
+        <label class="f"><span>Zeitzone</span><select value=${d.site.timezone} onChange=${e => setD({ ...d, site: { ...d.site, timezone: e.target.value } })}>
+          ${TIMEZONES.map(([v, l]) => html`<option value=${v}>${l}</option>`)}${!TIMEZONES.some(t => t[0] === d.site.timezone) && html`<option value=${d.site.timezone}>${d.site.timezone}</option>`}</select></label></div>
+      <label class="f" style="margin-top:8px"><span>Adresse</span><div class="row" style="gap:8px"><input style="flex:1;min-width:220px" value=${addr} placeholder="Straße Hausnummer, PLZ Ort"
+          onInput=${e => setAddr(e.target.value)} onKeyDown=${e => e.key === "Enter" && search()} />
+        <button disabled=${busy || addr.trim().length < 3} onClick=${search}>Adresse suchen</button></div></label>
+      ${hits && hits.length > 1 && html`<div class="card" style="margin:8px 0;padding:8px">${hits.map(h => html`<div><button class="ghost small" onClick=${() => pick(h)}>${h.name}</button></div>`)}</div>`}
+      <p class="muted small">${d.forecast.latitude != null ? html`Standort: ${nf2.format(d.forecast.latitude)}, ${nf2.format(d.forecast.longitude)} · <a href=${`https://www.openstreetmap.org/?mlat=${d.forecast.latitude}&mlon=${d.forecast.longitude}#map=17/${d.forecast.latitude}/${d.forecast.longitude}`} target="_blank" rel="noopener">auf der Karte prüfen</a>` : "Noch kein Standort – „Adresse suchen“."}
+        ${" "}Die Adresse wird nur zur Suche an OpenStreetMap gesendet.</p>
+      <label class="check"><input type="checkbox" checked=${gf} onChange=${e => setGf(e.target.checked)} /><span>Netzentgelte nach der Adresse berechnen (Österreich, Netzebene 7)</span></label>
+      ${gfHint && html`<p class="small muted">${gfHint}</p>`}`,
+    devices: html`<p class="muted">Wechselrichter, Zähler, Speicher, Wallboxen und Verbraucher hinzufügen – „Gerät hinzufügen“ durchsucht das Netzwerk und findet die meisten automatisch.
+        Neue Geräte werden nur gelesen; die Regelung wird später je Gerät eingeschaltet. Die Aufzeichnung beginnt, sobald ein Gerät Werte liefert.</p>
+      <div class="wiz-embed"><${Devices} user=${user} /></div>`,
+    planes: html`<p class="muted">Die Modulflächen (kWp, Neigung, Ausrichtung) für die PV-Prognose. Je Dachseite eine Fläche anlegen. Ohne Flächen bleibt die Prognose aus.</p>
+      ${d.forecast.latitude == null && html`<div class="alert warn">Für die Prognose fehlt noch der Standort – im ersten Schritt die Adresse suchen.</div>`}
+      <${ForecastSetup} d=${{ ...d.forecast, enabled: true }} setD=${fc => setD({ ...d, forecast: { ...fc, enabled: d.forecast.enabled || (fc.planes || []).some(p => p.kwp > 0) } })} />`,
+    communities: html`<p class="muted">Teilnahme an Energiegemeinschaften (EEG, BEG, GEA) mit Preisen. Monatswerte lassen sich später über den Import der Netzbetreiber-Daten,
+        EG-Austria bzw. eg.info oder die Abrechnungen (PDF) übernehmen. Keine Teilnahme? Einfach „Überspringen“.</p>
+      <${CommunityEditor} list=${d.economy.communities || []} onChange=${l => setD({ ...d, economy: { ...d.economy, communities: l } })} />
+      ${eco && s && html`<h3 class="small" style="margin-top:16px">Portale der Gemeinschaften (optional)</h3>
+        <div class="grid g2"><${EgAustriaCard} e=${eco} s=${s} onSynced=${synced} /><${EgInfoCard} e=${eco} s=${s} onSynced=${synced} /></div>`}`,
+    invest: html`<p class="muted">Anschaffungen mit Datum, Betrag und Förderung (PV-Anlage, Speicher, Wallbox …) – Grundlage für Amortisation und Rendite unter Wirtschaftlichkeit.</p>
+      <${InvestEditor} list=${d.economy.investments || []} onChange=${l => setD({ ...d, economy: { ...d.economy, investments: l } })} />`,
+    done: html`<p>Die Grundeinrichtung ist abgeschlossen. Alles lässt sich später unter den jeweiligen Menüpunkten ändern; der Assistent ist unter System → Einrichtung erneut aufrufbar.</p>
+      <h3 class="small" style="margin-top:12px">Als Nächstes (optional)</h3><ul class="small">
+        <li><a href="#/energy">Energie → Historische Daten importieren</a>: Viertelstundenwerte des Netzbetreibers zuerst, danach z. B. Solar.web-Exporte</li>
+        <li><a href="#/economy-tariffs">Tarife</a> für Bezug und Einspeisung eintragen oder importieren</li>
+        <li><a href="#/economy-documents">Belege</a>: Stromrechnungen und OeMAG-Gutschriften als PDF einlesen</li>
+        <li><a href="#/control">Regelung</a> je Gerät einschalten (PV-Begrenzung, Speicher, Wallboxen, Verbraucher)</li>
+        <li><a href="#/users">Benutzer</a> zum Nur-Ansehen anlegen</li></ul>`,
+  }[id];
+  const last = step === WIZ_STEPS.length - 1;
+  return html`<h1>Einrichtung</h1>
+    <ol class="wiz-steps">${WIZ_STEPS.map(([k, t], i) => html`<li class=${i === step ? "active" : i < step ? "done" : ""}><button class="ghost" disabled=${busy} onClick=${() => i !== step && go(i, i > step)}>${i + 1}. ${t}</button></li>`)}</ol>
+    <div class="card"><h2>${title}</h2>${body}
+      <div class="row wiz-nav" style="margin-top:16px;gap:8px">
+        ${step > 0 && html`<button disabled=${busy} onClick=${() => go(step - 1, id !== "devices" && id !== "done")}>Zurück</button>`}
+        <span class="spacer"></span>
+        ${!last && html`<button class="ghost" disabled=${busy} onClick=${finish} title="Assistent beenden – die bisher gespeicherten Schritte bleiben">Später einrichten</button>`}
+        ${!last && id !== "devices" && id !== "site" && html`<button class="ghost" disabled=${busy} onClick=${() => go(step + 1, false)}>Überspringen</button>`}
+        ${last ? html`<button class="primary" onClick=${finish}>Zur Übersicht</button>`
+          : html`<button class="primary" disabled=${busy} onClick=${() => go(step + 1, id !== "devices")}>${busy ? "Speichere …" : "Speichern & weiter"}</button>`}</div></div>`;
+}
+
 const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["energy-compare", "Vergleich & Analyse", "⇋", EnergyCompare, false, "energy"], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
   ["economy-invest", "Investitionen", "⊕", EconomyInvest, true, "economy"], ["economy-tariffs", "Tarife", "%", EconomyTariffs, true, "economy"],
@@ -4163,7 +4271,7 @@ const PAGES = [
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
-  ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
+  ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["setup", "Einrichtung", "✦", SetupWizard, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 
 function App() {

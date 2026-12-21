@@ -232,8 +232,11 @@ feste IP, Benutzer, Port, Demo-Modus …). Es lädt das offizielle Ubuntu-Cloud-
 und installiert das EMS per Cloud-Init. Am Ende zeigt es die **Adresse der Weboberfläche** an.
 Probelauf ohne Änderungen: `EMS_DRY_RUN=1 bash ems-vm.sh`.
 
-**Danach alles im Browser:** Beim ersten Aufruf legt man das Administrator-Konto an. Anschließend unter
-**Geräte → Gerät hinzufügen** die zu durchsuchenden Netze anhaken (weitere VLANs dort anlegen), suchen, die
+**Danach alles im Browser:** Beim ersten Aufruf legt man das Administrator-Konto an. Danach startet der
+**Einrichtungsassistent**: Anlagenname, Zeitzone und Adresse (Standort für die PV-Prognose, Netzbereich für die
+Netzentgelte), Geräte, Modulflächen, Energiegemeinschaften (auch EG-Austria / eg.info) und Investitionen – jeder
+Schritt lässt sich überspringen, der Assistent ist unter **System → Einrichtung** jederzeit wieder aufrufbar.
+Geräte suchen (im Assistenten oder später): unter **Geräte → Gerät hinzufügen** die zu durchsuchenden Netze anhaken (weitere VLANs dort anlegen), suchen, die
 gefundenen Geräte anhaken und mit **Ausgewählte hinzufügen** übernehmen – oder Geräte aus der Liste wählen.
 
 **Konsole in Proxmox (xterm.js):** Die VM hat eine serielle Konsole (`serial0`), daher öffnet *VM → Console*
