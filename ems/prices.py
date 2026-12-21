@@ -519,9 +519,15 @@ def costs(hourly: dict[int, dict[str, float]], price) -> tuple[dict[int, dict], 
     for h, e in hourly.items():
         pi, pe = price("grid_import", h), price("grid_export", h)
         gi, ge = e.get("grid_import", 0.0), e.get("grid_export", 0.0)
-        self_used = max(0.0, e.get("pv", 0.0) - ge - e.get("battery_charge", 0.0)) + e.get("battery_discharge", 0.0)
-        # ohne Verbrauchswert (z. B. nur Netzbezug/Einspeisung aus einer Rechnung): Verbrauch = Bezug + Eigenverbrauch
-        home = e["home"] if "home" in e else gi + self_used
+        if "home" in e:
+            # Ersparnis = vermiedener Netzbezug (Verbrauch − Bezug). Nicht aus PV − Einspeisung je Stunde: stammen die
+            # Werte aus verschiedenen Quellen oder wurden Tageswerte auf Stunden verteilt, passen PV und Einspeisung
+            # stundenweise nicht zusammen, und ein Abschneiden bei 0 würde Eigenverbrauch erfinden.
+            home = e["home"]
+            self_used = home - gi
+        else:   # ohne Verbrauchswert (z. B. nur Netzbezug/Einspeisung): Verbrauch = Bezug + Eigenverbrauch
+            self_used = max(0.0, e.get("pv", 0.0) - ge - e.get("battery_charge", 0.0)) + e.get("battery_discharge", 0.0)
+            home = gi + self_used
         c = {"import_cost": gi / 1000 * pi / 100, "export_revenue": ge / 1000 * pe / 100,
              "pv_savings": self_used / 1000 * pi / 100, "without_pv": home / 1000 * pi / 100}
         per[h] = c

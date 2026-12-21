@@ -629,12 +629,14 @@ mit Daten sind markiert.
 - **Werte wählen**: welche Größen in Tabelle und Diagrammen erscheinen (die Auswahl bleibt im Browser gespeichert).
 - **Diagramme** je Wert als **Balken** oder **Linie** (Linie auf Wunsch aufsummiert), mit einer Reihe je Zeitraum über
   die Monate – bei Zeiträumen bis 62 Tage über die Tage. Die Farbe gehört zum Jahr und bleibt beim Blättern gleich.
-- **Zusammensetzung des Vorteils** je Zeitraum: Ersparnis Eigenverbrauch (selbst genutzter PV-Strom × Ø Bezugspreis)
-  + Einspeiseerlös (Einspeisung × Ø Vergütung) + Abweichung. Die Abweichung ist (Verbrauch − Netzbezug −
-  Eigenverbrauch) × Bezugspreis und bei stimmigen Daten 0; ist sie groß (⚠), stammen Verbrauch, PV und Netzwerte
-  meist aus verschiedenen Quellen bzw. fehlen teilweise, und der Vorteil ist zu hoch oder zu niedrig.
+- **Zusammensetzung des Vorteils** je Zeitraum: Ersparnis Eigenverbrauch (vermiedener Netzbezug = Verbrauch −
+  Netzbezug, je Stunde × Bezugspreis) + Einspeiseerlös (Einspeisung × Ø Vergütung). Der Eigenverbrauch in kWh ist
+  ebenfalls Verbrauch − Netzbezug. Die **Bilanzabweichung** (kWh) = Verbrauch − Netzbezug − (PV − Einspeisung ±
+  Speicher) ist bei stimmigen Daten 0; ist sie groß (⚠), stammen Verbrauch, PV und Netzwerte aus verschiedenen Quellen
+  (z. B. PV und Verbrauch als Tageswerte aus Solar.web, Netzwerte als Viertelstunden vom Netzbetreiber) oder fehlen
+  teilweise. Sie ändert den Vorteil nicht, zeigt aber, wo Daten nachzutragen sind.
 - **Daten ausgeben**: alle Werte je Monat bzw. Tag und als Summe je Zeitraum als Tabelle oder **CSV** (für Excel,
-  Strichpunkt und Dezimalkomma), auch Ø Bezugspreis, Ø Einspeisevergütung, Kosten ohne Anlage und Abweichung.
+  Strichpunkt und Dezimalkomma), auch Ø Bezugspreis, Ø Einspeisevergütung, Kosten ohne Anlage und Bilanzabweichung.
 - **Blättern mit ‹ ›** (oder den Pfeiltasten): Jahre verschieben das Jahresfenster, „gleicher Monat“ den Monat,
   „Jahr bis heute“ den Stichtag um einen Monat, „frei“ jeden Zeitraum um seine eigene Länge.
 

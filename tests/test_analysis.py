@@ -106,9 +106,11 @@ def test_compare_costs_breakdown_and_unexplained_consumption(tmp_path):
     price = lambda key, t: 30.0 if key == "grid_import" else 10.0          # noqa: E731
     p, = analysis.compare(db, [{"start": "2024-06-01", "end": "2024-07-01"}], TZ, price)
     c = p["costs"]
-    assert c["pv_savings"] == 30 * 12 * 0.30 and c["export_revenue"] == 30 * 8 * 0.10
-    assert c["unexplained"] == 15 * 10 * 0.30 and p["unexplained_kwh"] == 150.0
-    assert c["benefit"] == round(c["pv_savings"] + c["export_revenue"] + c["unexplained"], 2)
+    # Ersparnis = vermiedener Bezug (Verbrauch − Bezug): 15 Tage 12 kWh + 15 Tage 22 kWh
+    assert c["pv_savings"] == round((15 * 12 + 15 * 22) * 0.30, 2) and c["export_revenue"] == 30 * 8 * 0.10
+    assert c["unexplained"] == 0 and p["unexplained_kwh"] == 150.0          # Abweichung nur noch als kWh-Hinweis
+    assert c["benefit"] == round(c["pv_savings"] + c["export_revenue"], 2)
+    assert p["kwh"]["self_used"] == 15 * 12 + 15 * 22
     first, last = p["series"][0], p["series"][-1]
-    assert first["unexplained"] == 0 and first["benefit"] == round(12 * 0.30 + 8 * 0.10, 2)
-    assert last["unexplained"] == 3.0
+    assert first["unexplained_kwh"] == 0 and first["benefit"] == round(12 * 0.30 + 8 * 0.10, 2)
+    assert last["unexplained_kwh"] == 10.0 and last["pv_savings"] == round(22 * 0.30, 2)

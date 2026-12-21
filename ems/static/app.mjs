@@ -703,7 +703,7 @@ function Energy({ user }) {
     ${data?.costs && html`<div class="tiles">
       <div class="tile"><div class="label">Stromkosten (Bezug)</div><div class="value">${money(data.costs.import_cost, data.currency)}</div><div class="sub">abzüglich Einspeisung ${money(data.costs.net, data.currency)}</div></div>
       <div class="tile"><div class="label">Einspeiseerlös</div><div class="value">${money(data.costs.export_revenue, data.currency)}</div></div>
-      <div class="tile"><div class="label">Ersparnis Eigenverbrauch</div><div class="value">${money(data.costs.pv_savings, data.currency)}</div><div class="sub">selbst genutzter PV-Strom × Bezugspreis</div></div>
+      <div class="tile"><div class="label">Ersparnis Eigenverbrauch</div><div class="value">${money(data.costs.pv_savings, data.currency)}</div><div class="sub">vermiedener Netzbezug × Bezugspreis</div></div>
       <div class="tile"><div class="label">Vorteil durch PV + Speicher</div><div class="value">${money(data.costs.benefit, data.currency)}</div><div class="sub">ohne Anlage hätte der Verbrauch ${money(data.costs.without_pv, data.currency)} gekostet</div></div>
     </div>`}
     <div class="card"><${EnergyBars} buckets=${data?.buckets || []} group=${GROUP[unit]} start=${start} unit=${unit} /></div>
@@ -945,21 +945,20 @@ function EnergyCompare() {
     <${PlantAnalysis} an=${an} />`;
 }
 
-// Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös (+ Abweichung, wenn der Verbrauch nicht zu Bezug + Eigenverbrauch passt)
-const unexplainedBig = (c) => c && Math.abs(c.unexplained || 0) > Math.max(5, 0.03 * Math.abs(c.benefit || 0));
+// Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös; Bilanzabweichung (kWh) nur als Hinweis auf unstimmige Daten
+const unexplainedBig = (e) => e && Math.abs(e.unexplained_kwh || 0) > Math.max(20, 0.03 * Math.abs(e.home || 0));
 function BenefitBreakdown({ periods, cur }) {
   const ct = (eur, kwh) => kwh > 0.05 && eur != null ? `${nf2.format(100 * eur / kwh)} ct` : "–";
-  const warn = periods.filter(p => unexplainedBig(p.costs));
+  const warn = periods.filter(p => unexplainedBig({ ...p.kwh, unexplained_kwh: p.unexplained_kwh }));
   return html`<h3>Zusammensetzung des Vorteils</h3><div class="scroll"><table class="cmp"><thead><tr><th></th>${periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
-    <tr><td>Ersparnis Eigenverbrauch<div class="small muted">selbst genutzter PV-Strom × Bezugspreis</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.pv_savings, cur)}<div class="small muted">${nf0.format(p.kwh.self_used)} kWh × ${ct(p.costs?.pv_savings, p.kwh.self_used)}</div></td>`)}</tr>
+    <tr><td>Ersparnis Eigenverbrauch<div class="small muted">vermiedener Netzbezug (Verbrauch − Bezug) × Bezugspreis</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.pv_savings, cur)}<div class="small muted">${nf0.format(p.kwh.self_used)} kWh × ${ct(p.costs?.pv_savings, p.kwh.self_used)}</div></td>`)}</tr>
     <tr><td>+ Einspeiseerlös<div class="small muted">Einspeisung × Vergütung laut Tarif bzw. OeMAG</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.export_revenue, cur)}<div class="small muted">${nf0.format(p.kwh.grid_export)} kWh × ${ct(p.costs?.export_revenue, p.kwh.grid_export)}</div></td>`)}</tr>
-    <tr><td>+ Abweichung Verbrauch<div class="small muted">Verbrauch − Bezug − Eigenverbrauch, × Bezugspreis</div></td>${periods.map(p => html`<td class="r">${unexplainedBig(p.costs) ? html`<strong>⚠ ${money(p.costs.unexplained, cur)}</strong>` : money(p.costs?.unexplained, cur)}<div class="small muted">${nf0.format(p.unexplained_kwh || 0)} kWh</div></td>`)}</tr>
     <tr><td><strong>= Vorteil durch PV + Speicher</strong></td>${periods.map(p => html`<td class="r"><strong>${money(p.costs?.benefit, cur)}</strong></td>`)}</tr>
     <tr><td class="muted small">zum Vergleich: Bezugskosten</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.import_cost, cur)}</td>`)}</tr>
     <tr><td class="muted small">Kosten ohne Anlage</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.without_pv, cur)}</td>`)}</tr>
   </tbody></table></div>
-  ${warn.length > 0 && html`<div class="alert warn"><strong><span aria-hidden="true">⚠</span> Verbrauch passt nicht zur Bilanz: ${warn.map(p => p.label).join(", ")}</strong>
-    <div class="small">Der gespeicherte Verbrauch ist größer (oder kleiner) als Netzbezug + selbst genutzter PV-Strom. Der Vorteil wird als „Kosten ohne Anlage − Bezugskosten + Einspeiseerlös“ gerechnet, die Differenz × Bezugspreis steckt also im Vorteil. Häufige Ursache: Verbrauch, PV und Netzwerte kommen aus verschiedenen Quellen oder Zeiträumen (z. B. Verbrauch aus Solar.web, Bezug vom Netzbetreiber, PV-Werte fehlen). Unten unter „Daten ausgeben“ lassen sich die Monate bzw. Tage finden, in denen die Abweichung entsteht.</div></div>`}`;
+  ${warn.length > 0 && html`<div class="alert warn"><strong><span aria-hidden="true">⚠</span> Verbrauch passt nicht zur PV-Bilanz: ${warn.map(p => `${p.label} (${p.unexplained_kwh > 0 ? "+" : ""}${nf0.format(p.unexplained_kwh)} kWh)`).join(", ")}</strong>
+    <div class="small">Verbrauch − Netzbezug ist größer (+) oder kleiner (−) als PV-Erzeugung − Einspeisung ± Speicher. Der Vorteil rechnet mit Verbrauch und Netzbezug, die Abweichung ändert ihn nicht – sie zeigt aber, dass die Werte nicht zusammenpassen. Häufige Ursache: Verbrauch, PV und Netzwerte kommen aus verschiedenen Quellen (z. B. PV und Verbrauch als Tageswerte aus Solar.web, Netzwerte vom Netzbetreiber) oder fehlen teilweise. Unten unter „Daten ausgeben“ steht die Abweichung je Monat bzw. Tag.</div></div>`}`;
 }
 
 // Alle Werte je Abschnitt (Monat bzw. Tag) als Tabelle und CSV
@@ -972,11 +971,11 @@ function CompareData({ periods, sel, cur }) {
   const csv = () => {
     const num = (v, d) => v == null ? "" : Number(v).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: false });
     const dig = { kwh: 1, pct: 1, ct: 2, eur: 2 };
-    const head = ["Zeitraum", grp, "Tage mit Daten", ...CMP_ROWS.map(([, nn, t]) => `${nn} [${{ kwh: "kWh", pct: "%", ct: "ct/kWh", eur: cur }[t]}]`), `Abweichung Verbrauch [${cur}]`];
+    const head = ["Zeitraum", grp, "Tage mit Daten", ...CMP_ROWS.map(([, nn, t]) => `${nn} [${{ kwh: "kWh", pct: "%", ct: "ct/kWh", eur: cur }[t]}]`), "Bilanzabweichung [kWh]"];
     const lines = [head];
     periods.forEach(p => {
-      p.series.forEach(b => lines.push([p.label, b.t, b.covered_days, ...CMP_ROWS.map(([k, , t]) => num(cmpVal(b, b, k), dig[t])), num(b.unexplained, 2)]));
-      lines.push([p.label, "Summe", p.covered_days, ...CMP_ROWS.map(([k, , t]) => num(cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k), dig[t])), num(p.costs?.unexplained, 2)]);
+      p.series.forEach(b => lines.push([p.label, b.t, b.covered_days, ...CMP_ROWS.map(([k, , t]) => num(cmpVal(b, b, k), dig[t])), num(b.unexplained_kwh, 1)]));
+      lines.push([p.label, "Summe", p.covered_days, ...CMP_ROWS.map(([k, , t]) => num(cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k), dig[t])), num(p.unexplained_kwh, 1)]);
     });
     const text = "\ufeff" + lines.map(l => l.map(x => /[;"\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : x).join(";")).join("\r\n");
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
@@ -985,10 +984,10 @@ function CompareData({ periods, sel, cur }) {
   return html`<details class="card" style="margin-top:12px" open=${open} onToggle=${e => setOpen(e.target.open)}>
     <summary>Daten ausgeben – je ${grp} (${n} Zeilen)</summary>
     <div class="row" style="margin:8px 0"><button onClick=${csv}>CSV herunterladen</button><span class="muted small">CSV mit allen Werten (nicht nur den gewählten), je ${grp} und als Summe je Zeitraum – für Excel (Strichpunkt, Dezimalkomma).</span></div>
-    ${open && html`<div class="scroll" style="max-height:520px"><table class="small"><thead><tr><th>Zeitraum</th><th>${grp}</th>${cols.map(([k, nn]) => html`<th class="r">${CMP_SHORT[k] || nn}</th>`)}<th class="r">Abweichung</th></tr></thead><tbody>
+    ${open && html`<div class="scroll" style="max-height:520px"><table class="small"><thead><tr><th>Zeitraum</th><th>${grp}</th>${cols.map(([k, nn]) => html`<th class="r">${CMP_SHORT[k] || nn}</th>`)}<th class="r" title="Verbrauch − Bezug − (PV − Einspeisung ± Speicher)">Bilanzabw.</th></tr></thead><tbody>
       ${periods.map(p => html`${p.series.map(b => html`<tr class=${b.covered_days ? "" : "muted"}><td>${p.label}</td><td>${label(b)}</td>${cols.map(([k, , t]) => html`<td class="r">${b.covered_days ? fmtVal(cmpVal(b, b, k), t, cur) : "–"}</td>`)}
-          <td class="r">${unexplainedBig(b) ? html`<strong>⚠ ${money(b.unexplained, cur)}</strong>` : b.unexplained ? money(b.unexplained, cur) : "–"}</td></tr>`)}
-        <tr style="font-weight:600"><td>${p.label}</td><td>Summe</td>${cols.map(([k, , t]) => html`<td class="r">${fmtVal(cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k), t, cur)}</td>`)}<td class="r">${money(p.costs?.unexplained, cur)}</td></tr>`)}
+          <td class="r">${!b.covered_days ? "–" : unexplainedBig(b) ? html`<strong>⚠ ${nf0.format(b.unexplained_kwh)} kWh</strong>` : `${nf0.format(b.unexplained_kwh || 0)} kWh`}</td></tr>`)}
+        <tr style="font-weight:600"><td>${p.label}</td><td>Summe</td>${cols.map(([k, , t]) => html`<td class="r">${fmtVal(cmpVal({ ...p.kwh, autarky: p.autarky, self_consumption: p.self_consumption }, p.costs, k), t, cur)}</td>`)}<td class="r">${nf0.format(p.unexplained_kwh || 0)} kWh</td></tr>`)}
     </tbody></table></div>`}
   </details>`;
 }

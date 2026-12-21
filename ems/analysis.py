@@ -50,7 +50,9 @@ def _home(s: dict) -> float:
 
 def _ratios(s: dict) -> dict:
     home, pv = _home(s), s.get("pv", 0.0)
-    return {"self_used": _self_used(s),
+    # Eigenverbrauch = vermiedener Netzbezug (Verbrauch − Bezug), wie in der Kostenrechnung; die PV-Bilanz
+    # (PV − Einspeisung ± Speicher) kann bei Werten aus verschiedenen Quellen davon abweichen (→ _gap)
+    return {"self_used": max(0.0, home - s.get("grid_import", 0.0)),
             "autarky": round(100 * max(0.0, 1 - s.get("grid_import", 0.0) / home), 1) if home > 0 else None,
             "self_consumption": round(100 * max(0.0, 1 - s.get("grid_export", 0.0) / pv), 1) if pv > 0 else None}
 
@@ -80,11 +82,18 @@ def _covered(day_vals: dict) -> bool:
     return any(day_vals.get(k) for k in ("grid_import", "pv", "home", "grid_export"))
 
 
+def _gap(s: dict) -> float:
+    """Bilanzabweichung in Wh: Verbrauch − Bezug − (PV − Einspeisung − Laden + Entladen); 0 bei stimmigen Daten."""
+    return s.get("home", 0.0) - s.get("grid_import", 0.0) - (s.get("pv", 0.0) - s.get("grid_export", 0.0)
+                                                             - s.get("battery_charge", 0.0)
+                                                             + s.get("battery_discharge", 0.0))
+
+
 def _bucket_row(s: dict) -> dict:
     """kWh-Werte eines Abschnitts; s enthält Wh je Größe, „home“ bereits je Tag ergänzt."""
     r = _ratios(s)
     return {**{k: _kwh(s.get(k, 0.0)) for k in KEYS}, "self_used": _kwh(r["self_used"]),
-            "autarky": r["autarky"], "self_consumption": r["self_consumption"]}
+            "autarky": r["autarky"], "self_consumption": r["self_consumption"], "unexplained_kwh": _kwh(_gap(s))}
 
 
 COSTS = ("import_cost", "export_revenue", "pv_savings", "without_pv")
@@ -96,8 +105,8 @@ def _money(c: dict | None) -> dict:
         return {}
     v = {k: round(c.get(k, 0.0), 2) for k in COSTS}
     v["benefit"] = round(v["without_pv"] - v["import_cost"] + v["export_revenue"], 2)
-    # Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös + Abweichung; die Abweichung ist (Verbrauch − Bezug −
-    # Eigenverbrauch) × Bezugspreis und bei stimmigen Daten 0
+    # Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös; die Ersparnis ist (Verbrauch − Bezug) × Bezugspreis, der Rest
+    # nur Rundung (Datenabweichungen stehen in kWh unter unexplained_kwh)
     v["unexplained"] = round(v["without_pv"] - v["import_cost"] - v["pv_savings"], 2)
     return v
 
