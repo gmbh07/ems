@@ -254,7 +254,9 @@ class MarketService:
     async def check_all(self) -> dict:
         cfg = self._cfg()
         kinds = {p.kind for p in (*cfg.import_tariffs, *cfg.export_tariffs)}
-        if "market" in kinds:
+        # Marktpreis immer abrufen (Vergleichsspalte unter Einspeisevergütung), auch wenn die Tarife
+        # z. B. aus einem Import als feste Preise oder aus OeMAG-Gutschriften kommen
+        if "market" in kinds or cfg.market_url:
             await self.check()
         if "spot" in kinds:
             await self.check_spot()

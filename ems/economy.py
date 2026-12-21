@@ -636,7 +636,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
 def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: date, today: date,
                   buckets: dict[str, dict] | None = None) -> list[dict]:
     """Monate seit der ersten Investition (neueste zuerst): gültiger Einspeisetarif, Rechenwert (Mitte des
-    Monats bzw. heute), Marktpreis des Quartals (bei Marktpreis-Tarif), OeMAG-Gutschrift, von Hand eingetragen
+    Monats bzw. heute), Marktpreis des Quartals (zum Vergleich), OeMAG-Gutschrift, von Hand eingetragen
     und verwendet; dazu die gemessene Einspeisung zum Abgleich mit der Gutschrift."""
     tz = ZoneInfo(tz_name)
     mk = {datetime.fromtimestamp(t, tz).date().isoformat(): c for t, c in data["market"]}
@@ -651,7 +651,7 @@ def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: da
         ref = min(today, m.replace(day=15))
         p = active_plan(cfg.export_tariffs, ref)
         q = quarter_start(m)
-        mp = mk.get(q.isoformat()) if p is not None and p.kind == "market" else None
+        mp = mk.get(q.isoformat())                       # Marktpreis immer zum Vergleich zeigen
         auto = None
         if p is not None:
             if p.kind == "spot":                          # Mittel der Stundenpreise im Monat
