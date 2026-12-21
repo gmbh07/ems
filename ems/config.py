@@ -554,33 +554,41 @@ class EnergyCommunity(BaseModel):
 
 
 def drop_duplicate_imports(plans: list[TariffPlan]) -> list[TariffPlan]:
-    """Importierte Tarife („Import: …“) weglassen, deren Zeitraum lückenlos von Rechnungs-Tarifen („Rechnung …“)
-    mit gleichem Preis abgedeckt ist – dann stehen nur die Werte aus der Rechnung in der Liste. Ohne passende
-    Rechnung bleibt der importierte bzw. abgerufene Tarif."""
+    """Rechnung vor Tarifdatei: importierte Tarife („Import: …“) gelten nur an Tagen, für die es keinen Tarif aus
+    einer Rechnung („Rechnung …“) gibt – der Rechnungspreis ist der tatsächlich verrechnete. Ganz abgedeckte
+    Import-Tarife fallen weg, teilweise abgedeckte werden auf die Tage ohne Rechnung gekürzt."""
     from datetime import date, timedelta
-    bills = [p for p in plans if p.kind == "fixed" and p.label.startswith("Rechnung")]
+    end_of_time = date(9999, 12, 31)
+    bills = sorted(((date.fromisoformat(p.from_date), date.fromisoformat(p.to_date) if p.to_date else end_of_time)
+                    for p in plans if p.kind == "fixed" and p.label.startswith("Rechnung")))
     if not bills:
         return plans
-
-    def covered(p: TariffPlan) -> bool:
-        if p.to_date is None:
-            return False
-        day = date.fromisoformat(p.from_date)
-        end = date.fromisoformat(p.to_date)
-        same = sorted((b for b in bills if abs(b.ct - p.ct) < 0.0005 and b.grid_included == p.grid_included),
-                      key=lambda b: b.from_date)
-        for b in same:
-            if date.fromisoformat(b.from_date) > day:
+    out, changed = [], False
+    for p in plans:
+        if not (p.kind == "fixed" and p.label.startswith("Import:")):
+            out.append(p)
+            continue
+        lo = date.fromisoformat(p.from_date)
+        hi = date.fromisoformat(p.to_date) if p.to_date else end_of_time
+        pieces, day = [], lo
+        for a, b in bills:
+            if b < day or a > hi:
+                continue
+            if a > day:
+                pieces.append((day, a - timedelta(days=1)))
+            day = max(day, b + timedelta(days=1))
+            if day > hi:
                 break
-            if b.to_date is None:
-                return True
-            day = max(day, date.fromisoformat(b.to_date) + timedelta(days=1))
-            if day > end:
-                return True
-        return day > end
-
-    out = [p for p in plans if not (p.kind == "fixed" and p.label.startswith("Import:") and covered(p))]
-    return plans if len(out) == len(plans) else out
+        if day <= hi:
+            pieces.append((day, hi))
+        if pieces == [(lo, hi)]:
+            out.append(p)
+            continue
+        changed = True
+        for a, b in pieces:
+            out.append(p.model_copy(update={"from_date": a.isoformat(),
+                                            "to_date": None if b == end_of_time else b.isoformat()}))
+    return out if changed else plans
 
 
 class EconomyConfig(BaseModel):
