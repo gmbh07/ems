@@ -472,8 +472,34 @@ class EmsApp:
                 "error": self.errors.get(r["id"]),
                 "enabled": r["config"].get("enabled", True),
                 "live": rt.to_dict() if rt else None,
+                "storage_eff": self._storage_eff(r, rt),
             })
         return out
+
+    def _storage_eff(self, row: dict, rt) -> dict | None:
+        """Wirkungsgrad Laden → Entladen je Speicher (zwischengespeichert, alle 15 Minuten neu)."""
+        kind = row["kind"] or (rt.kind if rt else None)
+        if kind not in ("hybrid", "ems", "inverter"):
+            return None
+        cache = self.__dict__.setdefault("_eff_cache", {})
+        sid = row["series_id"]
+        hit = cache.get(sid)
+        if hit and time.monotonic() - hit[0] < 900:
+            return hit[1]
+        from .storage_eff import efficiency
+        def val(k):
+            if rt is None:
+                return None
+            v = rt.v(k)
+            return v if v is not None else rt.driver.last.get(k)
+        cap = (row["config"].get("battery") or {}).get("capacity_wh") or val("battery_capacity_wh")
+        try:
+            res = efficiency(self.db, sid, cap, counters=(val("battery_charge_wh"), val("battery_discharge_wh")))
+        except Exception:      # Anzeige darf die Geräteliste nie blockieren
+            log.exception("Speicher-Wirkungsgrad")
+            res = None
+        cache[sid] = (time.monotonic(), res)
+        return res
 
     # ------------------------------------------------------------------ Demo
     async def _start_sim(self) -> None:

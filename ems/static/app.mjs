@@ -1149,6 +1149,7 @@ function Devices({ user }) {
         ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([k, v]) => v != null && !BATT_DETAIL.includes(k)).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
         ${live?.online && BATT_DETAIL.some(k => live.values[k] != null) && html`<details class="small"><summary>Speicher (Batterie / BMS)</summary><dl class="kv" style="margin:6px 0 10px">
           ${BATT_DETAIL.filter(k => live.values[k] != null).map(k => html`<dt>${METRIC[k].replace(/^Speicher /, "")}</dt><dd>${fmtMetric(k, live.values[k], undefined, d.kind)}</dd>`)}</dl></details>`}
+        ${d.storage_eff && html`<${StorageEff} e=${d.storage_eff} />`}
         ${live?.online && live.messages?.length > 0 && html`<ul class="small" style="list-style:none;padding:0;margin:6px 0">${live.messages.map(m => html`<li style="display:flex;gap:6px;align-items:baseline"><i class=${`dot ${m.level === "error" ? "bad" : m.level === "warn" ? "warn" : "off"}`}></i><span>${m.text}</span></li>`)}</ul>`}
         ${live?.info && Object.keys(live.info).length > 0 && html`<details class="small"><summary>Geräteinfo</summary><dl class="kv" style="margin:6px 0 10px">
           ${Object.entries(live.info).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></details>`}
@@ -1168,6 +1169,27 @@ function Devices({ user }) {
       <p class="muted small">Soll ein defektes Gerät getauscht werden, besser „Ersetzen“ verwenden – dann läuft die Statistik nahtlos weiter.</p></${Dialog}>`}`;
 }
 
+// Wirkungsgrad Laden → Entladen je Speicher (aus den aufgezeichneten Lade-/Entlademengen, um den Ladestand korrigiert)
+const pct1 = (v) => v == null ? "–" : `${nf1.format(v)} %`;
+const StorageEff = ({ e }) => {
+  const ps = (e?.periods || []).filter(p => p.charge_wh > 0);
+  if (!ps.length && !e?.counter) return null;
+  const head = ps.filter(p => p.eff_pct != null).map(p => `${p.id === "30d" ? "30 Tage" : p.id === "365d" ? "12 Monate" : "gesamt"} ${pct1(p.eff_pct)}`);
+  if (!head.length && e.counter) head.push(`Gerätezähler ${pct1(e.counter.eff_pct)}`);
+  return html`<details class="small"><summary>Wirkungsgrad Laden → Entladen${head.length ? `: ${head.join(" · ")}` : ""}</summary>
+    <div class="scroll"><table class="small" style="margin:6px 0"><thead><tr><th>Zeitraum</th><th class="r">geladen</th><th class="r">entladen</th>
+      <th class="r" title="Änderung des Ladestands × Kapazität: noch im Speicher (+) bzw. zusätzlich aus dem Vorrat entladen (−)">Δ Inhalt</th>
+      <th class="r">Verluste</th><th class="r">Wirkungsgrad</th></tr></thead><tbody>
+      ${ps.map(p => html`<tr><td>${p.name}${p.note ? html`<div class="muted">${p.note}</div>` : ""}</td><td class="r">${kWh(p.charge_wh)}</td><td class="r">${kWh(p.discharge_wh)}</td>
+        <td class="r">${p.stored_wh == null ? "–" : kWh(p.stored_wh)}</td><td class="r">${kWh(p.loss_wh)}</td><td class="r"><strong>${pct1(p.eff_pct)}</strong></td></tr>`)}
+      ${e.counter && html`<tr><td>Gesamtzähler des Geräts<div class="muted">seit Inbetriebnahme, ohne Ladestand-Korrektur</div></td><td class="r">${kWh(e.counter.charge_wh)}</td>
+        <td class="r">${kWh(e.counter.discharge_wh)}</td><td class="r">–</td><td class="r">${kWh(e.counter.charge_wh - e.counter.discharge_wh)}</td><td class="r"><strong>${pct1(e.counter.eff_pct)}</strong></td></tr>`}
+    </tbody></table></div>
+    <div class="muted">Entladene ÷ geladene Energie, gemessen an der Speicherleistung des Geräts. Was am Ende des Zeitraums noch mehr
+      oder weniger im Speicher ist als am Anfang, wird über den Ladestand × Kapazität${e.capacity_wh ? ` (${kWh(e.capacity_wh)})` : " (unter Bearbeiten → Speicherkapazität eintragen)"} herausgerechnet.
+      Die Verluste enthalten Lade-/Entladeverluste, Eigenverbrauch des Speichers (BMS, Standby) und Messabweichungen. Bei Hybrid-Wechselrichtern
+      wird die Speicherleistung meist auf der DC-Seite gemessen – die Wandlungsverluste des Wechselrichters sind dann nicht enthalten.</div></details>`;
+};
 const ocppUrl = (id) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ocpp/${encodeURIComponent((id || "").trim()) || "<Ladepunkt-ID>"}`;
 const protoText = (c) => c.protocol === "ocpp" ? "OCPP 1.6J / 2.0.1" : c.protocol_label ? `${c.protocol_label}${c.port ? `, Port ${c.port}` : ""}` : c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`;
 // Andere Verbindungsarten für dasselbe Gerät (aus dem Katalog)
