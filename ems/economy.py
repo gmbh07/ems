@@ -639,6 +639,8 @@ def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: da
         k = m.isoformat()
         o = oem.get(k)
         meas = buckets.get(m.strftime("%Y-%m"), {}).get("grid_export")
+        # Einspeisung an Energiegemeinschaften kauft nicht die OeMAG – für den Abgleich abziehen
+        eg_kwh = sum(x.export_kwh for c in cfg.communities for x in c.months if x.month == m.strftime("%Y-%m"))
         if k in actual:
             used, source = actual[k], "manual"
         elif o and o.get("ct") is not None:
@@ -652,6 +654,8 @@ def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: da
                     "oemag": {"ct": o["ct"], "kwh": o["kwh"], "eur": o["eur"], "split": o["split"], "full": o["full"],
                               "refs": o["refs"]} if o else None,
                     "measured_kwh": round(meas / 1000, 1) if meas is not None else None,
+                    "community_kwh": round(eg_kwh, 1),
+                    "rest_kwh": round(meas / 1000 - eg_kwh, 1) if meas is not None else None,
                     "current": m == today.replace(day=1)})
         m = _month_add(m, 1)
     return out[::-1]

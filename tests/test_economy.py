@@ -218,3 +218,16 @@ def test_grid_included_tariff_counts_only_power_saving(db):
     assert fn("grid_import", ts("2026-10-15", 12)) == 30.0
     per, _ = community_effects(cfg, {}, fn, TZ)
     assert per["2026-10"] == pytest.approx(10 * 0.18 - 10 * 0.10)
+
+
+def test_export_months_subtracts_community_export_for_oemag_check():
+    from datetime import date
+    from ems.config import EconomyConfig
+    from ems.economy import export_months
+    cfg = EconomyConfig.model_validate({"communities": [
+        {"name": "EEG A", "from_date": "2025-01-01", "months": [{"month": "2025-03", "export_kwh": 120.0}]},
+        {"name": "BEG B", "from_date": "2025-01-01", "months": [{"month": "2025-03", "export_kwh": 30.0}]}]})
+    rows = export_months(cfg, {"market": [], "oemag": {}, "spot": {}}, None, "Europe/Vienna",
+                         date(2025, 3, 1), date(2025, 3, 20), {"2025-03": {"grid_export": 1_000_000.0}})
+    m = rows[0]
+    assert (m["measured_kwh"], m["community_kwh"], m["rest_kwh"]) == (1000.0, 150.0, 850.0)
