@@ -1385,7 +1385,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         ems._history_import = None
         parts = []
         if mapping:
-            parts.append(f"{res['energy']} Stundenwerte, {res['skipped']} Stunden mit eigenen Werten übersprungen")
+            parts.append(f"{res['energy']} Stundenwerte, {res['skipped']} schon vorhanden und beibehalten")
         if tst is not None:
             parts.append(f"Tarife: {tst['import']} Bezug, {tst['export']} Einspeisung")
         if cst is not None:

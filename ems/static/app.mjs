@@ -621,7 +621,7 @@ function HistoryImport({ onDone }) {
       const communities = Object.entries(comm).filter(([, v]) => v.community.trim()).map(([index, v]) => ({ index: Number(index), community: v.community.trim(), new: v.new }));
       const r = await api("/api/history/import", { method: "POST", body: { token: pv.token, columns: cols.filter(c => c.key), communities, ...opt } });
       const cs = r.communities, ts = r.tariffs;
-      toast(["Importiert", energyUsed.length && `${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} Stunden mit eigenen Werten übersprungen` : ""}`,
+      toast(["Importiert", energyUsed.length && `${r.energy} Stundenwerte${r.skipped ? `, ${r.skipped} schon vorhanden und beibehalten (${impKeys(r.skipped_keys)})` : ""}`,
         ts && `Tarife: ${ts.import} Bezug, ${ts.export} Einspeisung${ts.replaced ? ` (${ts.replaced} vom letzten Import ersetzt)` : ""}`,
         cs && `Gemeinschaften: ${cs.months} Monate neu, ${cs.updated} aktualisiert${cs.skipped ? `, ${cs.skipped} aus Portal/Abrechnung beibehalten` : ""}`].filter(Boolean).join(" · ").replace(" · ", ": "));
       setPv(null); reload(); onDone && onDone();
@@ -665,11 +665,15 @@ function HistoryImport({ onDone }) {
         </tbody></table></div>
         <label class="check"><input type="checkbox" checked=${opt.community_overwrite} onChange=${e => setOpt({ ...opt, community_overwrite: e.target.checked })} /><span>Auch Monate überschreiben, die aus dem Portal, einer Abrechnung oder von Hand stammen <span class="muted small">– nur die kWh, Beträge bleiben</span></span></label>`}
       <div class="row"><button class="primary" disabled=${(!used.length && !commUsed) || dup || !!busy} onClick=${run}>${busy === "import" ? "Importiere …" : "Importieren"}</button><button class="ghost" onClick=${() => setPv(null)}>Abbrechen</button></div></div>`}
-    ${list?.length > 0 && html`<h3 style="margin-top:14px">Bisherige Importe</h3><div class="scroll"><table><thead><tr><th>Datei</th><th>Zeitraum</th><th class="r">Stundenwerte</th><th></th></tr></thead><tbody>
-      ${list.map(i => html`<tr><td>${i.name}<div class="muted small">${new Date(i.ts * 1000).toLocaleString("de-DE")}</div></td><td class="small">${(i.start || "").slice(0, 10)} – ${(i.end || "").slice(0, 10)}</td><td class="r">${i.energy}${i.skipped ? html`<div class="muted small">${i.skipped} übersprungen</div>` : ""}</td>
+    ${list?.length > 0 && html`<h3 style="margin-top:14px">Bisherige Importe</h3><div class="scroll"><table><thead><tr><th>Datei</th><th>Zeitraum</th><th class="r" title="je Stunde und Größe (PV, Verbrauch, Einspeisung, Bezug …) ein Wert">Stundenwerte</th><th></th></tr></thead><tbody>
+      ${list.map(i => html`<tr><td>${i.name}<div class="muted small">${new Date(i.ts * 1000).toLocaleString("de-DE")}</div></td><td class="small">${(i.start || "").slice(0, 10)} – ${(i.end || "").slice(0, 10)}</td><td class="r">${i.energy}${i.skipped ? html`<div class="muted small" title=${i.skipped_keys ? `schon vorhanden und beibehalten: ${impKeys(i.skipped_keys)}` : "schon vorhanden (EMS-Messung oder früherer Import) und beibehalten"}>${i.skipped} schon vorhanden</div>` : ""}
+          ${i.written && html`<div class="muted small">${impKeys(i.written)}</div>`}</td>
         <td class="r"><button class="ghost small" onClick=${() => undo(i)}>Rückgängig</button></td></tr>`)}</tbody></table></div>`}
   </details>`;
 }
+
+const IMP_KEYS = { pv: "PV", home: "Verbrauch", grid_import: "Bezug", grid_export: "Einspeisung", battery_charge: "Speicher +", battery_discharge: "Speicher −" };
+const impKeys = (m) => Object.entries(m || {}).filter(([, n]) => n).map(([k, n]) => `${IMP_KEYS[k] || k} ${nf0.format(n)}`).join(", ");
 
 function Energy({ user }) {
   const [unit, setUnit] = useState("day");

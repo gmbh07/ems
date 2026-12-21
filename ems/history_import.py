@@ -885,7 +885,7 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
         raise ValueError("Keine Spalte zugeordnet")
     cur = db.execute("INSERT INTO imports(ts, name, info) VALUES(?,?,?)", (now, name, "{}"))
     iid = cur.lastrowid
-    stats = {"energy": 0, "skipped": 0, "series": 0, "keys": {}}
+    stats = {"energy": 0, "skipped": 0, "series": 0, "keys": {}, "written": {}, "skipped_keys": {}}
     log = []
     for k, vals in hours.items():
         key = f"site:{k}"
@@ -896,8 +896,9 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
         for ts, wh in vals.items():
             if ts > limit:
                 continue
-            if ts in have and not replace:
+            if ts in have and not replace:                 # schon vorhanden (EMS-Messung oder früherer Import)
                 stats["skipped"] += 1
+                stats["skipped_keys"][k] = stats["skipped_keys"].get(k, 0) + 1
                 continue
             rows.append((key, ts, round(wh, 3)))
             log.append((iid, "energy", key, ts, have.get(ts)))
@@ -906,6 +907,7 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
             db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?) "
                            "ON CONFLICT(key,bucket) DO UPDATE SET wh=excluded.wh", rows)
         stats["energy"] += len(rows)
+        stats["written"][k] = len(rows)
         stats["keys"][k] = round(kwh, 1)
     for key, vals in fine.items():
         if not vals:

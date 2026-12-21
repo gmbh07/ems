@@ -73,6 +73,7 @@ def test_import_hourly_series_quarter_peaks_skip_and_undo():
     assert e[("site:grid_export", h12)] == pytest.approx(12 * 150)
     assert e[("site:grid_import", h3)] == 999                          # nicht überschrieben
     assert res["skipped"] == 1 and res["keys"]["grid_import"] == pytest.approx(19 * 0.6)   # 20 h Nacht − 1 eigene
+    assert res["skipped_keys"] == {"grid_import": 1} and sum(res["written"].values()) == res["energy"]
     # Leistungskurve (5 min) und Viertelstunden-Bezug für die Netzentgelte
     s = db.one("SELECT avg FROM series WHERE key='site:grid' AND ts=?", (h3,))
     assert s["avg"] == pytest.approx(600)                              # 50 Wh in 5 min = 600 W
