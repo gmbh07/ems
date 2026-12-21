@@ -853,14 +853,15 @@ def price_periods(info: dict, mapping: dict[int, dict]) -> dict[str, list[dict]]
     return out
 
 
-def merge_tariffs(plans: list[dict], periods: list[dict], label: str) -> tuple[list[dict], int, int]:
+def merge_tariffs(plans: list[dict], periods: list[dict], label: str, grid_included: bool = False
+                  ) -> tuple[list[dict], int, int]:
     """Zeiträume als manuelle Tarife eintragen. Tarife eines früheren Imports derselben Datei (gleiche Bezeichnung)
     werden ersetzt; andere Tarife bleiben – im Zeitraum eines importierten Tarifs gilt er, weil er später beginnt
     (sonst gilt der von Hand eingetragene)."""
     kept = [p for p in plans if p.get("label") != label]
     removed = len(plans) - len(kept)
-    new = [{"from_date": p["from_date"], "to_date": p["to_date"], "kind": "fixed", "ct": p["ct"], "label": label}
-           for p in periods]
+    new = [{"from_date": p["from_date"], "to_date": p["to_date"], "kind": "fixed", "ct": p["ct"], "label": label,
+            **({"grid_included": True} if grid_included else {})} for p in periods]
     return sorted(kept + new, key=lambda p: p.get("from_date") or ""), len(new), removed
 
 

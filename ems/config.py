@@ -446,6 +446,7 @@ class TariffPlan(BaseModel):
     add_ct: float = Field(0.0, ge=-100, le=100)
     energy_ct: float | None = Field(None, ge=-100, le=300)  # Bezug: davon reiner Energiepreis (für Gemeinschaften)
     grid_auto: bool = False                                 # Bezug: Netzentgelte + Abgaben je kWh automatisch dazu
+    grid_included: bool = False                             # Bezug: Preis enthält Netzentgelte + Abgaben (Gesamtpreis)
 
     @field_validator("from_date")
     @classmethod

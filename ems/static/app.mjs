@@ -597,7 +597,7 @@ function HistoryImport({ onDone }) {
   const [pv, setPv] = useState(null);          // Vorschau
   const [cols, setCols] = useState([]);
   const [comm, setComm] = useState({});        // Spalte → { community, new }
-  const [opt, setOpt] = useState({ replace: false, end_stamp: false, community_overwrite: false });
+  const [opt, setOpt] = useState({ replace: false, end_stamp: false, community_overwrite: false, grid_included: true });
   const [busy, setBusy] = useState("");
   const [list, reload] = usePoll(() => api("/api/history/imports"), 0);
   const pick = async (e) => {
@@ -651,6 +651,7 @@ function HistoryImport({ onDone }) {
       ${dup && html`<div class="alert warn">Jede Größe nur einer Spalte zuordnen.</div>`}
       ${pv.columns.some(c => c.derived) && html`<p class="muted small">„berechnet“: gesamte Menge laut Zähler; vor dem Beitritt zu einer Energiegemeinschaft bzw. wo die Gesamtreihe fehlt, aus „ins Netz“ + Anteile der Gemeinschaften. Die Einzelreihen nicht zusätzlich übernehmen, sonst zählt die Energie doppelt.</p>`}
       ${used.some(isPrice) && html`<p class="muted small">Preisspalten (brutto, je kWh) werden als Tarife eingetragen – je Zeitraum mit gleichem Preis ein manueller Tarif unter Wirtschaftlichkeit → Tarife bzw. Einspeisevergütung, Bezeichnung „Import: Dateiname“. Ein erneuter Import derselben Datei ersetzt diese Tarife; „Rückgängig“ entfernt nur die Energiewerte, die Tarife bleiben. Leere Zellen = kein Preis.</p>`}
+      ${used.includes("price_import") && html`<label class="check"><input type="checkbox" checked=${opt.grid_included} onChange=${e => setOpt({ ...opt, grid_included: e.target.checked })} /><span>Bezugspreise sind Gesamtpreise mit Netzentgelten und Abgaben <span class="muted small">– wie auf der Stromrechnung je kWh; dann wird die Netzentgelt-Ersparnis nicht doppelt gezählt. Abhaken, wenn die Spalte nur den Energiepreis enthält.</span></span></label>`}
       ${!used.includes("home") && used.includes("pv") && html`<p class="muted small">Ohne Verbrauchsspalte wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet.</p>`}
       <label class="check"><input type="checkbox" checked=${opt.replace} onChange=${e => setOpt({ ...opt, replace: e.target.checked })} /><span>Auch Stunden überschreiben, die das EMS selbst gemessen hat <span class="muted small">– sonst nur Lücken füllen</span></span></label>
       ${!pv.has_end && html`<label class="check"><input type="checkbox" checked=${opt.end_stamp} onChange=${e => setOpt({ ...opt, end_stamp: e.target.checked })} /><span>Zeitstempel ist das Ende des Intervalls</span></label>`}
@@ -2596,7 +2597,8 @@ function PlanEditor({ dir, list, onChange }) {
         ${p.kind === "url" && html`${cell("Link", html`<input aria-label="Link" style="min-width:22em" placeholder="https://…" value=${p.url || ""} onInput=${e => upd(i, { url: e.target.value })} />`)}
           ${cell("Suchtext vor dem Preis", html`<input aria-label="Suchtext" placeholder="z. B. Energiepreis" value=${p.anchor || ""} onInput=${e => upd(i, { anchor: e.target.value || null })} />`)}`}
         ${(p.kind === "spot" || p.kind === "url") && html`${cell("Faktor", n(i, "factor", { "aria-label": "Faktor" }))}${cell("Aufschlag ct/kWh", n(i, "add_ct", { "aria-label": "Aufschlag" }))}`}
-        ${dir === "import" && p.kind !== "prices" && html`<label class="check small" title="Netznutzung (mit Nieder-Arbeitspreis in SNAP/WiNAP), Netzverlust, Abgaben und USt. je Stunde aus Regelung → Netzentgelte"><input type="checkbox" checked=${!!p.grid_auto} onChange=${e => upd(i, { grid_auto: e.target.checked })} /><span>+ Netzentgelte & Abgaben automatisch</span></label>`}
+        ${dir === "import" && p.kind !== "prices" && html`<label class="check small" title="Netznutzung (mit Nieder-Arbeitspreis in SNAP/WiNAP), Netzverlust, Abgaben und USt. je Stunde aus Regelung → Netzentgelte"><input type="checkbox" checked=${!!p.grid_auto} onChange=${e => upd(i, { grid_auto: e.target.checked, ...(e.target.checked ? { grid_included: false } : {}) })} /><span>+ Netzentgelte & Abgaben automatisch</span></label>
+          <label class="check small" title="Gesamtpreis je kWh wie auf der Rechnung: Energie, Netznutzung, Netzverlust, Abgaben und USt. Die Netzentgelt-Ersparnis wird dann nicht noch einmal dazugezählt, nur der Leistungsanteil."><input type="checkbox" checked=${!!p.grid_included} onChange=${e => upd(i, { grid_included: e.target.checked, ...(e.target.checked ? { grid_auto: false } : {}) })} /><span>Preis enthält Netzentgelte & Abgaben</span></label>`}
         ${dir === "import" && p.kind !== "prices" && cell("davon Energiepreis ct/kWh", n(i, "energy_ct", { "aria-label": "Energiepreis", nullable: true, placeholder: "optional" }))}
         <span class="muted small">${p.kind === "market" ? "Quartalswert wird automatisch abgerufen; je Monat unter Einspeisevergütung korrigierbar."
           : p.kind === "spot" ? "Stundenpreise werden automatisch geladen: Preis = Börse × Faktor + Aufschlag (z. B. Faktor 1,2 für 20 % USt.)."

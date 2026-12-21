@@ -365,6 +365,14 @@ def test_merge_tariffs_replaces_previous_import():
     assert [(p["label"], p["ct"]) for p in plans] == [("Mein Tarif", 20.0), ("Import: a.csv", 18.5)]
 
 
+def test_merge_tariffs_marks_grid_included():
+    plans, n, _ = hi.merge_tariffs([], [{"from_date": "2020-01-01", "to_date": "2020-12-31", "ct": 21.0}],
+                                   "Import: b.csv", grid_included=True)
+    assert n == 1 and plans[0]["grid_included"] is True
+    plans, _, _ = hi.merge_tariffs([], [{"from_date": "2020-01-01", "to_date": "2020-12-31", "ct": 21.0}], "Import: b.csv")
+    assert not plans[0].get("grid_included")
+
+
 def test_costs_without_consumption_value():
     from ems.prices import costs
     price = lambda key, ts: 20.0 if key == "grid_import" else 5.0

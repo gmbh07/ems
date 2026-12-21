@@ -1365,7 +1365,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                 for key, periods in hi.price_periods(info, prices).items():
                     field = "import_tariffs" if key == "price_import" else "export_tariffs"
                     plans, n, removed = hi.merge_tariffs(
-                        [p.model_dump() for p in getattr(ems.cfg.economy, field)], periods, label)
+                        [p.model_dump() for p in getattr(ems.cfg.economy, field)], periods, label,
+                        key == "price_import" and bool(body.get("grid_included")))
                     changes[field] = plans
                     tst["import" if key == "price_import" else "export"] = n
                     tst["replaced"] += removed

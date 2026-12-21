@@ -180,7 +180,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
         d = datetime.fromtimestamp(t, tz).date()
         p = active_plan(cfg.import_tariffs, d)
         if p is not None and p.kind != "prices":
-            return (grid(t) or 0.0) if (p.grid_auto and grid) else 0.0
+            return (grid(t) or 0.0) if ((p.grid_auto or p.grid_included) and grid) else 0.0
         return (price_grid(t) or 0.0) if price_grid else 0.0
     fn.missing = missing
     fn.grid_part = grid_part
@@ -436,7 +436,18 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
             gf_months = gridfees.months(m0, today)
         except Exception:                                   # noqa: BLE001 – fehlende Daten nicht fatal
             gf_months = []
+        unclear = set()
         for g in gf_months:
+            # Bezugstarif ist ein Gesamtpreis (Netzentgelte enthalten): die arbeitsabhängige Ersparnis steckt schon in
+            # „Ersparnis Eigenverbrauch“ – nur der Leistungsanteil kommt dazu (sonst doppelt gezählt)
+            ip = active_plan(cfg.import_tariffs, date.fromisoformat(g["month"] + "-15"))
+            if ip is not None and ip.grid_included and not g.get("included"):
+                g["saving_extra_eur"] = g["saving_power_eur"]
+                g["included"] = True
+                g["included_by"] = "tariff"
+            elif ip is not None and not g.get("included") and not ip.grid_auto and ip.kind != "prices" \
+                    and g["saving_extra_eur"] > 1:
+                unclear.add(ip.label or ip.from_date)
             measured[g["month"]] = measured.get(g["month"], 0.0) + g["saving_extra_eur"]
             measured_total += g["saving_extra_eur"]
 
@@ -454,6 +465,11 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
             hints.append(f"Bezugstarif {p.label or p.from_date}: Netzentgelte werden automatisch addiert, der Aufschlag "
                          f"von {p.add_ct:.2f} ct/kWh wohl zusätzlich – enthält er noch Netzentgelte, auf den "
                          "Händleraufschlag reduzieren.")
+    if gridfees is not None and gf_months and unclear:
+        names = sorted(unclear)
+        hints.append(f"Bezugstarif {', '.join(names[:3])}{' …' if len(names) > 3 else ''}: Die Netzentgelt-Ersparnis wird "
+                     "zusätzlich zum Tarifpreis gezählt. Ist der Preis ein Gesamtpreis mit Netzentgelten und Abgaben, "
+                     "beim Tarif „Preis enthält Netzentgelte“ anhaken – sonst ist der Vorteil doppelt gezählt.")
     if cfg.expected_benefit is not None:
         rate, basis = float(cfg.expected_benefit), "manuell eingetragen"
     elif data_start is not None:

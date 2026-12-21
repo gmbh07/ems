@@ -184,3 +184,37 @@ def test_feed_in_income_grid_and_communities():
     # Februar: 50 von 200 kWh an die Gemeinschaft → Tarif-Erlös 16 × 0,75 = 12, Gemeinschaft 5
     assert (f["total"], f["grid"], f["communities"], f["kwh"], f["community_kwh"]) == (25.0, 20.0, 5.0, 300.0, 50.0)
     assert f["avg_ct"] == round(100 * 25 / 300, 2)
+
+
+def test_grid_included_tariff_counts_only_power_saving(db):
+    """Gesamtpreis mit Netzentgelten: die arbeitsabhängige Netzentgelt-Ersparnis nicht doppelt zählen."""
+    from ems.config import EnergyCommunity, CommunityMonth, TariffPlan
+    from ems.economy import community_effects, tariff_price
+
+    class Fees:
+        def months(self, first, last):
+            return [{"month": m, "saving_extra_eur": 10.0, "saving_power_eur": 2.0, "included": False}
+                    for m in ("2026-10", "2026-11")]
+
+        def kwh_ct(self, t):
+            return 12.0
+    base = [Investment(date="2025-12-01", label="PV", category="pv", amount=8000)]
+    now = ts("2026-12-17", 13)
+    plan = TariffPlan(from_date="2020-01-01", kind="fixed", ct=30.0, label="Rechnung")
+    cfg = EconomyConfig(investments=base, export_prices=FEED, import_tariffs=[plan])
+    r0 = calculate(db, cfg, price, TZ, now)
+    r1 = calculate(db, cfg, price, TZ, now, Fees())
+    assert r1["measured_benefit"] == pytest.approx(r0["measured_benefit"] + 20, abs=0.01)
+    assert any("Preis enthält Netzentgelte" in h for h in r1["hints"])
+    plan.grid_included = True
+    r2 = calculate(db, cfg, price, TZ, now, Fees())
+    assert r2["measured_benefit"] == pytest.approx(r0["measured_benefit"] + 4, abs=0.01)   # nur Leistungsanteil
+    assert not any("Preis enthält Netzentgelte" in h for h in r2["hints"])
+    assert r2["grid_fees"][0]["included_by"] == "tariff"
+    # Bezug aus der Gemeinschaft ersetzt nur den Energieanteil (Gesamtpreis − Netzentgelte)
+    cfg.communities = [EnergyCommunity(name="EEG", kind="eeg_regional", from_date="2026-01-01", import_ct=10.0,
+                                       months=[CommunityMonth(month="2026-10", import_kwh=10.0)])]
+    fn = tariff_price(cfg, price, TZ, None, Fees().kwh_ct)
+    assert fn("grid_import", ts("2026-10-15", 12)) == 30.0
+    per, _ = community_effects(cfg, {}, fn, TZ)
+    assert per["2026-10"] == pytest.approx(10 * 0.18 - 10 * 0.10)
