@@ -2633,7 +2633,7 @@ function OemagStatements({ reload }) {
     try { await api(`/api/economy/oemag/${encodeURIComponent(n)}`, { method: "DELETE" }); load(); reload(); } catch (err) { toast(err.message, true); } };
   const dd = (s) => s ? s.split("-").reverse().join(".") : "";
   return html`<h3 class="small" style="margin-top:12px">OeMAG-Gutschriften</h3>
-    <p class="muted small" style="margin:2px 0 6px">Die Gutschriften der OeMAG (PDF aus der E-Mail „Einspeiseentgelt Nr. …“) einlesen – mehrere auf einmal möglich. Je Monat gilt dann der tatsächlich ausbezahlte Tarif statt des gerechneten. Übernommen werden nur Beleg-Nr., Zeitraum, kWh, Tarif und Betrag; die PDF wird nicht gespeichert.</p>
+    <p class="muted small" style="margin:2px 0 6px">Die Gutschriften der OeMAG (PDF aus der E-Mail „Einspeiseentgelt Nr. …“) einlesen – mehrere auf einmal möglich. Je Monat gilt dann der tatsächlich ausbezahlte Tarif statt des gerechneten. Übernommen werden nur Beleg-Nr., Zeitraum, kWh, Tarif und Betrag; die PDF wird hier nicht gespeichert – zum Aufbewahren im Belegarchiv unter <a href="#/economy-documents">Belege</a> einlesen.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${busy} onChange=${pick} />${busy ? "Lese …" : "OeMAG-Gutschriften (PDF) einlesen …"}</label>
       ${list?.length > 0 && html`<button class="ghost small" onClick=${() => setOpen(!open)}>${open ? "Liste ausblenden" : `${list.length} Gutschrift${list.length > 1 ? "en" : ""} · ${nf0.format(list.reduce((a, x) => a + x.kwh, 0))} kWh · ${nf2.format(list.reduce((a, x) => a + (x.total_eur || 0), 0))} €`}</button>`}</div>
     ${open && list?.length > 0 && html`<div class="scroll"><table><thead><tr><th>Beleg-Nr.</th><th>Zeitraum</th><th class="r">kWh</th><th class="r">Tarif ct/kWh</th><th class="r">Gutschrift €</th><th></th></tr></thead><tbody>
@@ -2951,7 +2951,7 @@ function ZeroCard({ s, cur = "€", admin = false }) {
 
 // Wirtschaftlichkeit: Unterpunkte wie bei der Regelung (Übersicht, Investitionen, Tarife, Einspeisevergütung, Gemeinschaften)
 const ECO_TABS = [["economy", "Übersicht", false], ["economy-invest", "Investitionen", true], ["economy-tariffs", "Tarife", true],
-  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false]];
+  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false], ["economy-documents", "Belege", true]];
 const EcoTabs = ({ active, admin }) => html`<${SubTabs} tabs=${ECO_TABS.filter(t => admin || !t[2])} active=${active} label="Wirtschaftlichkeit" />`;
 function useEconomy(user, withCalc = true) {
   const admin = user.role === "admin";
@@ -3039,6 +3039,84 @@ function EconomyCommunities({ user }) {
     ${admin && s && e && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
     <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
     ${!admin && e && !(e.communities || []).length && html`<div class="card"><p class="muted">Keine Energiegemeinschaft eingetragen.</p></div>`}`;
+}
+
+// Belege: Stromrechnungen (Energie Steiermark) und OeMAG-Gutschriften einlesen, übernehmen und archivieren
+function EconomyDocuments({ user }) {
+  const admin = user.role === "admin";
+  const [list, load] = usePoll(() => api("/api/documents"), 0);
+  const [busy, setBusy] = useState(null);
+  const [log, setLog] = useState([]);
+  const [open, setOpen] = useState({});
+  const dd = (x) => x ? x.split("-").reverse().join(".") : "";
+  const ct = (v) => `${nf2.format(v)} ct`;
+  const pick = async (ev) => {
+    const files = [...(ev.target.files || [])]; ev.target.value = "";
+    if (!files.length) return;
+    const out = [];
+    for (const [i, f] of files.entries()) {
+      setBusy(`Lese ${i + 1} von ${files.length} …`);
+      try {
+        const r = await fetch("/api/documents", { method: "POST", body: f, credentials: "same-origin",
+          headers: { "Content-Type": "application/pdf", "X-Requested-With": "ems", "X-Filename": encodeURIComponent(f.name) } });
+        const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
+        out.push({ name: f.name, ...j });
+      } catch (err) { out.push({ name: f.name, error: err.message }); }
+    }
+    setBusy(null); setLog(out); load();
+    const ok = out.filter(x => !x.error && !x.duplicate).length, dup = out.filter(x => x.duplicate).length, bad = out.filter(x => x.error).length;
+    toast([ok && `${ok} Beleg${ok > 1 ? "e" : ""} eingelesen`, dup && `${dup} schon im Archiv`, bad && `${bad} nicht erkannt`].filter(Boolean).join(" · ") || "Nichts eingelesen", bad > 0 && !ok);
+  };
+  const applyAll = async () => {
+    if (!confirm("Die Preise aller archivierten Stromrechnungen erneut als Tarife übernehmen? Tarife aus Tarifdateien werden in den Rechnungszeiträumen ersetzt, von Hand eingetragene Tarife bleiben.")) return;
+    setBusy("Übernehme …");
+    try { const r = await api("/api/documents/apply", { method: "POST" }); toast(`${r.documents} Rechnungen übernommen (${r.import} Bezugs-, ${r.export} Einspeisezeiträume)`); }
+    catch (err) { toast(err.message, true); } finally { setBusy(null); }
+  };
+  const del = async (d) => {
+    const what = d.kind === "oemag" ? "Die Gutschrift wird auch aus der Einspeisevergütung entfernt." : "Die aus der Rechnung übernommenen Tarife werden für ihren Zeitraum ebenfalls entfernt.";
+    if (!confirm(`Beleg ${d.number || d.filename} aus dem Archiv löschen? ${what}`)) return;
+    try { await api(`/api/documents/${d.id}`, { method: "DELETE" }); load(); } catch (err) { toast(err.message, true); }
+  };
+  const summary = (d) => {
+    if (d.kind === "estmk") {
+      const imp = d.info.import || [], exp = d.info.export || [];
+      if (!imp.length && !exp.length) return html`<span class="muted">keine Preiszeilen</span>`;
+      const r = (l) => { const v = l.map(x => x.ct); const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? ct(lo) : `${ct(lo)} – ${ct(hi)}`; };
+      return [imp.length && `Bezug ${r(imp)}`, exp.length && `Einspeisung ${r(exp)}`].filter(Boolean).join(" · ");
+    }
+    return `${nf0.format(d.info.kwh || 0)} kWh · ${(d.info.ct || []).map(ct).join(" / ")}`;
+  };
+  const years = [];
+  for (const d of list || []) { const y = d.year || "ohne Datum"; let g = years.find(x => x.y === y); if (!g) years.push(g = { y, docs: [] }); g.docs.push(d); }
+  const yearOpen = (y, i) => open[y] ?? i === 0;
+  return html`<h1>Belege</h1><${EcoTabs} active="economy-documents" admin=${admin} />
+    <div class="card"><h2>Belege einlesen</h2>
+      <p class="muted small">Stromrechnungen der Energie Steiermark und Gutschriften der OeMAG als PDF – mehrere auf einmal möglich. Erkannt wird die Art des Belegs am Inhalt.</p>
+      <ul class="small" style="margin:6px 0 10px 18px">
+        <li><strong>Stromrechnung:</strong> je Tag der Gesamtpreis für Netzbezug (Energiepreis + Netznutzung + Netzverlust + Abgaben, inkl. USt.) als Bezugstarif mit „Preis enthält Netzentgelte & Abgaben“; eine Einspeisegutschrift auf der Rechnung als Einspeisetarif. Grundgebühr, Pauschalen, Boni und Stromkostenzuschuss zählen nicht. Im Zeitraum der Rechnung ersetzt sie Tarife aus Tarifdateien und früheren Rechnungen, von Hand eingetragene Tarife bleiben.</li>
+        <li><strong>OeMAG-Gutschrift:</strong> ausbezahlter Tarif und kWh je Monat (wie unter <a href="#/economy-feedin">Einspeisevergütung</a>).</li></ul>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="btn primary" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${!!busy} onChange=${pick} />${busy || "Belege (PDF) auswählen …"}</label>
+        ${(list || []).some(d => d.kind === "estmk") && html`<button class="ghost" disabled=${!!busy} onClick=${applyAll} title="z. B. nachdem Tarife von Hand geändert oder eine Tarifdatei importiert wurde">Alle Rechnungen erneut übernehmen</button>`}</div>
+      ${log.length > 0 && html`<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Datei</th><th>Ergebnis</th></tr></thead><tbody>
+        ${log.map(x => html`<tr><td class="small">${x.name}</td><td class="small">${x.error ? html`<span style="color:var(--critical-text)">✗ ${x.error}</span>`
+          : x.duplicate ? html`<span class="muted">schon im Archiv${x.number ? ` (Nr. ${x.number})` : ""}</span>`
+          : html`✓ ${x.kind === "oemag" ? "OeMAG-Gutschrift" : "Stromrechnung"} ${x.number || ""} · ${dd(x.period_from)} – ${dd(x.period_to)}${x.replaced ? " · ersetzt den bisherigen Beleg" : ""}${x.applied?.import != null ? ` · übernommen: ${[x.applied.import && `${x.applied.import} Bezugspreis${x.applied.import > 1 ? "e" : ""}`, x.applied.export && `${x.applied.export} Einspeisepreis${x.applied.export > 1 ? "e" : ""}`].filter(Boolean).join(", ") || "keine Preise"}` : ""}`}</td></tr>`)}
+      </tbody></table></div>`}</div>
+    <div class="card"><h2>Belegarchiv</h2>
+      <p class="muted small">Alle eingelesenen Belege als PDF, je Jahr nach Abrechnungszeitraum (Beginn). Die Dateien liegen in der Datenbank des EMS und sind in der Datensicherung enthalten, nicht aber im Analyse-Export.</p>
+      ${!list ? html`<p class="muted">Lade …</p>` : !list.length ? html`<p class="muted">Noch keine Belege.</p>` : years.map((g, i) => html`
+        <details open=${yearOpen(g.y, i)} onToggle=${e => setOpen(o => ({ ...o, [g.y]: e.target.open }))} style="margin-top:8px">
+          <summary><strong>${g.y}</strong> <span class="muted small">· ${g.docs.length} Beleg${g.docs.length > 1 ? "e" : ""}${g.docs.some(d => d.kind === "estmk") ? ` · Rechnungen ${money(g.docs.filter(d => d.kind === "estmk").reduce((a, d) => a + (d.total_eur || 0), 0), "€")}` : ""}${g.docs.some(d => d.kind === "oemag") ? ` · Gutschriften ${money(g.docs.filter(d => d.kind === "oemag").reduce((a, d) => a + (d.total_eur || 0), 0), "€")}` : ""}</span></summary>
+          <div class="scroll"><table><thead><tr><th>Abrechnungszeitraum</th><th>Art</th><th>Nr.</th><th>Datum</th><th class="r">Betrag</th><th>Übernommen</th><th></th></tr></thead><tbody>
+          ${g.docs.map(d => html`<tr><td class="small">${dd(d.period_from)} – ${dd(d.period_to)}</td><td class="small">${d.kind === "oemag" ? "OeMAG-Gutschrift" : "Stromrechnung"}<div class="muted">${d.title || ""}</div></td>
+            <td class="small">${d.number || "–"}</td><td class="small">${dd(d.issued)}</td><td class="r small">${d.total_eur != null ? money(d.total_eur, "€") : "–"}</td>
+            <td class="small">${summary(d)}</td>
+            <td class="r"><div class="row" style="gap:4px;flex-wrap:nowrap;justify-content:flex-end"><a class="btn ghost small" href=${`/api/documents/${d.id}/file`} target="_blank" rel="noopener" title=${d.filename}>Öffnen</a>
+              <a class="btn ghost small" href=${`/api/documents/${d.id}/file?download=true`} download=${d.filename}>Laden</a>
+              <button class="ghost small" aria-label=${`Beleg ${d.number || d.filename} löschen`} onClick=${() => del(d)}>Löschen</button></div></td></tr>`)}
+          </tbody></table></div></details>`)}</div>`;
 }
 
 // Tarifseite mit mehreren Preisen: alle gefundenen Preise anzeigen, der Anwender wählt seinen Tarif
@@ -3343,6 +3421,13 @@ function UpdateCard() {
   </div>`;
 }
 
+// System: Unterpunkte
+const SYS_TABS = [["system", "Allgemein"], ["system-update", "Update"], ["colors", "Farben"]];
+const SysTabs = ({ active }) => html`<${SubTabs} tabs=${SYS_TABS} active=${active} label="System" />`;
+function SystemUpdate() {
+  return html`<h1>Update</h1><${SysTabs} active="system-update" /><${UpdateCard} />`;
+}
+
 function System({ onDemo }) {
   const [sys, reloadSys] = usePoll(() => api("/api/system"), 5000);
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
@@ -3356,14 +3441,14 @@ function System({ onDemo }) {
   };
   const newKey = async () => { if (sys.api_key && !confirm("Neuen API-Key erzeugen? Der alte wird ungültig.")) return; await api("/api/system/api_key", { method: "POST" }); setShowKey(true); reloadSys(); reload(); };
   const days = Math.floor(sys.uptime_s / 86400), hrs = Math.floor(sys.uptime_s % 86400 / 3600);
-  return html`<h1>System</h1>
+  return html`<h1>System</h1><${SysTabs} active="system" />
     <div class="grid g2">
       <div class="card"><h2>Status</h2><dl class="kv"><dt>Version</dt><dd>${sys.version}</dd><dt>Laufzeit</dt><dd>${days} Tage, ${hrs} Std.</dd>
         <dt>Geräte aktiv</dt><dd>${sys.devices}</dd><dt>Regelzyklus</dt><dd>${nf1.format(sys.cycle_ms)} ms</dd><dt>Datenbank</dt><dd>${nf1.format(sys.database_size / 1048576)} MB</dd></dl>
         <p style="margin-top:14px"><a class="btn" href="/api/system/backup" download>Datensicherung herunterladen</a></p>
         <p class="muted small">Enthält Geräte, Einstellungen, Benutzer und die komplette Statistik – auch Zugangsdaten, daher nicht weitergeben.</p>
         <h3 style="margin-top:14px">Datenbank für Analyse exportieren</h3>
-        <p class="muted small">Zum Weitergeben, etwa zur Fehlersuche: alle Energie-, Preis-, Import-, Gemeinschafts- und Gutschriftsdaten sowie Einstellungen und Geräte – <strong>ohne</strong> Passwörter, Sitzungen, Tokens, API-Schlüssel, Cookies und Zugangs-E-Mails. Benutzernamen werden ersetzt. Gzip-komprimiert.</p>
+        <p class="muted small">Zum Weitergeben, etwa zur Fehlersuche: alle Energie-, Preis-, Import-, Gemeinschafts- und Gutschriftsdaten sowie Einstellungen und Geräte – <strong>ohne</strong> Passwörter, Sitzungen, Tokens, API-Schlüssel, Cookies und Zugangs-E-Mails. Benutzernamen werden ersetzt, das Belegarchiv (PDFs) ist nicht enthalten. Gzip-komprimiert.</p>
         <div class="row"><a class="btn" href="/api/system/dbexport" download>Analyse-Export herunterladen</a>
           <a class="btn ghost" href="/api/system/dbexport?series=false" download title="ohne 5-Minuten-Verläufe – deutlich kleiner; Energie je Stunde bleibt vollständig">ohne Verläufe (kleiner)</a></div></div>
       <div class="card"><h2>Demo-Modus</h2><p>${sys.demo ? "Der Demo-Modus ist aktiv: ein eingebauter Simulator stellt eine Beispielanlage mit PV, Speicher, Wallbox, Heizstab und Unterzähler bereit." : "Der Demo-Modus ist aus."}</p>
@@ -3371,7 +3456,6 @@ function System({ onDemo }) {
       <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small">Für Vorgaben per REST (z. B. Direktvermarkter, Home Assistant): Header <code>X-API-Key</code>. Dokumentation: <a href="/api/docs" target="_blank">/api/docs</a></p>
         <div class="row"><input readonly value=${sys.api_key ? (showKey ? sys.api_key : "••••••••••••••••") : "kein Schlüssel"} style="max-width:320px" aria-label="API-Key" />
           ${sys.api_key && html`<button onClick=${() => setShowKey(!showKey)}>${showKey ? "Verbergen" : "Anzeigen"}</button>`}<button onClick=${newKey}>Neu erzeugen</button></div></div>
-      <${UpdateCard} />
       <${SettingsCard} section="system" data=${s.system} onSaved=${reload} />
       <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${() => { reload(); setTimeout(reloadSys, 1500); }}>
         <span class="muted small">${!sys.mqtt.enabled ? "" : sys.mqtt.connected ? `✓ verbunden${s.mqtt.ha_discovery ? ` · ${sys.mqtt.ha_entities} Entitäten in Home Assistant` : ""}` : `✗ nicht verbunden${sys.mqtt.error ? ": " + sys.mqtt.error : ""}`}</span>
@@ -3426,7 +3510,7 @@ function Colors({ onDemo }) {
   const set1 = (k, v) => { const n = { ...d }; if (!v || v.toLowerCase() === std(k).toLowerCase()) delete n[k]; else n[k] = v.toLowerCase(); setD(n); };
   const bar = (keys) => html`<div class="colorbar">${keys.map(([k, n]) => html`<div style=${`background:${cur(k)}`} title=${n}></div>`)}</div>
     <div class="legend">${keys.map(([k, n]) => html`<span><i class="key" style=${`background:${cur(k)}`}></i>${n}</span>`)}</div>`;
-  return html`<h1>Farben</h1>
+  return html`<h1>Farben</h1><${SysTabs} active="colors" />
     <p class="muted">Farben der Datenpunkte in Übersicht, Energie, Verlauf und Energiefluss. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
     <div class="grid g2">
       <div class="card"><h2>Datenpunkte</h2>
@@ -3918,12 +4002,13 @@ const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["energy-compare", "Vergleich & Analyse", "⇋", EnergyCompare, false, "energy"], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
   ["economy-invest", "Investitionen", "⊕", EconomyInvest, true, "economy"], ["economy-tariffs", "Tarife", "%", EconomyTariffs, true, "economy"],
   ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
+  ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
   ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
-  ["colors", "Farben", "◐", Colors, true, "system"],
+  ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 
 function App() {

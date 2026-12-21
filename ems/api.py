@@ -1161,6 +1161,125 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(404, "Gutschrift nicht gefunden")
         return {"ok": True}
 
+    # ------------------------------------------------------------------ Belege (Rechnungen, Gutschriften) + Archiv
+    async def _apply_estmk(periods_import: list, periods_export: list) -> dict:
+        """Preise einer Stromrechnung als Tarife in die Wirtschaftlichkeit übernehmen."""
+        from . import estmk
+        eco = ems.cfg.economy.model_dump()
+        eco["import_tariffs"] = estmk.merge(eco.get("import_tariffs") or [], periods_import, True)
+        eco["export_tariffs"] = estmk.merge(eco.get("export_tariffs") or [], periods_export, False)
+        model = type(ems.cfg.economy).model_validate(eco)
+        await ems.set_settings("economy", model.model_dump())
+        return {"import": len(periods_import), "export": len(periods_export)}
+
+    def _doc_text(data: bytes) -> tuple[str, dict]:
+        """PDF → (Art, Auswertung). Unterstützt: Stromrechnung Energie Steiermark, Gutschrift OeMAG."""
+        from . import estmk, oemag
+        from .eginvoice import pdf_text
+        text = estmk.pdf_text(data)
+        if estmk.is_estmk(text):
+            return "estmk", estmk.parse(text)
+        plain = pdf_text(data)
+        if oemag.is_oemag(plain):
+            st = oemag.parse(plain)
+            return "oemag", st
+        raise ValueError("Beleg nicht erkannt – unterstützt werden Stromrechnungen der Energie Steiermark und "
+                         "Gutschriften der OeMAG")
+
+    @app.post("/api/documents", dependencies=[Depends(admin)])
+    async def documents_upload(request: Request, apply: bool = True):
+        """Beleg (PDF im Body) auswerten, Werte übernehmen und im Archiv ablegen."""
+        import asyncio
+        from urllib.parse import unquote
+        from . import documents as docs, oemag
+        data = await request.body()
+        name = unquote(request.headers.get("X-Filename") or "beleg.pdf")[:200] or "beleg.pdf"
+        if not data or len(data) > 10_000_000:
+            raise HTTPException(400, "Bitte eine PDF-Datei bis 10 MB senden")
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, "Das ist keine PDF-Datei")
+        dup = await db.run(docs.by_sha, db, docs.sha(data))
+        if dup:
+            return {"duplicate": True, "id": dup["id"], "kind": dup["kind"], "number": dup["number"],
+                    "period_from": dup["period_from"], "period_to": dup["period_to"]}
+        try:
+            kind, st = await asyncio.to_thread(_doc_text, data)
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(422, str(e))
+        except Exception:
+            raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
+        out: dict = {"kind": kind, "number": st["number"]}
+        if kind == "estmk":
+            meta = {k: st[k] for k in ("number", "title", "period_from", "period_to", "issued", "total_eur")}
+            meta["info"] = {"import": st["import"], "export": st["export"]}
+            if apply and (st["import"] or st["export"]):
+                out["applied"] = await _apply_estmk(st["import"], st["export"])
+        else:
+            lines = st["lines"]
+            meta = {"number": st["number"], "title": "Jahresabrechnung" if st["kind"] == "annual" else "Monatsabrechnung",
+                    "period_from": min(x["from"] for x in lines), "period_to": max(x["to"] for x in lines),
+                    "issued": st.get("issued"), "total_eur": st.get("total_eur"),
+                    "info": {"kwh": round(sum(x["kwh"] for x in lines), 1),
+                             "ct": sorted({x["ct"] for x in lines})}}
+            if apply:
+                out["applied"] = {"new": await db.run(oemag.store, db, st)}
+        did, replaced = await db.run(docs.add, db, data, kind, meta, name)
+        return {**out, "id": did, "replaced": replaced, **{k: v for k, v in meta.items() if k != "info"},
+                "info": meta["info"]}
+
+    @app.get("/api/documents", dependencies=[Depends(admin)])
+    async def documents_list():
+        from . import documents as docs
+        return await db.run(docs.listing, db)
+
+    @app.get("/api/documents/{did}/file", dependencies=[Depends(admin)])
+    async def documents_file(did: int, download: bool = False):
+        from urllib.parse import quote
+        from . import documents as docs
+        f = await db.run(docs.file, db, did)
+        if not f:
+            raise HTTPException(404, "Beleg nicht gefunden")
+        data, name = f
+        disp = "attachment" if download else "inline"
+        return Response(data, media_type="application/pdf",
+                        headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}",
+                                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @app.post("/api/documents/apply", dependencies=[Depends(admin)])
+    async def documents_apply_all():
+        """Alle archivierten Stromrechnungen erneut als Tarife übernehmen (nach Zeitraum, spätere gewinnen)."""
+        from . import documents as docs
+        rows = [r for r in await db.run(docs.listing, db) if r["kind"] == "estmk"]
+        rows.sort(key=lambda r: (r["period_from"] or "", r["issued"] or ""))
+        imp = exp = 0
+        for r in rows:
+            i, e = r["info"].get("import") or [], r["info"].get("export") or []
+            if i or e:
+                res = await _apply_estmk(i, e)
+                imp += res["import"]
+                exp += res["export"]
+        return {"documents": len(rows), "import": imp, "export": exp}
+
+    @app.delete("/api/documents/{did}", dependencies=[Depends(admin)])
+    async def documents_delete(did: int, undo: bool = True):
+        """Beleg aus dem Archiv löschen; mit undo auch die übernommenen Werte (Tarife bzw. Gutschrift)."""
+        from . import documents as docs, estmk, oemag
+        r = await db.run(docs.get, db, did)
+        if not r:
+            raise HTTPException(404, "Beleg nicht gefunden")
+        if undo and r["kind"] == "oemag" and r["number"]:
+            await db.run(oemag.delete, db, r["number"])
+        if undo and r["kind"] == "estmk":
+            eco = ems.cfg.economy.model_dump()
+            mine = lambda p: p.get("label") == estmk.LABEL
+            for field, key in (("import_tariffs", "import"), ("export_tariffs", "export")):
+                ps = r["info"].get(key) or []
+                if ps:
+                    eco[field] = estmk.cut(eco.get(field) or [], ps[0]["from_date"], ps[-1]["to_date"], mine)
+            await ems.set_settings("economy", type(ems.cfg.economy).model_validate(eco).model_dump())
+        await db.run(docs.delete, db, did)
+        return {"ok": True}
+
     # ------------------------------------------------------------------ Strompreise
     @app.get("/api/prices", dependencies=[Depends(viewer)])
     async def get_prices():

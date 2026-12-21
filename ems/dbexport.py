@@ -53,6 +53,8 @@ def sanitize(path: str, config: dict | None = None, series: bool = True) -> dict
             "devices_cleaned": 0, "series": series}
     if "sessions" in tables:
         info["sessions"] = con.execute("DELETE FROM sessions").rowcount
+    if "documents" in tables:                      # Belegarchiv: PDFs mit Namen, Anschrift, Zählpunkten
+        info["documents"] = con.execute("DELETE FROM documents").rowcount
     if "users" in tables:
         rows = con.execute("SELECT id, role FROM users ORDER BY id").fetchall()
         for i, r in enumerate(rows, 1):

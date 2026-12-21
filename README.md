@@ -264,7 +264,7 @@ beim ersten Start in der Datenbank.
 
 ## Update
 
-**In der Oberfläche:** **System → Update**: „Nach Updates suchen“ zeigt den neuesten Stand im Repository,
+**In der Oberfläche:** **System → Update** (eigener Unterpunkt neben *Allgemein* und *Farben*): „Nach Updates suchen“ zeigt den neuesten Stand im Repository,
 „Jetzt aktualisieren“ öffnet ein Fenster mit allen Änderungen, die installiert werden, und startet das Update.
 Das Fenster zeigt den Fortschritt und danach das Ergebnis mit der Liste der Änderungen (bei einer Rückkehr: welche
 Änderungen entfallen). Es bleibt auch über den Neustart des EMS offen, bis es geschlossen wird – so lässt sich das
@@ -452,7 +452,7 @@ für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch
 Ersparnis, Tabelle je Jahr), *Investitionen* (Investitionen, laufende Kosten, Annahmen), *Tarife* (Einspeise- und
 Stromtarife mit Zeitraum), *Einspeisevergütung* (Online-Abruf, OeMAG-Gutschriften, Vergütung je Monat) und
 *Energiegemeinschaften* (Aufteilung je Monat, Gemeinschaften mit Preisen und Monatswerten, EG-Austria/eg.info,
-Zero-Weiterverrechnung). Jeder Unterpunkt speichert für sich; ungespeicherte Änderungen gehen beim Wechseln verloren.
+Zero-Weiterverrechnung) und *Belege* (Belegimport und Belegarchiv, siehe unten). Jeder Unterpunkt speichert für sich; ungespeicherte Änderungen gehen beim Wechseln verloren.
 Unter *Investitionen* die Investitionen mit Datum, Art, Kosten und Förderung eintragen – die Erstanlage
 und jede spätere Erweiterung (Speicher, Wallbox, zweites PV-Feld …) als eigene Zeile; ein Datum in der Zukunft gilt
 als geplante Investition. Dazu laufende Kosten je Jahr, ein Vorteil aus der Zeit vor der Aufzeichnung, optional ein
@@ -473,11 +473,27 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Monat“ zeigt für jeden Monat den gültigen Tarif und den Rechenwert; der **tatsächlich ausbezahlte** Wert lässt sich
   je Monat eintragen (z. B. einmal im Jahr laut Abrechnung) und ersetzt den Rechenwert – die Rechnung läuft
   rückwirkend neu. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
+- **Belege (Belegimport und Belegarchiv):** Unter *Wirtschaftlichkeit → Belege* Stromrechnungen der Energie
+  Steiermark und Gutschriften der OeMAG als PDF einlesen – mehrere auf einmal, die Art wird am Inhalt erkannt.
+  Aus einer **Stromrechnung** (Monats-, Zwischen- oder Jahresabrechnung) entsteht je Tag der Gesamtpreis für Netzbezug:
+  (Energiepreis + Netznutzung Arbeit + Netzverlust + arbeitsabhängige Abgaben) × (1 + USt.). Gestufte Energiepreise
+  werden nach Menge gemittelt; Grundgebühr, Leistungs- und Messpauschalen, Rabatte, Boni und Stromkostenzuschuss zählen
+  nicht, ebenso Netzentgelte für Bezug aus einer Energiegemeinschaft und der Sommer-Niedrigpreis. Die Preise werden als
+  Bezugstarife „Rechnung Energie Steiermark“ mit „Preis enthält Netzentgelte & Abgaben“ eingetragen, eine
+  Einspeisegutschrift auf der Rechnung (steirerSONNE/AgrarStrom Sonne) als Einspeisetarif (Betrag ÷ Menge). Im Zeitraum
+  der Rechnung ersetzen sie Tarife aus Tarifdateien und früheren Rechnungen; von Hand eingetragene Tarife bleiben.
+  „Alle Rechnungen erneut übernehmen“ wendet alle archivierten Rechnungen noch einmal an (z. B. nach dem Import einer
+  Tarifdatei). Eine **OeMAG-Gutschrift** wird wie unter *Einspeisevergütung* übernommen. Jeder Beleg landet im
+  **Belegarchiv** – je Jahr (Beginn des Abrechnungszeitraums), im Jahr nach Abrechnungszeitraum sortiert, mit Öffnen,
+  Herunterladen und Löschen (Löschen nimmt auch die übernommenen Tarife bzw. die Gutschrift zurück). Dieselbe Datei
+  wird nicht doppelt abgelegt, ein erneut zugestellter Beleg mit gleicher Nummer ersetzt den bisherigen. Die PDFs liegen
+  in der Datenbank (in der Datensicherung enthalten, im Analyse-Export nicht).
 - **OeMAG-Gutschriften einlesen:** Unter „OeMAG-Gutschriften“ die PDF-Belege aus den E-Mails „Einspeiseentgelt Nr. …“
   hochladen (mehrere auf einmal, auch Jahresabrechnungen). Je Monat gilt dann der Tarif laut Gutschrift; Zeiträume über
   mehrere Monate werden nach Tagen aufgeteilt (in der Tabelle mit * markiert). Reihenfolge: von Hand eingetragen →
   OeMAG-Gutschrift → Tarif. Neben dem Tarif stehen die kWh laut Gutschrift und die vom EMS gemessene Einspeisung; weichen
-  sie in einem ganzen Monat um mehr als 5 % ab, erscheint ⚠. Gespeichert werden nur Beleg-Nr., Zeiträume, kWh, Tarif
+  sie in einem ganzen Monat um mehr als 5 % ab, erscheint ⚠ (verglichen wird die Messung abzüglich der Einspeisung an
+  Energiegemeinschaften, die nicht über die OeMAG läuft). Gespeichert werden nur Beleg-Nr., Zeiträume, kWh, Tarif
   und Beträge – keine Namen, Anschrift, Zählpunkt oder Bankdaten; die PDF selbst nicht. Dieselbe Gutschrift nochmals
   hochladen ersetzt sie; einzelne lassen sich wieder entfernen.
 - **Energiegemeinschaften (EEG/BEG):** beliebig viele, je mit Mitgliedszeitraum, Preisen wie auf der Abrechnung
