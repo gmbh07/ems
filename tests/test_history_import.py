@@ -173,7 +173,7 @@ def test_grid_operator_long_format_with_mixed_intervals_and_dst(tmp_path):
     assert db.one("SELECT count(*) AS n FROM series WHERE key='site:grid'")["n"] == 300
 
 
-def eda_csv(start_utc, quarters, series, dup=None):
+def eda_csv(start_utc, quarters, series, dup=None, obis_dir=None):
     """Wie der ausführliche Smart-Meter-Export österreichischer Netzbetreiber: je Messreihe (OBIS, Beschreibung,
     Gemeinschaft) eigene Zeilen, Zeitzone MEZ/MESZ je Zeitpunkt, Status gemessen/estimiert, Export-Datum vorne.
     series: [(obis, beschreibung, eeg, wert, ab_viertelstunde)] – erfundene Kennungen."""
@@ -187,11 +187,12 @@ def eda_csv(start_utc, quarters, series, dup=None):
         return d.strftime("%d.%m.%Y %H:%M:%S"), "MESZ" if d.dst() else "MEZ"
 
     for obis, text, eeg, val, first in series:
+        od = (obis_dir or {}).get(obis, "2")
         for q in range(first, quarters):
             a = start_utc + timedelta(minutes=15 * q)
             (va, za), (vb, zb) = loc(a), loc(a + timedelta(minutes=15))
             row = (f'"Test";01.01.2027 10:00:00;12345;AT0000000000000000000000000000001;IME;Einspeisung;'
-                   f"{va};{za};{vb};{zb};1-1:2.9.0 {obis};QH;{text};{eeg};{val};kWh;gemessen;")
+                   f"{va};{za};{vb};{zb};1-1:{od}.9.0 {obis};QH;{text};{eeg};{val};kWh;gemessen;")
             lines.append(row)
             if dup and (obis, eeg, q) == dup:
                 lines.append(row.replace(f";{val};kWh;gemessen;", ";0,500000;kWh;estimiert;"))
@@ -228,6 +229,21 @@ def test_eda_export_with_communities_status_and_dst(tmp_path):
     a, b = datetime(2025, 10, 26, tzinfo=tz).timestamp(), datetime(2025, 10, 27, tzinfo=tz).timestamp()
     day = db.query("SELECT wh FROM energy WHERE key='site:grid_export' AND bucket>=? AND bucket<?", (a, b))
     assert len(day) == 25 and all(r["wh"] == pytest.approx(400) for r in day)
+
+
+def test_eda_import_side_eigendeckung_belongs_to_import():
+    """Bezugszählpunkt: Eigendeckung aus der Gemeinschaft hat die Kennzahl 1-1:2.9.0 G.03, gehört aber zum Bezug."""
+    eeg1 = "AT00000000000000RC0000000000000001"
+    start = datetime(2026, 2, 27, 23, 0, tzinfo=timezone.utc)
+    data = eda_csv(start, 96, [("P.01", "Bezug vom Netz", "", "0,150000", 0),
+                               ("G.01", "Verbrauch lt. Messung (gesamt)", "", "0,200000", 0),
+                               ("G.03", "Bezug von EEG (Eigendeckung)", eeg1, "0,050000", 0)],
+                   obis_dir={"P.01": "1", "G.01": "1", "G.03": "2"})
+    cols = hi.analyse(hi.read_rows(data))["columns"]
+    keys = [c["key"] for c in cols if c["key"]]
+    assert keys == ["grid_import"] and "Netz + Gemeinschaft" in cols[0]["name"]
+    share = [c for c in cols if c.get("community_id")]
+    assert len(share) == 1 and share[0]["community_id"] == eeg1 and share[0]["direction"] == "import"
 
 
 def test_eda_export_without_total_and_spring_dst(tmp_path):

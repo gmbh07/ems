@@ -369,6 +369,19 @@ def _group_columns(names: list[str], raw: list[tuple], skip: set[int]) -> list[i
 _OBIS = re.compile(r"1-1:([12])\.9\.0\s*([PG])\.0*(\d+)")
 
 
+def _eda_direction(label: str, obis: str) -> str:
+    """Richtung einer Messreihe: der Bezug aus der Gemeinschaft („Eigendeckung“) trägt beim Netzbetreiber die
+    Kennzahl 1-1:2.9.0 G.03, gehört aber zum Bezugszählpunkt – die Beschreibung entscheidet, sonst die OBIS-Kennzahl."""
+    t = _norm(label)
+    imp = re.search(r"bezug|verbrauch|eigendeckung|lieferung", t)
+    exp = re.search(r"einspeis|erzeugung|uberschuss|überschuss", t)
+    if imp and not exp:
+        return "1"
+    if exp and not imp:
+        return "2"
+    return obis
+
+
 def _eda_groups(labels: list[str]) -> dict[str, dict[str, list[int]]]:
     """Messreihen nach OBIS-Kennzahl (österreichische Smart-Meter-Daten): je Richtung (1 Bezug, 2 Einspeisung)
     G.01 = gesamt lt. Messung, P.01 = Netz bzw. Lieferant, G.02 ff. = Anteile von Energiegemeinschaften."""
@@ -377,7 +390,7 @@ def _eda_groups(labels: list[str]) -> dict[str, dict[str, list[int]]]:
         m = _OBIS.search(label)
         if not m:
             continue
-        d, kind, num = m.group(1), m.group(2), int(m.group(3))
+        d, kind, num = _eda_direction(label, m.group(1)), m.group(2), int(m.group(3))
         g = out.setdefault(d, {"total": [], "net": [], "shares": [], "all": []})
         g["all"].append(j)
         if kind == "G" and num == 1:
