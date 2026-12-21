@@ -553,6 +553,36 @@ class EnergyCommunity(BaseModel):
         return sorted({m.month: m for m in v}.values(), key=lambda m: m.month)
 
 
+def drop_duplicate_imports(plans: list[TariffPlan]) -> list[TariffPlan]:
+    """Importierte Tarife („Import: …“) weglassen, deren Zeitraum lückenlos von Rechnungs-Tarifen („Rechnung …“)
+    mit gleichem Preis abgedeckt ist – dann stehen nur die Werte aus der Rechnung in der Liste. Ohne passende
+    Rechnung bleibt der importierte bzw. abgerufene Tarif."""
+    from datetime import date, timedelta
+    bills = [p for p in plans if p.kind == "fixed" and p.label.startswith("Rechnung")]
+    if not bills:
+        return plans
+
+    def covered(p: TariffPlan) -> bool:
+        if p.to_date is None:
+            return False
+        day = date.fromisoformat(p.from_date)
+        end = date.fromisoformat(p.to_date)
+        same = sorted((b for b in bills if abs(b.ct - p.ct) < 0.0005 and b.grid_included == p.grid_included),
+                      key=lambda b: b.from_date)
+        for b in same:
+            if date.fromisoformat(b.from_date) > day:
+                break
+            if b.to_date is None:
+                return True
+            day = max(day, date.fromisoformat(b.to_date) + timedelta(days=1))
+            if day > end:
+                return True
+        return day > end
+
+    out = [p for p in plans if not (p.kind == "fixed" and p.label.startswith("Import:") and covered(p))]
+    return plans if len(out) == len(plans) else out
+
+
 class EconomyConfig(BaseModel):
     investments: list[Investment] = Field(default_factory=list)
     # Bezug: Tarife mit Zeitraum; ohne passenden Tarif gelten die Preise aus „Strompreise“
@@ -611,6 +641,8 @@ class EconomyConfig(BaseModel):
 
     @model_validator(mode="after")
     def _kinds(self):
+        self.import_tariffs = drop_duplicate_imports(self.import_tariffs)
+        self.export_tariffs = drop_duplicate_imports(self.export_tariffs)
         if any(t.kind == "market" for t in self.import_tariffs):
             raise ValueError("Marktpreis (E-Control) gibt es nur für die Einspeisung")
         if any(t.kind == "prices" for t in self.export_tariffs):

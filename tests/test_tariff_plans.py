@@ -268,3 +268,30 @@ def test_zero_report_for_rebilling():
     # alter Einzelpreis wird übernommen
     c = EconomyConfig(communities=[{"name": "X", "from_date": "2026-03-01", "zero_ct": 7}]).communities[0]
     assert [(z.from_date, z.ct) for z in c.zero_prices] == [("2026-03-01", 7)]
+
+
+def test_import_tariffs_dropped_when_invoice_has_same_period_and_price():
+    from ems.config import EconomyConfig
+    eco = EconomyConfig.model_validate({"import_tariffs": [
+        {"from_date": "2024-01-01", "to_date": "2024-06-30", "ct": 20.5, "label": "Import: tarife.csv"},
+        {"from_date": "2024-07-01", "to_date": "2024-12-31", "ct": 22.0, "label": "Import: tarife.csv"},
+        {"from_date": "2025-01-01", "to_date": "2025-03-31", "ct": 19.0, "label": "Import: tarife.csv"},
+        {"from_date": "2025-04-01", "ct": 18.0, "label": "Import: tarife.csv"},
+        {"from_date": "2024-01-01", "to_date": "2024-03-31", "ct": 20.5, "label": "Rechnung Energie Steiermark"},
+        {"from_date": "2024-04-01", "to_date": "2024-06-30", "ct": 20.5, "label": "Rechnung Energie Steiermark"},
+        {"from_date": "2024-07-01", "to_date": "2024-12-31", "ct": 23.0, "label": "Rechnung Energie Steiermark"},
+        {"from_date": "2025-01-01", "to_date": "2025-02-28", "ct": 19.0, "label": "Rechnung Energie Steiermark"},
+    ], "export_tariffs": [
+        {"from_date": "2024-01-01", "to_date": "2024-12-31", "ct": 7.0, "label": "Import: tarife.csv"},
+        {"from_date": "2024-01-01", "to_date": "2024-12-31", "ct": 7.0, "label": "Rechnung OeMAG"},
+    ]})
+    left = [(p.from_date, p.ct, p.label) for p in eco.import_tariffs if p.label.startswith("Import:")]
+    # 1. Halbjahr 2024 von zwei Rechnungen gleichen Preises abgedeckt → weg; anderer Preis, nur teilweise
+    # abgedeckt oder unbefristet → bleibt
+    assert left == [("2024-07-01", 22.0, "Import: tarife.csv"), ("2025-01-01", 19.0, "Import: tarife.csv"),
+                    ("2025-04-01", 18.0, "Import: tarife.csv")]
+    assert [p.label for p in eco.export_tariffs] == ["Rechnung OeMAG"]
+    # ohne Rechnung bleibt alles
+    eco2 = EconomyConfig.model_validate({"import_tariffs": [
+        {"from_date": "2024-01-01", "to_date": "2024-06-30", "ct": 20.5, "label": "Import: tarife.csv"}]})
+    assert len(eco2.import_tariffs) == 1
