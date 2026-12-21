@@ -480,6 +480,13 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   dazu Ersparnis und der davon im Vorteil gezählte Teil, mit Summen. Darunter die **Fixgebühren laut Stromrechnungen**
   (Grundgebühr, Leistungs- und Messpauschalen …) je Jahr und Position, bei Rechnungen über den Jahreswechsel nach Tagen
   aufgeteilt. Fixgebühren fallen mit und ohne Anlage gleich an und zählen deshalb nicht zum Vorteil der Anlage.
+- **Lastprofil für den Tarifkalkulator:** Unter *Wirtschaftlichkeit → Tarife* ein Jahr Viertelstundenwerte als CSV im
+  Format der E-Control herunterladen (Netzbezug oder Verbrauch ohne PV und Speicher; letzte 12 Monate, ein Kalenderjahr
+  oder ab einem frei gewählten Tag). Das Format folgt der Vorlage der E-Control: Ende der Viertelstunde in Ortszeit mit
+  Versatz (`2025-01-01T00:15+01:00`), `QH`, `KWH`, kWh mit Dezimalkomma, Zeitumstellung im März und Oktober, 355–375 Tage.
+  Fehlt eine Viertelstunde, wird der Stundenwert aufgeteilt, sonst 0 kWh; der Anteil gemessener, aufgeteilter und
+  fehlender Werte wird vor dem Download angezeigt. Die Datei im Tarifkalkulator der E-Control beim Vergleich mit
+  Smart-Meter-Produkten hochladen – so werden auch zeitvariable Tarife mit dem eigenen Verbrauchsverlauf gerechnet.
 - **Belege (Belegimport und Belegarchiv):** Unter *Wirtschaftlichkeit → Belege* Stromrechnungen der Energie
   Steiermark, Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften als PDF einlesen – mehrere auf einmal,
   die Art wird am Inhalt erkannt.

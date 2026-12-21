@@ -3024,7 +3024,43 @@ function EconomyTariffs({ user }) {
       <${PlanEditor} dir="export" list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
       <h3 style="margin-top:16px">Stromtarife (Bezug)</h3>
       <p class="muted small">Preis je kWh brutto inkl. Netzkosten und Abgaben. Für Zeiten ohne eigenen Tarif gelten die Preise unter Regelung → Strompreise.</p>
-      <${PlanEditor} dir="import" list=${d.import_tariffs || []} onChange=${l => setD({ ...d, import_tariffs: l })} />`} />`;
+      <${PlanEditor} dir="import" list=${d.import_tariffs || []} onChange=${l => setD({ ...d, import_tariffs: l })} />`} />
+    <${LoadProfileCard} />`;
+}
+
+// Lastprofil (Viertelstunden, 1 Jahr) für den Tarifkalkulator der E-Control
+function LoadProfileCard() {
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const yearAfter = (a) => { const d = new Date(`${a}T00:00`); d.setFullYear(d.getFullYear() + 1); d.setDate(d.getDate() - 1); return iso(d); };
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const last12 = (() => { const d = new Date(y); d.setFullYear(d.getFullYear() - 1); d.setDate(d.getDate() + 1); return iso(d); })();
+  const [kind, setKind] = useStored("ems-lp-kind", "import");
+  const [start, setStart] = useState(last12);
+  const end = yearAfter(start);
+  const [st, setSt] = useState(null);
+  const [err, setErr] = useState(null);
+  const q = `start=${start}&end=${end}&kind=${kind}`;
+  useEffect(() => { let off = false; setSt(null); setErr(null);
+    api(`/api/economy/loadprofile?${q}&info=1`).then(r => !off && setSt(r)).catch(e => !off && setErr(e.message));
+    return () => { off = true; }; }, [q]);
+  const yNow = new Date().getFullYear();
+  const dd = (x) => x.split("-").reverse().join(".");
+  const pct = (n) => st && st.quarters ? nf1.format(100 * n / st.quarters) : "0";
+  const chip = (on, label, click) => html`<button class=${on ? "small primary" : "small"} aria-pressed=${on} onClick=${click}>${label}</button>`;
+  return html`<div class="card"><h2>Lastprofil für den Tarifkalkulator</h2>
+    <p class="muted small" style="margin-top:0">Ein Jahr Viertelstundenwerte als CSV im Format der E-Control – im <a href="https://www.e-control.at/tarifkalkulator-und-smart-meter" target="_blank" rel="noopener">Tarifkalkulator</a> beim Vergleich mit Smart-Meter-Produkten hochladen, dann werden auch zeitvariable Tarife (z. B. Börsen- oder Nachttarife) mit dem eigenen Verbrauchsverlauf gerechnet.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:end">
+      <label>Werte <select style="width:auto" value=${kind} onChange=${e => setKind(e.target.value)}>
+        <option value="import">Netzbezug (mit PV und Speicher)</option><option value="home">Verbrauch ohne PV und Speicher</option></select></label>
+      <label>von <input type="date" style="width:auto" value=${start} max=${last12} onChange=${e => e.target.value && setStart(e.target.value)} /></label>
+      <span class="muted" style="padding-bottom:8px">bis ${dd(end)}</span></div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin:8px 0">${chip(start === last12, "letzte 12 Monate", () => setStart(last12))}
+      ${[yNow - 1, yNow - 2, yNow - 3].map(yy => chip(start === `${yy}-01-01`, String(yy), () => setStart(`${yy}-01-01`)))}</div>
+    ${err ? html`<div class="alert warn">${err}</div>` : !st ? html`<p class="muted">Prüfe Daten …</p>` : html`
+      <p class="small">${st.name}: <strong>${nf0.format(st.kwh)} kWh</strong> in ${st.days} Tagen · ${pct(st.measured)} % Viertelstunden gemessen${st.from_hours ? ` · ${pct(st.from_hours)} % aus Stundenwerten aufgeteilt` : ""}${st.missing ? ` · ${pct(st.missing)} % ohne Daten (0 kWh)` : ""}</p>
+      ${st.missing / st.quarters > 0.01 && html`<div class="alert warn">Für ${pct(st.missing)} % der Viertelstunden gibt es keine Werte – dort steht 0 kWh, der Vergleich fällt entsprechend zu günstig aus. Fehlende Zeiträume lassen sich unter <a href="#/energy">Energie</a> → „Historische Daten importieren“ nachtragen (z. B. Smart-Meter-Export des Netzbetreibers).</div>`}
+      <a class="btn primary" href=${`/api/economy/loadprofile?${q}`} download>Lastprofil herunterladen (CSV)</a>`}
+    <p class="muted small">Ende jeder Viertelstunde in Ortszeit mit Zeitumstellung, Werte in kWh mit Dezimalkomma, 355–375 Tage wie von der E-Control verlangt. „Verbrauch ohne PV und Speicher“ zeigt, was ein Tarif ohne Anlage kosten würde; für den Wechsel des Stromlieferanten zählt der Netzbezug.</p></div>`;
 }
 
 function EconomyFeedIn({ user }) {

@@ -1271,6 +1271,27 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {**out, "id": did, "replaced": replaced, **{k: v for k, v in meta.items() if k != "info"},
                 "info": meta["info"]}
 
+    @app.get("/api/economy/loadprofile", dependencies=[Depends(viewer)])
+    async def loadprofile(start: str, end: str, kind: str = "import", info: bool = False):
+        """Lastprofil je Viertelstunde für den Tarifkalkulator der E-Control (CSV), mit info nur die Kennzahlen."""
+        from datetime import date as _date
+        from . import loadprofile as lp
+        try:
+            a, b = _date.fromisoformat(start), _date.fromisoformat(end)
+        except ValueError:
+            raise HTTPException(400, "Zeitraum als JJJJ-MM-TT angeben")
+        g = ems.gridfees
+        hourly = g._hourly_fn("site:grid_import") if kind == "import" else g._home_hourly
+        try:
+            rows, st = await db.run(lp.build, db, ems.cfg.site.timezone, a, b, kind, hourly)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        if info:
+            return st
+        name = f"Lastprofil_{st['name'].split(' ')[0]}_{a.isoformat()}_bis_{b.isoformat()}.csv"
+        return Response(lp.csv_bytes(rows), media_type="text/csv; charset=iso-8859-1",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
     @app.get("/api/documents/fixed", dependencies=[Depends(admin)])
     async def documents_fixed():
         """Fixgebühren laut archivierten Stromrechnungen je Jahr und Position."""

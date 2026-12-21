@@ -278,6 +278,9 @@ class GridFeeService:
             "SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<? ORDER BY bucket", (key, int(start),
                                                                                                    int(end)))]
 
+    def _hourly_fn(self, key: str):
+        return lambda start, end: self._hourly(key, start, end)
+
     def _home_hourly(self, start: float, end: float) -> list[tuple[int, float]]:
         """Verbrauch je Stunde; fehlt er (z. B. nur Netzwerte aus einer Rechnung importiert), Bezug + selbst genutzter
         PV-Strom – wie in der Kostenrechnung."""
