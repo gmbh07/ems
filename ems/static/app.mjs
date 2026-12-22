@@ -256,7 +256,7 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
 }
 
 // Energiefluss (live): Sternansicht mit Gruppen. Klick auf eine Gruppe (PV, Speicher, Wallboxen …) zeigt ihre Geräte
-// einzeln, Klick auf ein Gerät seine Messwerte; Klick auf die Mitte bzw. „Haus“ führt zurück.
+// einzeln, Klick auf ein Gerät seine Messwerte.
 const FLOW_ICON = {        // eigene Strichzeichnungen, 24 × 24
   home: "M3.5 11.5 12 4l8.5 7.5M6 10v9.5h12V10M10 19.5V14h4v5.5",
   pv: "M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6M12 2.5v2.3M12 19.2v2.3M2.5 12h2.3M19.2 12h2.3M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6",
@@ -289,16 +289,16 @@ function flowGroups(site, devices) {
       ...(Math.abs(rest) > tol ? [item(d, rest, { id: `${d.id}:rest`, name: `${d.name} (übrige)`, icon: "rest" })] : [])];
   });
   const out = [];
-  if (site.pv_power != null) out.push({ id: "pv", name: "PV", color: "pv", icon: "pv", v: site.pv_power, dir: 1,
+  if (site.pv_power != null) out.push({ id: "pv", name: "PV", icon: "pv", v: site.pv_power, dir: 1,
     items: split(flow.filter(d => ["inverter", "hybrid", "ems"].includes(d.kind) && d.flow_pv !== false && (!d.online || pvOf(d) != null)), pvOf, undefined, (e, m) => !(e.pv_excludes || []).includes(m.id)) });
   const g = site.grid_power;
-  out.push({ id: "grid", name: g != null && g < 0 ? "Einspeisung" : "Netzbezug", color: g != null && g < 0 ? "grid_export" : "grid", icon: "grid", v: g, dir: 1,
+  out.push({ id: "grid", name: g != null && g < 0 ? "Einspeisung" : "Netzbezug", icon: "grid", v: g, dir: 1,
     items: flow.filter(d => d.grid_meter).map(d => item(d, d.values.power ?? d.values.grid_power)) });
-  if (site.battery_power != null) out.push({ id: "battery", name: site.battery_power > 20 ? "Speicher lädt" : site.battery_power < -20 ? "Speicher entlädt" : "Speicher", color: "battery", icon: "battery", v: site.battery_power, dir: -1, soc: site.battery_soc,
+  if (site.battery_power != null) out.push({ id: "battery", name: site.battery_power > 20 ? "Speicher lädt" : site.battery_power < -20 ? "Speicher entlädt" : "Speicher", icon: "battery", v: site.battery_power, dir: -1, soc: site.battery_soc,
     items: split(flow.filter(d => d.kind !== "meter" && d.flow_battery !== false && d.values.battery_power != null), batOf, socOf) });
   const kinds = (k) => flow.filter(d => k.includes(d.kind));
-  if (site.ev_power != null) out.push({ id: "ev", name: "Wallboxen", color: "ev", icon: "ev", v: site.ev_power, dir: -1, items: kinds(["wallbox"]).map(d => item(d, d.load_power, d.values.vehicle_soc != null ? { soc: d.values.vehicle_soc } : {})) });
-  if (site.heater_power != null) out.push({ id: "heater", name: "Heizung", color: "heater", icon: "heater", v: site.heater_power, dir: -1, items: kinds(["heater", "heatpump"]).map(d => item(d, d.load_power)) });
+  if (site.ev_power != null) out.push({ id: "ev", name: "Wallboxen", icon: "ev", v: site.ev_power, dir: -1, items: kinds(["wallbox"]).map(d => item(d, d.load_power, d.values.vehicle_soc != null ? { soc: d.values.vehicle_soc } : {})) });
+  if (site.heater_power != null) out.push({ id: "heater", name: "Heizung", icon: "heater", v: site.heater_power, dir: -1, items: kinds(["heater", "heatpump"]).map(d => item(d, d.load_power)) });
   // Verbraucher: alles, was nicht Wallbox oder Heizung ist. Unterzähler zählen ohne das, was dahinter schon einzeln gemessen wird
   if (site.load_power != null) {
     const v = Math.max(0, site.load_power - (site.ev_power || 0) - (site.heater_power || 0));
@@ -308,7 +308,7 @@ function flowGroups(site, devices) {
       const behind = counted.filter(x => x.id !== d.id && x.parent_meter === d.id);
       return item(d, Math.max(0, pw(d) - sumBy(behind, pw)), behind.length ? { note: `ohne ${behind.map(x => x.name).join(", ")}` } : {}); })];
     const rest = v - sumBy(items, x => x.v);
-    out.push({ id: "load", name: "Verbraucher", color: "home", icon: "load", v, dir: -1,
+    out.push({ id: "load", name: "Verbraucher", icon: "load", v, dir: -1,
       items: items.length ? [...items, { id: "rest", name: "Übriger Verbrauch", icon: "rest", v: Math.max(0, rest) }] : [] });
   }
   return out;
@@ -318,46 +318,40 @@ function Flow({ site, devices = [] }) {
   const [path, setPath] = useState([]);                 // [] Haus · [Gruppe] · [Gruppe, Gerät]
   const groups = flowGroups(site, devices), home = site.load_power == null ? null : Math.max(0, site.load_power);
   const grp = groups.find(g => g.id === path[0]), sel = grp?.items.find(x => x.id === path[1] && x.dev);
-  const nodes = grp ? grp.items.map(x => ({ ...x, color: grp.color, dir: grp.dir })) : groups;
-  const mid = grp ? { name: grp.name, v: grp.v == null ? null : Math.abs(grp.v), icon: grp.icon, color: grp.color, soc: grp.soc } : { name: "Haus", v: home, icon: "home", color: "home" };
-  const CX = 320, CY = 215, R = 160, r = 38, RM = 56, many = nodes.length > 6;
+  const nodes = grp ? grp.items.map(x => ({ ...x, dir: grp.dir })) : groups;
+  const mid = grp ? { name: grp.name, v: grp.v == null ? null : Math.abs(grp.v), soc: grp.soc } : { name: "Hausverbrauch", v: home };
+  const CX = 320, CY = 222, R = 142, r = 38, many = nodes.length > 6, H = nodes.length === 1 ? 250 : 462, T = nodes[0]?.soc != null ? 18 : 0;
   const max = Math.max(500, ...nodes.map(n => Math.abs(n.v || 0)));
+  // Ringfarbe nach Richtung: grün = Erzeugung, Einspeisung, Laden · orange = Verbrauch, Netzbezug, Entladen
+  const ring = (n) => { const g = grp?.id || n.id; return Math.abs(n.v || 0) <= 20 ? "var(--axis)" : (g === "pv" ? n.v > 0 : g === "grid" ? n.v < 0 : g === "battery" ? n.v > 0 : false) ? "var(--flow-green)" : "var(--flow-orange)"; };
   const click = (fn) => ({ role: "button", tabindex: "0", onClick: fn, onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } });
   const open = (n) => setPath(grp ? (n.dev ? [grp.id, sel?.id === n.id ? undefined : n.id].filter(Boolean) : [grp.id]) : [n.id]);
   const can = (n) => grp ? !!n.dev : n.items.length > 0;
-  const arc = (rad, a0, a1) => { const p = (a) => `${rad * Math.sin(a * 2 * Math.PI)},${-rad * Math.cos(a * 2 * Math.PI)}`; const e = Math.min(a1, a0 + 0.9999); return `M${p(a0)} A${rad},${rad} 0 ${e - a0 > 0.5 ? 1 : 0} 1 ${p(e)}`; };
   const icon = (k, x, y, size, col) => html`<path class="fi" d=${FLOW_ICON[k]} transform=${`translate(${x - size / 2},${y - size / 2}) scale(${size / 24})`} style=${`stroke:${col}`} />`;
   const cut = (t, n = 20) => t.length > n ? `${t.slice(0, n - 1)}…` : t;
-  // Herkunft des Hausverbrauchs als Ring um die Mitte
-  const src = grp || !(home > 0) ? [] : (() => {
-    const bat = Math.max(0, -(site.battery_power || 0)), imp = Math.max(0, site.grid_power || 0), pv = Math.max(0, home - bat - imp), t = bat + imp + pv; let a = 0;
-    return t > 0 ? [["pv", pv], ["battery", bat], ["grid", imp]].filter(([, x]) => x / t > 0.005).map(([k, x]) => { const s0 = a; a += x / t; return [k, s0, a]; }) : [];
-  })();
   const imp = Math.max(0, site.grid_power || 0), exp = Math.max(0, -(site.grid_power || 0));
   const share = [home > 50 && site.grid_power != null && ["Autarkie jetzt", Math.max(0, 100 - 100 * imp / home)], site.pv_power > 50 && site.grid_power != null && ["Eigenverbrauch jetzt", Math.max(0, 100 - 100 * exp / site.pv_power)]].filter(Boolean);
   const detail = sel && Object.entries(sel.dev.values).filter(([k, v]) => v != null && METRIC[k]);
   return html`<div class="flow">
-    <div class="flow-nav" role="navigation" aria-label="Energiefluss-Ebene">${grp ? html`<button class="ghost small" onClick=${() => setPath([])}>‹ Haus</button><strong>${grp.name}</strong><span class="muted small">${W(mid.v)}${mid.soc != null ? ` · ${pct(mid.soc)}` : ""}</span>`
-      : html`<span class="muted small">Auf einen Kreis klicken zeigt die einzelnen Geräte.</span>`}</div>
-    ${!many && html`<svg viewBox="55 0 530 455" role="group" aria-label=${`Energiefluss ${mid.name}`}>
-      ${nodes.map((n, i) => { const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY - 12 + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
-        const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0;
-        const w = 2.5 + 5 * Math.sqrt(Math.abs(n.v || 0) / max), p1 = [CX + ux * (RM + 7), CY + uy * (RM + 7)], rn = uy < -0.7 ? r + 42 : r + 7, p2 = [x - ux * rn, y - uy * rn], d = inward ? `M${p2} L${p1}` : `M${p1} L${p2}`;
-        const c = color(n.color), dim = n.offline || n.v == null;
-        return html`<g key=${n.id}><path class="fl" d=${d} />${on && html`<path class="fl on" d=${d} style=${`stroke:${c};stroke-width:${w.toFixed(1)};animation-duration:${(2.2 - 1.4 * Math.abs(n.v) / max).toFixed(2)}s`} />`}
-          <g class=${`node${can(n) ? " can" : ""}${dim ? " dim" : ""}${sel?.id === n.id ? " sel" : ""}`} transform=${`translate(${x},${y})`} ...${can(n) ? click(() => open(n)) : {}} aria-label=${`${n.name} ${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}`}>
-            <title>${n.name}${n.note ? ` – ${n.note}` : ""}</title><circle r=${r} style=${`stroke:${on ? c : "var(--grid)"}`} />
-            ${n.soc != null && html`<path class="soc" d=${arc(r, 0, Math.max(0.001, n.soc / 100))} style=${`stroke:${c}`} />`}
-            ${icon(n.icon, 0, n.soc != null ? -5 : 0, 34, dim ? "var(--text-2)" : c)}${n.soc != null && html`<text class="n in" text-anchor="middle" y="24">${pct(n.soc)}</text>`}
-            ${!grp && n.items.length > 1 && html`<g transform="translate(28,-28)"><circle class="cnt" r="11" style=${`fill:${c}`} /><text class="cn" text-anchor="middle" y="4">${n.items.length}</text></g>`}
-            <text class="v" text-anchor="middle" y=${r + 19}>${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}</text><text class="n" text-anchor="middle" y=${r + 34}>${cut(n.name)}</text></g></g>`; })}
-      <g class=${`node mid${grp ? " can" : ""}`} transform=${`translate(${CX},${CY})`} ...${grp ? click(() => setPath([])) : {}} aria-label=${grp ? "Zurück zum Haus" : `Haus ${W(home)}`}>
-        <circle r=${RM} style=${`stroke:${grp ? color(mid.color) : "var(--grid)"}`} />${src.map(([k, a0, a1]) => html`<path class="soc" d=${arc(RM, a0, a1)} style=${`stroke:${color(k)}`} />`)}
-        ${icon(mid.icon, 0, -18, 36, color(mid.color))}<text class="v" text-anchor="middle" y="18">${W(mid.v)}</text><text class="n" text-anchor="middle" y="34">${cut(mid.name, 16)}</text></g>
-    </svg>`}
+    <div class="flow-nav" role="navigation" aria-label="Energiefluss-Ebene">${grp && html`<button class="ghost small" onClick=${() => setPath([])}>‹ Zurück</button>`}
+      <strong>${mid.name}</strong><span>${W(mid.v)}${mid.soc != null ? ` · ${pct(mid.soc)}` : ""}</span>${!grp && html`<span class="muted small" style="margin-left:auto">Kreis anklicken: Geräte einzeln</span>`}</div>
+    ${!many && html`<svg viewBox=${`55 ${-T} 530 ${H + T}`} role="group" aria-label=${`Energiefluss ${mid.name}`}>
+      ${nodes.map((n, i) => { const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
+        const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0, up = uy < 0.2, c = ring(n), dim = n.offline || n.v == null, stack = !grp && n.items.length > 1;
+        const p1 = `${CX},${CY}`, p2 = `${x - ux * r},${y - uy * r}`, val = n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v)), name = cut(n.name), soc = n.soc != null;
+        return html`<g key=${n.id}><path class="fl" d=${`M${p1} L${p2}`} />
+          ${on && html`<circle class="pt" key=${inward} r="5" style=${`fill:${c}`}><animateMotion dur=${`${(3 - 1.8 * Math.abs(n.v) / max).toFixed(1)}s`} repeatCount="indefinite" path=${inward ? `M${p2} L${p1}` : `M${p1} L${p2}`} /></circle>`}
+          <g class=${`node${can(n) ? " can" : ""}${dim ? " dim" : ""}${sel?.id === n.id ? " sel" : ""}`} transform=${`translate(${x},${y})`} ...${can(n) ? click(() => open(n)) : {}} aria-label=${`${n.name} ${val}${soc ? `, ${pct(n.soc)}` : ""}${stack ? `, ${n.items.length} Geräte` : ""}`}>
+            <title>${n.name}${n.note ? ` – ${n.note}` : ""}${stack ? ` – ${n.items.length} Einträge` : ""}</title>${stack && html`<circle class="back" cx="8" r=${r - 2} />`}<circle r=${r} style=${`stroke:${c}`} />
+            ${icon(n.icon, 0, 0, 38, "var(--text)")}
+            ${up ? html`<text class="v" text-anchor="middle" y=${-r - (soc ? 42 : 27)}>${val}</text>${soc && html`<text class="v" text-anchor="middle" y=${-r - 26}>${pct(n.soc)}</text>`}<text class="n" text-anchor="middle" y=${-r - 10}>${name}</text>`
+              : html`<text class="n" text-anchor="middle" y=${r + 19}>${name}</text><text class="v" text-anchor="middle" y=${r + 36}>${val}</text>${soc && html`<text class="v" text-anchor="middle" y=${r + 53}>${pct(n.soc)}</text>`}`}</g></g>`; })}
+      <circle class="hub" cx=${CX} cy=${CY} r="7" />
+    </svg>
+    <div class="flow-key muted small"><span><i style="background:var(--flow-green)"></i>Erzeugung, Einspeisung, Laden</span><span><i style="background:var(--flow-orange)"></i>Verbrauch, Netzbezug, Entladen</span></div>`}
     ${many && html`<div class="flow-list">${nodes.map(n => html`<button key=${n.id} class=${`flow-row${sel?.id === n.id ? " sel" : ""}`} disabled=${!can(n)} onClick=${() => open(n)}>
-      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : color(n.color))}</svg>
-      <span class="fn">${n.name}${n.note ? html`<span class="muted small"> ${n.note}</span>` : ""}<span class="bar"><i style=${`width:${100 * Math.abs(n.v || 0) / max}%;background:${color(n.color)}`}></i></span></span>
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : "var(--text)")}</svg>
+      <span class="fn">${n.name}${n.note ? html`<span class="muted small"> ${n.note}</span>` : ""}<span class="bar"><i style=${`width:${100 * Math.abs(n.v || 0) / max}%;background:${ring(n)}`}></i></span></span>
       <b>${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}</b></button>`)}</div>`}
     ${sel && html`<div class="flow-detail"><div class="row" style="justify-content:space-between"><strong>${sel.dev.name}</strong><span class="badge"><i class=${`dot ${sel.dev.online ? "good" : "bad"}`}></i>${KIND[sel.dev.kind] || sel.dev.kind}</span></div>
       <div class="muted small">${[sel.dev.model?.startsWith(sel.dev.vendor) ? sel.dev.model : `${sel.dev.vendor || ""} ${sel.dev.model || ""}`.trim(), sel.note, sel.dev.flex?.note].filter(Boolean).join(" · ")}</div>
@@ -4643,7 +4637,7 @@ function Colors({ onDemo }) {
   const bar = (keys) => html`<div class="colorbar">${keys.map(([k, n]) => html`<div style=${`background:${cur(k)}`} title=${n}></div>`)}</div>
     <div class="legend">${keys.map(([k, n]) => html`<span><i class="key" style=${`background:${cur(k)}`}></i>${n}</span>`)}</div>`;
   return html`<h1>Farben</h1><${SysTabs} active="colors" />
-    <p class="muted">Farben der Datenpunkte in Übersicht, Energie, Verlauf und Energiefluss. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
+    <p class="muted">Farben der Datenpunkte in Übersicht, Energie und Verlauf. Der Energiefluss zeigt mit Grün und Orange die Richtung. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
     <div class="grid g2">
       <div class="card"><h2>Datenpunkte</h2><${LockBox} locked=${locked}>
         <div class="scroll"><table><thead><tr><th>Datenpunkt</th><th>Farbe</th><th></th></tr></thead><tbody>

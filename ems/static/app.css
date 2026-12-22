@@ -149,24 +149,23 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Energiefluss */
 .flow svg[role=group] { width: 100%; height: auto; max-height: 460px; display: block; }
-.flow-nav { display: flex; align-items: center; gap: 8px; min-height: 34px; }
-.flow .node > circle { fill: var(--surface); stroke-width: 4; }
-.flow .node.mid > circle { fill: var(--surface-2); stroke-width: 5; }
-.flow .node text { paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
-.flow .node > circle ~ text.in, .flow .node.mid text, .flow .node .cn { stroke: none; }
-.flow .node .v { fill: var(--text); font-weight: 650; font-size: 16px; }
-.flow .node .n { fill: var(--text-2); font-size: 13px; }
-.flow .node .cn { fill: #fff; font-size: 12px; font-weight: 700; }
+.flow-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 34px; }
+.flow { --flow-green: #69b345; --flow-orange: #f0a848; }
+.flow .node > circle { fill: var(--surface); stroke-width: 3.5; }
+.flow .node > circle.back { stroke: var(--axis); stroke-width: 2.5; }
+.flow .node .v { fill: var(--text); font-weight: 700; font-size: 16px; }
+.flow .node .n { fill: var(--text-2); font-size: 14px; }
 .flow .node.can { cursor: pointer; outline: none; }
-.flow .node.can:hover > circle, .flow .node.can:focus-visible > circle, .flow .node.sel > circle { fill: var(--surface-2); stroke-width: 6; }
+.flow .node.can:hover > circle, .flow .node.can:focus-visible > circle, .flow .node.sel > circle { fill: var(--surface-2); stroke-width: 5; }
 .flow .node.dim { opacity: .55; }
 .flow path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .flow .fi { stroke-width: 1.6; }
-.flow .soc { stroke-width: 6; stroke-linecap: butt; }
-.flow .fl { stroke: var(--grid); stroke-width: 2; }
-.flow .fl.on { stroke-dasharray: .1 14; animation: dash 1.4s linear infinite; }
+.flow .fl { stroke: var(--axis); stroke-width: 2; }
+.flow .hub { fill: var(--axis); }
+.flow-key { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; }
+.flow-key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
 .flow .bar { display: block; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
-.flow .bar i { display: block; height: 100%; background: var(--good); border-radius: 3px; }
+.flow .bar i { display: block; height: 100%; background: var(--flow-green); border-radius: 3px; }
 .flow-share { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; font-size: .85rem; }
 .flow-share > div { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
 .flow-share .bar { grid-column: 1 / -1; }
@@ -177,8 +176,7 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .flow-detail { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
 .flow-vals { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px 14px; margin: 8px 0; }
 .flow-vals dt { color: var(--text-2); font-size: .78rem; } .flow-vals dd { margin: 0; font-weight: 600; }
-@keyframes dash { to { stroke-dashoffset: -14.1; } }
-@media (prefers-reduced-motion: reduce) { .flow .fl.on { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .flow .pt { display: none; } }
 
 /* Login */
 .center { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
