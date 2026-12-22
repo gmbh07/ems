@@ -77,7 +77,7 @@ h3 { font-size: .95rem; margin: 16px 0 8px; font-weight: 600; }
 /* Karten */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
 .grid { display: grid; gap: 16px; }
-.g2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.g2 { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
 .g-side { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); align-items: start; }
 @media (max-width: 760px) { .g-side { grid-template-columns: minmax(0, 1fr); } }
 .g3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
@@ -303,3 +303,49 @@ a.tile.link:hover { border-color: var(--accent); }
 .as-val { display: grid; text-align: right; }
 .as-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .as-head h2 { flex: 1; margin: 0; }
 @media (max-width: 760px) { .as-row { grid-template-columns: 1fr auto; } .as-fields { grid-column: 1 / -1; grid-row: 2; } }
+
+/* Handy */
+.side-bg { display: none; }
+@media (max-width: 860px) {
+  .side { overflow-y: auto; }
+  .side-bg { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .45); }
+  .main > .topbar { position: sticky; top: 0; z-index: 10; margin: -14px -14px 6px; padding: 8px 14px; background: var(--page); }
+  .main { padding-bottom: 110px; }                       /* Platz für die Leiste des Browsers */
+}
+@media (max-width: 640px) {
+  .main { padding-left: 10px; padding-right: 10px; }
+  .main > .topbar { margin-left: -10px; margin-right: -10px; padding: 8px 10px; }
+  .card { padding: 14px 12px; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 8px; }
+  .tile { padding: 10px 12px; min-width: 0; }
+  .tile .value { font-size: 1.35rem; overflow-wrap: anywhere; }
+  .fields { grid-template-columns: minmax(0, 1fr); }
+  /* unter 16 px vergrößert das iPhone die Seite beim Antippen eines Feldes */
+  input:not([type=checkbox], [type=radio], [type=color], [type=range]), select, textarea { font-size: 16px; min-height: 40px; }
+  input:is([type=date], [type=month], [type=time], [type=datetime-local]) { -webkit-appearance: none; appearance: none; min-width: 0; text-align: left; }
+  input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+  .ctabs { scrollbar-width: none; }
+  .ctabs a { padding: 10px 12px; }
+
+  .flow .node .v { font-size: 17.5px; } .flow .node .n { font-size: 15px; }
+  code { overflow-wrap: anywhere; }
+  label:has(> input) { max-width: 100%; }
+
+  /* Anzeigetabellen: seitlich wischen, erste Spalte bleibt stehen */
+  .scroll > table:not([data-stack]) :is(th, td):first-child:not([colspan]) { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+  .scroll > table:not([data-stack]) td:first-child:not([colspan]) { max-width: 45vw; overflow-wrap: anywhere; }
+
+  /* Tabellen zum Bearbeiten: jede Zeile eine Karte, Überschrift über dem Wert */
+  table[data-stack], table[data-stack] > tbody { display: block; }
+  table[data-stack] > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table[data-stack] > tbody > tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; align-items: end;
+    border: 1px solid var(--grid); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+  table[data-stack] > tbody > tr:has(input, select, textarea) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  table[data-stack] > tbody > tr > :is(td, th) { display: block; border: 0; padding: 0; min-width: 0; text-align: left; white-space: normal !important; overflow-wrap: anywhere; }
+  table[data-stack] > tbody > tr > :is(td, th)[data-l]:not([data-l=""])::before { content: attr(data-l); display: block; font-size: .78rem; font-weight: 400; color: var(--text-2); margin-bottom: 3px; }
+  table[data-stack] > tbody > tr > :is(td, th)[colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
+  table[data-stack] > tbody > tr > td:empty { display: none; }
+  table[data-stack] > tbody > tr > td:last-child:has(> button) { grid-column: 1 / -1; text-align: right; }
+  table[data-stack] > tbody > tr:has(input, select, textarea) > td:last-child:has(> button) { grid-column: -2 / -1; }
+  table[data-stack] td > :is(input, select, textarea):not([type=checkbox], [type=radio], [type=color]) { width: 100% !important; min-width: 0 !important; max-width: none !important; text-align: left !important; }
+}

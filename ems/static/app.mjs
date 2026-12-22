@@ -5650,6 +5650,7 @@ function App() {
         <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}><span aria-hidden="true">🔑</span>Passwort ändern</a>
         <a href="#" onClick=${e => { e.preventDefault(); logout(); }}><span aria-hidden="true">⎋</span>Abmelden (${user.username})</a></div>
     </nav>
+    ${menu && html`<div class="side-bg" onClick=${() => setMenu(false)}></div>`}
     <main class="main">
       <div class="topbar"><button class="menu-btn" aria-label="Menü" onClick=${() => setMenu(!menu)}>☰</button>
         ${auth.demo && html`<span class="badge"><i class="dot warn"></i>Demo-Modus – simulierte Werte</span>`}
@@ -5657,5 +5658,26 @@ function App() {
       <${page[3]} user=${user} onDemo=${loadAuth} />
     </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${pages} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
 }
+
+// Schmale Bildschirme: Tabellen mit Eingabefeldern (oder mit Knöpfen, die sonst rechts abgeschnitten wären) werden je Zeile
+// zur Karte (CSS: table[data-stack]). Die Spaltenüberschrift steht dann über jedem Wert (data-l).
+const narrow = matchMedia("(max-width: 640px)");
+function adaptTables() {
+  document.querySelectorAll("table").forEach(t => {
+    const heads = [...(t.tHead?.rows || [])], body = [...t.tBodies].flatMap(b => [...b.rows]), box = t.parentElement;
+    const has = (q) => body.some(row => row.querySelector(q));
+    const stack = narrow.matches && heads.length === 1 && (has("input, select, textarea") || (has("button") && (t.hasAttribute("data-stack") || box.scrollWidth > box.clientWidth + 1 || t.scrollWidth > box.clientWidth + 1)));
+    if (!stack) { t.removeAttribute("data-stack"); return; }
+    t.setAttribute("data-stack", "");
+    const names = [...heads[0].cells].flatMap(th => { const c = th.cloneNode(true); c.querySelectorAll(".itip").forEach(x => x.remove()); return Array(th.colSpan).fill(c.textContent.trim()); });
+    body.forEach(row => { let i = 0; [...row.cells].forEach(td => { const l = td.colSpan === 1 ? names[i] || "" : ""; if (td.getAttribute("data-l") !== l) td.setAttribute("data-l", l); i += td.colSpan; }); });
+  });
+  // gewählten Reiter ins Bild holen
+  document.querySelectorAll(".ctabs").forEach(n => { const a = n.querySelector("a.on"); if (a && n.dataset.on !== a.hash) { n.dataset.on = a.hash; n.scrollLeft = a.offsetLeft - n.offsetLeft - (n.clientWidth - a.offsetWidth) / 2; } });
+}
+let adapting = 0;
+const adaptSoon = () => { if (!adapting) adapting = requestAnimationFrame(() => { adapting = 0; adaptTables(); }); };
+new MutationObserver(adaptSoon).observe(document.body, { childList: true, subtree: true });
+narrow.addEventListener("change", adaptSoon);
 
 render(html`<${App} />`, document.getElementById("app"));
