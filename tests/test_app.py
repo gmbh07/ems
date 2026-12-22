@@ -165,6 +165,18 @@ async def test_energy_report_groups_by_local_day(tmp_path):
     db.close()
 
 
+async def test_self_sufficiency_never_negative(tmp_path):
+    from ems.db import Database
+    db = Database(tmp_path / "e.db")
+    t = 1_700_000_000 // 3600 * 3600
+    # Nacht: Speicher lädt aus dem Netz – Bezug größer als der Hausverbrauch
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", [
+        ("site:home", t, 4000), ("site:grid_import", t, 4500), ("site:battery_charge", t, 500)])
+    r = energy_report(db, t - 3600, t + 3600, "day", "Europe/Vienna")
+    assert r["kpi"]["self_sufficiency"] == 0
+    db.close()
+
+
 async def test_discovery_finds_simulated_sunspec():
     plant = Plant(car=False)
     srv, phys = await serve(PORT + 1, plant, "127.0.0.1", quiet=True)

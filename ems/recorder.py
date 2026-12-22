@@ -309,8 +309,10 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
     cons = site["home"]
     self_used = max(0.0, prod - site["grid_export"] - site["battery_charge"]) + site["battery_discharge"]
     kpi = {
-        "self_sufficiency": round(100 * (1 - site["grid_import"] / cons), 1) if cons > 0 else None,
-        "self_consumption": round(100 * (1 - site["grid_export"] / prod), 1) if prod > 0 else None,
+        # auf 0–100 % begrenzt: Bezug kann größer sein als der Verbrauch, wenn der Speicher bzw. Wechselrichter
+        # selbst aus dem Netz zieht (Netzladung, Standby) – das zählt nicht zum Hausverbrauch
+        "self_sufficiency": round(100 * min(1.0, max(0.0, 1 - site["grid_import"] / cons)), 1) if cons > 0 else None,
+        "self_consumption": round(100 * min(1.0, max(0.0, 1 - site["grid_export"] / prod)), 1) if prod > 0 else None,
         "self_used_wh": round(self_used, 1),
     }
     devices: dict[str, dict] = {}
