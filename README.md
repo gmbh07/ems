@@ -734,7 +734,13 @@ geneigte Fläche und Temperatur, CC BY 4.0, ohne Schlüssel).
 * **Mehrere Quellen (alle kostenlos, ohne Schlüssel):** je gewähltem Wettermodell von Open-Meteo eine eigene
   Rechnung – Standardauswahl, DWD ICON-D2 (2,2 km, 2 Tage, sehr genau für Mitteleuropa), DWD ICON-EU, ECMWF,
   NOAA GFS, Météo-France, UK Met Office – und auf Wunsch [Forecast.Solar](https://forecast.solar) (öffentlicher
-  Zugang mit Abruflimit je Stunde; das EMS fragt höchstens alle 30 min ab, je Ausrichtung eine Abfrage).
+  Zugang mit 12 Abrufen je Stunde; das EMS fragt höchstens alle 30 min ab, je Ausrichtung eine Abfrage).
+* **GeoSphere Austria** (nur Alpenraum): Modell C-LAEF im 1-km-Raster, alle 3 h neu, 60 h voraus, offene Daten
+  (CC BY 4.0). Das EMS rechnet die Globalstrahlung selbst auf jede Dachfläche um – Sonnenstand (NOAA, je Stunde über
+  zwölf Zeitpunkte gemittelt), Aufteilung direkt/diffus nach Erbs, Modulebene nach Hay-Davies mit Bodenreflexion.
+  Aus dem Ensemble (Perzentile 10/50/90) entsteht ein **Unsicherheitsband** im Diagramm; mit „Bei unsicherem Wetter
+  vorsichtig planen“ rechnet die Speicherstrategie je Stunde mit dem kleineren Wert aus „Anteil der Prognose“ und
+  der unteren Bandgrenze.
 * **Kombination:** Jede Quelle wird für sich kalibriert. Das EMS hält stündlich die Prognose jeder Quelle fest und
   vergleicht sie mit der gemessenen Erzeugung der letzten 14 Tage; Gewicht = 1 / Abweichung² (eine Quelle mit halb
   so großer Abweichung zählt viermal so stark). Neue Quellen bekommen bis zu 24 aussagekräftigen Stunden das

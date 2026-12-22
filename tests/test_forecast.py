@@ -330,3 +330,76 @@ def test_weights_follow_measured_accuracy(tmp_path):
     assert acc["sources"]["om:icon_d2"]["name"] == "DWD ICON-D2"
     # neue Werte je Quelle werden für die Gewichtung festgehalten
     assert db.query("SELECT COUNT(*) AS n FROM forecast_log WHERE kind='src:om:icon_d2' AND bucket >= ?", (t0,))[0]["n"] > 0
+
+
+# ---------------------------------------------------------------------------- GeoSphere Austria
+def test_solar_geometry_and_transposition():
+    from ems.solar import erbs, sun_position, tilted
+    # Graz, Sommersonnenwende Mittag (≈ 11:00 UTC): Sonne im Süden, Höhe ≈ 66°
+    ts = datetime(2026, 6, 21, 11, 0, tzinfo=UTC).timestamp()
+    cosz, az = sun_position(ts, 47.07, 15.44)
+    assert abs(az) < 10 and 64 < 90 - __import__("math").degrees(__import__("math").acos(cosz)) < 68
+    assert sun_position(datetime(2026, 6, 21, 4, tzinfo=UTC).timestamp(), 47.07, 15.44)[1] < -90   # früh im Nordosten
+    assert erbs(0.1) == pytest.approx(0.991) and erbs(0.9) == 0.165
+    start = datetime(2026, 12, 21, 10, tzinfo=UTC).timestamp()
+    flat = tilted(300, start, 47.07, 15.44, 0, 0)
+    south = tilted(300, start, 47.07, 15.44, 45, 0)
+    north = tilted(300, start, 47.07, 15.44, 45, 180)
+    assert flat == pytest.approx(300, rel=0.02)                  # waagrecht = Globalstrahlung
+    assert south > 1.5 * flat and north < 0.5 * flat            # Winter: Süddach profitiert stark
+    assert tilted(0, start, 47.07, 15.44, 30, 0) == 0 and tilted(None, start, 47.07, 15.44, 30, 0) is None
+
+
+def _geo_handler(outside=False):
+    t0 = int(datetime.now(UTC).replace(minute=0, second=0, microsecond=0).timestamp())
+    times = [t0 + h * H for h in range(1, 49)]
+    iso = [datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M+00:00") for t in times]
+
+    def ghi(t, f=1.0):
+        hr = (t // H) % 24
+        return round(max(0.0, 500 * f * __import__("math").sin((hr - 6) / 12 * __import__("math").pi)), 1)
+
+    def handler(req: httpx.Request):
+        assert req.url.host == "dataset.api.hub.geosphere.at"
+        params = req.url.params.get_list("parameters")
+        assert req.url.params["lat_lon"] == "47.0700,15.4400"
+        data = {}
+        for p in params:
+            if p.startswith("2t"):
+                data[p] = {"unit": "degree Celsius", "data": [10.0] * 48}
+            else:
+                f = {"ssrd": 1.0, "ssrd_p10": 0.6, "ssrd_p50": 1.0, "ssrd_p90": 1.2}[p]
+                data[p] = {"unit": "W m-2", "data": [ghi(t, f) for t in times]}
+        return httpx.Response(200, json={"timestamps": iso, "features": [
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [15.44, 47.07]},
+             "properties": {"parameters": data}}]})
+    return handler, t0
+
+
+def test_geosphere_source_with_uncertainty_band(tmp_path):
+    db = Database(tmp_path / "g.db")
+    cfg = ForecastConfig(enabled=True, latitude=47.07, longitude=15.44, calibrate=False, models=[], geosphere=True,
+                         planes=[{"name": "Süd", "kwp": 5, "tilt": 30, "azimuth": 0}], safety_pct=100)
+    assert cfg.models == []
+    svc = ForecastService(db, lambda: cfg, lambda: "UTC")
+    handler, t0 = _geo_handler()
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    st = asyncio.run(svc.refresh())
+    assert st["error"] is None and "GeoSphere Austria" in st["attribution"] and not st["multi"]
+    noon = max(svc.raw, key=svc.raw.get)
+    assert svc.raw[noon] > 0
+    lo, hi = svc.band_at(noon)
+    assert 0.5 < lo < 0.75 and 1.1 < hi < 1.3                     # aus den Perzentilen 10/90
+    row = next(x for x in st["series"] if x["t"] == noon) if any(x["t"] == noon for x in st["series"]) else None
+    if row:
+        assert row["lo_w"] < row["pv_w"] < row["hi_w"]
+    normal = svc.plan(now=t0 + 60)["remaining_surplus"] + svc.plan(now=t0 + 60)["next_surplus"]
+    cfg.plan_low = True
+    careful = svc.plan(now=t0 + 60)["remaining_surplus"] + svc.plan(now=t0 + 60)["next_surplus"]
+    assert careful < normal
+    # außerhalb des Modellgebiets: verständliche Meldung
+    cfg2 = ForecastConfig(enabled=True, latitude=40.0, longitude=-3.7, models=[], geosphere=True, planes=[{"kwp": 5}])
+    svc2 = ForecastService(Database(tmp_path / "g2.db"), lambda: cfg2, lambda: "UTC")
+    svc2.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(ForecastError, match="außerhalb"):
+        asyncio.run(svc2.refresh())

@@ -401,7 +401,7 @@ const SETTINGS = {
     ["currency", "Währung", "text"],
   ] },
   forecast: { title: "PV-Prognose", fields: [
-    ["enabled", "PV-Prognose aktivieren", "bool", { help: "Wetterdaten von Open-Meteo und auf Wunsch Forecast.Solar, stündlich aktualisiert" }],
+    ["enabled", "PV-Prognose aktivieren", "bool", { help: "Open-Meteo, auf Wunsch GeoSphere Austria und Forecast.Solar – stündlich aktualisiert" }],
     ["efficiency_pct", "Systemwirkungsgrad", "num", { unit: "%", nullable: false, help: "Verluste durch Wechselrichter, Kabel, Verschmutzung; üblich 80–90 %", show: d => d.enabled }],
     ["ac_limit_kw", "Wechselrichter-Leistung gesamt", "num", { unit: "kW", help: "Prognose wird darauf begrenzt; leer = keine Grenze", show: d => d.enabled }],
     ["calibrate", "An gemessener PV-Erzeugung angleichen (letzte 14 Tage)", "bool", { show: d => d.enabled }],
@@ -1953,15 +1953,20 @@ const FC_MODELS = [["best_match", "Open-Meteo Standardauswahl", "wählt je Stand
 function ForecastSources({ d, setD }) {
   const models = d.models || ["best_match"];
   const toggle = (m, on) => setD({ ...d, models: on ? [...models, m] : models.filter(x => x !== m) });
-  const n = models.length + (d.forecast_solar ? 1 : 0);
+  const n = models.length + (d.forecast_solar ? 1 : 0) + (d.geosphere ? 1 : 0);
+  const inAT = d.latitude == null || (d.latitude >= 43 && d.latitude <= 51.5 && d.longitude >= 5.03 && d.longitude <= 22.57);
   return html`<h3 class="small" style="margin-top:12px">Prognosequellen</h3>
     <p class="muted small" style="margin-top:0">Alle kostenlos und ohne Schlüssel. Jede gewählte Quelle wird für sich gerechnet und an der gemessenen PV-Erzeugung kalibriert; kombiniert wird gewichtet nach dem Fehler der letzten 14 Tage – genauere Quellen zählen stärker, fällt eine aus, rechnen die übrigen weiter. Zwei bis vier unabhängige Quellen sind ein guter Wert.</p>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:4px 12px">
       ${FC_MODELS.map(([k, name, hint]) => html`<label class="check small"><input type="checkbox" aria-label=${name} checked=${models.includes(k)}
         disabled=${models.includes(k) && n === 1} onChange=${e => toggle(k, e.target.checked)} /><span>${name} <span class="muted">– ${hint}</span></span></label>`)}
+      <label class="check small"><input type="checkbox" aria-label="GeoSphere Austria" checked=${!!d.geosphere} disabled=${(d.geosphere && n === 1) || (!d.geosphere && !inAT)}
+        onChange=${e => setD({ ...d, geosphere: e.target.checked })} /><span>GeoSphere Austria <span class="muted">– C-LAEF, 1 km, alle 3 h neu, 60 h voraus, mit Unsicherheitsband; nur Alpenraum${!inAT ? " (Standort außerhalb)" : ""}</span></span></label>
       <label class="check small"><input type="checkbox" aria-label="Forecast.Solar" checked=${!!d.forecast_solar} disabled=${d.forecast_solar && n === 1}
         onChange=${e => setD({ ...d, forecast_solar: e.target.checked })} /><span>Forecast.Solar <span class="muted">– eigenes PV-Modell, kostenloser öffentlicher Zugang (Abruflimit je Stunde, heute + morgen)</span></span></label>
-    </div>`;
+    </div>
+    ${d.geosphere && html`<label class="check small" style="margin-top:6px"><input type="checkbox" aria-label="Unsicherheit einplanen" checked=${!!d.plan_low}
+      onChange=${e => setD({ ...d, plan_low: e.target.checked })} /><span>Bei unsicherem Wetter vorsichtig planen <span class="muted">– Speicherstrategie rechnet je Stunde mit dem kleineren Wert aus „Anteil der Prognose“ und der unteren Grenze des Unsicherheitsbands (10 % der Modellläufe liegen darunter)</span></span></label>`}`;
 }
 
 function ForecastSetup({ d, setD }) {
@@ -2053,6 +2058,9 @@ function ForecastCard({ admin }) {
   const SRC_COL = ["--s3", "--s4", "--s5", "--s6", "--s7", "--s8", "--s2", "--s1"];
   const series = f.series.length ? [{ key: "pv", label: f.multi ? "PV-Prognose (kombiniert)" : "PV-Prognose", t, v: f.series.map(x => x.pv_w), span: true },
     { key: "home", label: "Ø Verbrauch", t, v: f.series.map(x => x.load_w), dash: [6, 4], span: true },
+    ...(f.series.some(x => x.lo_w != null) ? [
+      { key: "lo", label: "unsicher: unten (10 %)", color: cssVar("--s1"), dash: [1, 3], width: 1, t, v: f.series.map(x => x.lo_w ?? null) },
+      { key: "hi", label: "unsicher: oben (90 %)", color: cssVar("--s1"), dash: [1, 3], width: 1, t, v: f.series.map(x => x.hi_w ?? null) }] : []),
     ...(f.multi ? (f.sources || []).map((src, i) => ({ key: `src${i}`, label: src.name, color: cssVar(SRC_COL[i % SRC_COL.length]), dash: [2, 3], width: 1,
       t, v: f.series.map(x => x.src?.[src.id] ?? null) })) : [])] : [];
   const c = f.control, p = f.plan;

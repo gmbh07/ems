@@ -232,6 +232,8 @@ class ForecastConfig(BaseModel):
     enabled: bool = False
     models: list[str] = Field(default_factory=lambda: ["best_match"])   # je Modell eine eigene Prognose
     forecast_solar: bool = False            # zusätzlich Forecast.Solar (öffentlicher Zugang ohne Schlüssel)
+    geosphere: bool = False                 # GeoSphere Austria (C-LAEF, 1 km, mit Unsicherheitsband), nur Alpenraum
+    plan_low: bool = False                  # bei unsicherem Wetter mit dem unteren Wert (10 %) planen
     address: str = ""
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
@@ -254,7 +256,7 @@ class ForecastConfig(BaseModel):
 
     @model_validator(mode="after")
     def _some_source(self):
-        if not self.models and not self.forecast_solar:
+        if not self.models and not self.forecast_solar and not self.geosphere:
             self.models = ["best_match"]
         return self
 

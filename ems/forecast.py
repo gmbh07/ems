@@ -43,17 +43,37 @@ CALIB_DAYS = 14
 CALIB_QUANTILE = 0.7
 REFRESH_S = 3600
 FSOLAR_URL = "https://api.forecast.solar/estimate"
+GEOSPHERE_URL = "https://dataset.api.hub.geosphere.at/v1/timeseries/forecast"
+GEOSPHERE_BBOX = (43.0, 5.03, 51.5, 22.57)   # Gebiet des Modells C-LAEF (Breite min, Länge min, Breite max, Länge max)
 FSOLAR_MIN_S = 1800          # öffentlicher Zugang: Abruflimit je Stunde – höchstens alle 30 min abfragen
 MIN_ERR_PCT = 5.0            # kleinster Fehler für die Gewichtung (sonst dominiert eine Quelle nach wenigen Tagen)
 WEIGHT_MIN_HOURS = 24        # so viele aussagekräftige Stunden braucht eine Quelle für ein eigenes Gewicht
 SOURCE_NAMES = {"om:best_match": "Open-Meteo (Standardauswahl)", "om:icon_d2": "DWD ICON-D2",
                 "om:icon_eu": "DWD ICON-EU", "om:ecmwf_ifs025": "ECMWF IFS", "om:gfs_seamless": "NOAA GFS",
                 "om:meteofrance_seamless": "Météo-France", "om:ukmo_seamless": "UK Met Office",
-                "fsolar": "Forecast.Solar"}
+                "fsolar": "Forecast.Solar", "geosphere": "GeoSphere Austria (C-LAEF 1 km)"}
 
 
 def source_ids(cfg) -> list[str]:
-    return [f"om:{m}" for m in cfg.models] + (["fsolar"] if cfg.forecast_solar else [])
+    return ([f"om:{m}" for m in cfg.models] + (["geosphere"] if getattr(cfg, "geosphere", False) else [])
+            + (["fsolar"] if cfg.forecast_solar else []))
+
+
+def parse_geosphere(data: dict, params: list[str]) -> dict[str, dict[int, float]]:
+    """GeoSphere-Zeitreihe (GeoJSON) → {Parameter: {Stundenbeginn: Wert}}. Strahlungswerte sind Mittel über die
+    Stunde vor dem Zeitstempel – Schlüssel ist daher Zeitstempel − 1 h (wie bei Open-Meteo)."""
+    times = [datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() for t in data.get("timestamps") or []]
+    feats = data.get("features") or []
+    if not times or not feats:
+        raise ValueError("leer")
+    pars = (feats[0].get("properties") or {}).get("parameters") or {}
+    out = {}
+    for p in params:
+        vals = (pars.get(p) or {}).get("data")
+        if vals is None:
+            raise ValueError(p)
+        out[p] = {int(t) - 3600: (None if v is None else float(v)) for t, v in zip(times, vals)}
+    return out
 
 
 def source_error(series: dict[int, float], measured: dict[int, float], factor: float, kwp: float,
@@ -307,7 +327,8 @@ class ForecastService:
         self.profile = {(bool(int(k[0])), int(k[2:])): v for k, v in c.get("profile", {}).items()}
         self.recalc_factor = c.get("recalc_factor", self.factor)
         for sid, v in (c.get("sources") or {}).items():
-            self.sources[sid] = {**v, "raw": {int(k): float(x) for k, x in (v.get("raw") or {}).items()}}
+            self.sources[sid] = {**v, "raw": {int(k): float(x) for k, x in (v.get("raw") or {}).items()},
+                                 "band": {int(k): x for k, x in (v.get("band") or {}).items()}}
 
     def _save_cache(self) -> None:
         self.db.set_meta("forecast.cache", json.dumps({
@@ -315,7 +336,8 @@ class ForecastService:
             "calib_hours": self.calib_hours, "fetched": self.fetched, "error": self.error,
             "profile": {f"{int(we)}:{h}": round(v, 1) for (we, h), v in self.profile.items()},
             "recalc_factor": self.recalc_factor,
-            "sources": {sid: {**v, "raw": {str(k): round(x, 1) for k, x in v["raw"].items()}}
+            "sources": {sid: {**v, "raw": {str(k): round(x, 1) for k, x in v["raw"].items()},
+                              "band": {str(k): x for k, x in (v.get("band") or {}).items()}}
                         for sid, v in self.sources.items()}}))
 
     @property
@@ -380,6 +402,55 @@ class ForecastService:
             raise ForecastError("Wetterdienst: unerwartete Antwort")
         return {"time": h["time"], "gti": gti, "temp": temp or [None] * len(h["time"])}
 
+    async def _geosphere(self, client, cfg, planes: list[dict], tz, ac) -> tuple[dict[int, float], dict[int, list]]:
+        """GeoSphere Austria: deterministischer Lauf (nwp-v2) für die Prognose, Ensemble (Perzentile 10/50/90) für das
+        Unsicherheitsband. Globalstrahlung → Modulebene je Fläche (ems.solar), Leistung wie bei Open-Meteo."""
+        from .solar import hour_geometry, tilted
+        lat, lon = cfg.latitude, cfg.longitude
+        a, b, c, d = GEOSPHERE_BBOX
+        if not (a <= lat <= c and b <= lon <= d):
+            raise ForecastError("GeoSphere Austria: Standort außerhalb des Modellgebiets (Alpenraum)")
+
+        async def get(ds, params):
+            try:
+                r = await client.get(f"{GEOSPHERE_URL}/{ds}", params=[("lat_lon", f"{lat:.4f},{lon:.4f}"),
+                                     ("output_format", "geojson"), *[("parameters", p) for p in params]])
+            except httpx.HTTPError as e:
+                raise ForecastError(f"GeoSphere nicht erreichbar ({type(e).__name__})") from e
+            if r.status_code != 200:
+                raise ForecastError(f"GeoSphere: HTTP {r.status_code}")
+            try:
+                return parse_geosphere(r.json(), params)
+            except ValueError:
+                raise ForecastError("GeoSphere: unerwartete Antwort") from None
+        eff = cfg.efficiency_pct / 100.0
+        geoms: dict[int, list] = {}
+
+        def power(ghi_series, temp_series):
+            out = {}
+            for bk, ghi in ghi_series.items():
+                if ghi is None:
+                    continue
+                geom = geoms.setdefault(bk, hour_geometry(bk, lat, lon))
+                day = datetime.fromtimestamp(bk, tz).date().isoformat()
+                temp = temp_series.get(bk)
+                tot = sum(plane_power(tilted(ghi, bk, lat, lon, p["tilt"], p["azimuth"], geom), temp, p["kwp"], eff)
+                          for p in planes if _plane_valid(p, day))
+                out[bk] = min(tot, ac) if ac else tot
+            return out
+        det = await get("nwp-v2-1h-1km", ["ssrd", "2t"])
+        raw = power(det["ssrd"], det["2t"])
+        band: dict[int, list] = {}
+        try:
+            ens = await get("ensemble-v2-1h-1km", ["ssrd_p10", "ssrd_p50", "ssrd_p90", "2t_p50"])
+            lo, mid, hi = (power(ens[k], ens["2t_p50"]) for k in ("ssrd_p10", "ssrd_p50", "ssrd_p90"))
+            for bk, m in mid.items():
+                if m > 1:
+                    band[bk] = [round(lo.get(bk, m) / m, 3), round(hi.get(bk, m) / m, 3)]
+        except ForecastError as e:                     # Band ist Zusatz – Prognose gilt auch ohne
+            log.info("GeoSphere-Ensemble: %s", e)
+        return raw, band
+
     async def _fsolar(self, client, cfg, planes: list[dict], tz_name: str) -> dict[int, float]:
         """Forecast.Solar (öffentlich, ohne Schlüssel): je Ausrichtung eine Abfrage mit der Summe der kWp."""
         day = datetime.now(ZoneInfo(tz_name)).date().isoformat()
@@ -437,6 +508,10 @@ class ForecastService:
                         new = await self._fsolar(c, cfg, planes, self.get_tz())
                         if ac:
                             new = {b: min(v, ac) for b, v in new.items()}
+                    elif sid == "geosphere":
+                        new, band = await self._geosphere(c, cfg, planes, tz, ac)
+                        src = {**src, "band": {b: v for b, v in {**(src.get("band") or {}), **band}.items()
+                                               if b >= int(now) - 86400}}
                     else:
                         wx: dict[str, dict[int, tuple]] = {}
                         for p in planes:                  # je Ausrichtung nur eine Abfrage
@@ -775,6 +850,10 @@ class ForecastService:
     def power_at(self, bucket: int) -> float:
         return self.raw.get(bucket, 0.0) * self.factor
 
+    def band_at(self, bucket: int) -> list | None:
+        """Unsicherheitsband (Faktoren für 10 % / 90 %) aus dem GeoSphere-Ensemble, sofern vorhanden."""
+        return ((self.sources.get("geosphere") or {}).get("band") or {}).get(bucket)
+
     def load_at(self, bucket: int) -> float:
         dt = datetime.fromtimestamp(bucket, ZoneInfo(self.get_tz()))
         return self.profile.get((dt.weekday() >= 5, dt.hour), self.get_cfg().base_load_w)
@@ -792,7 +871,14 @@ class ForecastService:
 
     def plan(self, now: float | None = None) -> dict:
         now = now or time.time()
-        return plan_battery(self.hours(now), now, ZoneInfo(self.get_tz()), self.get_cfg().safety_pct / 100.0)
+        cfg = self.get_cfg()
+        safety = cfg.safety_pct / 100.0
+        hours = self.hours(now)
+        if getattr(cfg, "plan_low", False):          # unsicheres Wetter: vorsichtigeren der beiden Werte nehmen
+            hours = [(b, min(pv * safety, pv * band[0]) if (band := self.band_at(b)) else pv * safety, load)
+                     for b, pv, load in hours]
+            safety = 1.0
+        return plan_battery(hours, now, ZoneInfo(self.get_tz()), safety)
 
     def status(self, now: float | None = None) -> dict:
         now = now or time.time()
@@ -802,6 +888,8 @@ class ForecastService:
         t0 = int(start.timestamp())
         multi = len(self.sources) > 1
         series = [{"t": b, "pv_w": round(self.power_at(b)), "load_w": round(self.load_at(b)),
+                   **({"lo_w": round(self.power_at(b) * band[0]), "hi_w": round(self.power_at(b) * band[1])}
+                      if (band := self.band_at(b)) else {}),
                    **({"src": {sid: (round(v * src.get("factor", 1.0)) if (v := src["raw"].get(b)) is not None else None)
                                for sid, src in self.sources.items()}} if multi else {})}
                   for b in range(t0, t0 + 48 * 3600, 3600)] if self.raw else []
@@ -817,6 +905,8 @@ class ForecastService:
                    for sid, src in self.sources.items()]
         attribution = "Wetterdaten: Open-Meteo.com (CC BY 4.0)" if any(s.startswith("om:") for s in self.sources) \
             or not self.sources else ""
+        if "geosphere" in self.sources:
+            attribution = (attribution + " · " if attribution else "") + "Datenquelle: GeoSphere Austria (CC BY 4.0)"
         if "fsolar" in self.sources:
             attribution = (attribution + " · " if attribution else "") + "PV-Prognose: Forecast.Solar"
         return {
