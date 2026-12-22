@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import re
@@ -44,6 +45,11 @@ class DeviceFunctionIn(BaseModel):
     function: Literal["flow", "monitor"]
     flow_pv: bool | None = None
     flow_battery: bool | None = None
+
+
+class FormFill(BaseModel):
+    values: dict[str, str | int | float] = Field(default_factory=dict)
+    archive: bool = False
 
 
 class DocMeta(BaseModel):
@@ -690,7 +696,10 @@ def create_app(ems: EmsApp) -> FastAPI:
                                          "added")} | {"valid_until": d["info"].get("valid_until"),
                                                       "missing": d["info"].get("missing")}
                   for d in pdocs] if user.get("role") == "admin" else []
-        return {"config": ems.cfg.nak.model_dump(), "check": nakmod.check(ems.cfg, ems.ctrl, archived=archived),
+        ops = _op_store()
+        return {"config": ems.cfg.nak.model_dump(),
+                "check": nakmod.check(ems.cfg, ems.ctrl, archived=archived, rules=ops.get("rules"),
+                                      concept=ops.get("envelope")),
                 "documents": listed, "doc_types": docmod.DOC_TYPES, "archived": sorted(archived),
                 "docs": nakmod.DOC_LABELS, "settings": nakmod.SETTING_LABELS, "tor_defaults": gridcode.TOR_TYPE_A,
                 "envelope": {"config": ems.cfg.envelope.model_dump(), "now": envelope.evaluate(ems.cfg)
@@ -1401,9 +1410,175 @@ def create_app(ems: EmsApp) -> FastAPI:
         from . import documents as docs
         return await db.run(docs.add, db, data, kind, meta, name)
 
+    # ------------------------------------------------------------------ Netzbetreiber: Unterlagen und Formulare
+    def _op_store() -> dict:
+        try:
+            return json.loads(ems.db.get_meta("operator_docs", "{}")) or {}
+        except ValueError:
+            return {}
+
+    def _pdf_pages(data: bytes) -> list[str]:
+        import logging
+        from pypdf import PdfReader
+        logging.getLogger("pypdf").setLevel(logging.ERROR)
+        r = PdfReader(io.BytesIO(data))
+        out = []
+        for p in r.pages:
+            try:
+                out.append(p.extract_text(extraction_mode="layout") or "")
+            except Exception:                               # z. B. Seite ohne Inhalt
+                out.append("")
+        return out
+
+    async def _apply_area(area_id: int | None) -> list[str]:
+        """Hüllkurve des Nahbereichs aus dem Konzept in die Einstellungen übernehmen."""
+        from . import gridrules
+        seasons = gridrules.envelope_for(_op_store().get("envelope"), area_id)
+        if not seasons:
+            return []
+        env = ems.cfg.envelope.model_dump()
+        env["seasons"] = {**env["seasons"], **seasons}
+        await ems.set_settings("envelope", env)
+        return [f"Hüllkurve Nahbereich {area_id}"]
+
+    async def _operator_doc(data: bytes, name: str, title: str | None, issued: str | None) -> dict:
+        """Unterlage des Netzbetreibers erkennen (Anschlussregeln, Hüllkurvenkonzept, Formular), auswerten, ablegen."""
+        import asyncio
+        from . import documents as docs, forms, gridrules
+        from .eginvoice import pdf_text as _plain
+        pdf = data.startswith(b"%PDF")
+        try:
+            pages = await asyncio.to_thread(_pdf_pages, data) if pdf else []
+        except Exception:
+            raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
+        text = "\n".join(pages)
+        store, out, res = _op_store(), {"kind": "plant"}, None
+        if pdf and gridrules.is_envelope(text):
+            dt, res = "envelope_concept", gridrules.parse_envelope(pages, name)
+            out["envelope"] = {"date": res["date"], "areas": [{"id": a["id"], "name": a["name"]} for a in res["areas"]]}
+        elif pdf and gridrules.is_rules(text):
+            plain = await asyncio.to_thread(_plain, data)
+            res = gridrules.parse_rules(plain, name)
+            alt = gridrules.parse_rules(text, name)
+            for part in ("limits", "curves"):
+                for k, v in alt[part].items():
+                    res[part].setdefault(k, v)
+            res["wlv_stages"] = res["wlv_stages"] or alt["wlv_stages"]
+            res["docs"] = sorted(set(res["docs"]) | set(alt["docs"]))
+            res["found"] = sorted(list(res["limits"]) + list(res["curves"]))
+            dt = "operator_rules"
+            out["rules"] = {"date": res["date"], "found": res["found"], "differs": res["differs"]}
+        elif await asyncio.to_thread(forms.is_form, data):
+            dt = "form"
+        else:
+            dt = "other"
+        dup = await db.run(docs.by_sha, db, docs.sha(data))
+        nice = re.sub(r"\s+", " ", re.sub(r"[-_]+", " ", name.rsplit(".", 1)[0])).strip()
+        nice = re.sub(r"^(Formular|Vorlage)\s+|\s+(leer|Vorlage)$", "", nice, flags=re.I).strip() or nice
+        nice = re.sub(r"\bfuer\b", "für", re.sub(r"(?i)ausfuehr", lambda m: m[0][:3] + "führ", nice))
+        meta = {"number": None, "title": (title or "").strip() or (
+                    f"Formular: {nice}"[:200] if dt == "form" else docs.DOC_TYPES[dt]),
+                "period_from": None, "period_to": None, "issued": issued or (res or {}).get("date"),
+                "total_eur": None, "info": {"doc_type": dt}}
+        did = dup["id"] if dup else (await db.run(docs.add, db, data, "plant", meta, name))[0]
+        out.update(id=did, doc_type=dt, title=meta["title"], duplicate=bool(dup))
+        changed = []
+        if res is not None:
+            key = "envelope" if dt == "envelope_concept" else "rules"
+            store[key] = {**res, "doc_id": did, "filename": name}
+            ems.db.set_meta("operator_docs", json.dumps(store))
+            if res.get("operator") and not ems.cfg.operator.name:
+                await ems.set_settings("operator", {**ems.cfg.operator.model_dump(), "name": res["operator"]})
+                changed.append("Netzbetreiber")
+            if key == "envelope" and ems.cfg.operator.area_id is not None:
+                changed += await _apply_area(ems.cfg.operator.area_id)
+        out["operator"] = ems.cfg.operator.name
+        out["changed"] = changed
+        return out
+
+    @app.get("/api/operator", dependencies=[Depends(admin)])
+    async def operator_status():
+        from . import documents as docmod, gridrules
+        st = _op_store()
+        rules, env = st.get("rules"), st.get("envelope")
+        lim = gridrules.limits_of(rules)
+        pdocs = await db.run(docmod.plant_docs, db)
+        return {
+            "config": ems.cfg.operator.model_dump(),
+            "rules": None if not rules else {
+                k: rules.get(k) for k in ("date", "operator", "differs", "docs", "wlv_stages", "doc_id", "filename",
+                                          "curves")},
+            "limits": [{"key": k, "label": gridrules.LIMIT_LABELS[k][0], "unit": gridrules.LIMIT_LABELS[k][1],
+                        "value": lim[k], "from_doc": k in ((rules or {}).get("limits") or {})} for k in gridrules.LIMIT_LABELS],
+            "envelope": None if not env else {"date": env.get("date"), "doc_id": env.get("doc_id"),
+                                              "filename": env.get("filename"), "months": env.get("months"),
+                                              "areas": env.get("areas", [])},
+            "forms": [{k: d.get(k) for k in ("id", "title", "doc_type", "filename", "added")}
+                      for d in pdocs if d["doc_type"] in ("form", "form_filled")],
+        }
+
+    @app.post("/api/operator/envelope", dependencies=[Depends(admin)])
+    async def operator_envelope(body: dict):
+        """Nahbereichs-ID setzen und die Hüllkurve aus dem Konzept übernehmen."""
+        aid = body.get("area_id")
+        try:
+            aid = None if aid in (None, "") else int(aid)
+            await ems.set_settings("operator", {**ems.cfg.operator.model_dump(), "area_id": aid})
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        changed = await _apply_area(aid)
+        if aid is not None and not changed:
+            raise HTTPException(404, "Für diese Nahbereichs-ID enthält das Hüllkurvenkonzept keine Tabelle")
+        return {"changed": changed}
+
+    def _form_ctx():
+        from . import forms
+        return forms.context(ems.cfg, list(ems.ctrl.devices), next(iter(_protocols()), None))
+
+    async def _form_file(did: int) -> bytes:
+        from . import documents as docmod
+        f = await db.run(docmod.file, db, did)
+        if not f:
+            raise HTTPException(404, "Unterlage nicht gefunden")
+        return f[0]
+
+    @app.get("/api/forms/{did}", dependencies=[Depends(admin)])
+    async def form_fields(did: int):
+        import asyncio
+        from . import forms
+        data = await _form_file(did)
+        try:
+            return await asyncio.to_thread(forms.analyse, data, _form_ctx())
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/api/forms/{did}/fill", dependencies=[Depends(admin)])
+    async def form_fill(did: int, body: FormFill):
+        """Formular mit den (geprüften) Werten füllen: herunterladen oder als ausgefülltes Formular ablegen."""
+        import asyncio
+        from urllib.parse import quote
+        from . import documents as docmod, forms
+        data = await _form_file(did)
+        src = await db.run(docmod.get, db, did)
+        try:
+            out, mime = await asyncio.to_thread(forms.fill, data, {k: str(v) for k, v in body.values.items()})
+        except Exception as e:
+            raise HTTPException(422, f"Formular konnte nicht ausgefüllt werden: {e}")
+        base = (src or {}).get("filename") or f"formular-{did}"
+        stem, ext = (base.rsplit(".", 1) + [""])[:2]
+        fname = f"{stem}_ausgefuellt.{ext or ('xlsx' if mime != 'application/pdf' else 'pdf')}"
+        if body.archive:
+            title = ((src or {}).get("title") or "Formular").replace("(Vorlage)", "").replace("Vorlage", "").strip(" –")
+            meta = {"number": None, "title": f"{title} (ausgefüllt)"[:200], "period_from": None, "period_to": None,
+                    "issued": date.today().isoformat(), "total_eur": None, "info": {"doc_type": "form_filled", "source": did}}
+            nid, _ = await db.run(docmod.add, db, out, "plant", meta, fname)
+            return {"id": nid, "filename": fname}
+        return Response(out, media_type=mime, headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}", "Cache-Control": "no-store"})
+
     @app.post("/api/documents", dependencies=[Depends(admin)])
     async def documents_upload(request: Request, apply: bool = True,
-                               kind: Literal["auto", "nak", "plant"] = "auto", doc_type: str | None = None,
+                               kind: Literal["auto", "nak", "plant", "operator"] = "auto", doc_type: str | None = None,
                                title: str | None = Query(None, max_length=200),
                                issued: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
         """Beleg (PDF im Body) auswerten, Werte übernehmen und im Archiv ablegen.
@@ -1417,8 +1592,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         if not data or len(data) > 20_000_000:
             raise HTTPException(400, "Bitte eine Datei bis 20 MB senden")
         mime = docs.mime_of(data)
+        if kind == "operator":
+            if not mime or mime[1] not in (".pdf", ".xlsx"):
+                raise HTTPException(400, "Bitte eine PDF- oder Excel-Datei (.xlsx) senden")
+            return await _operator_doc(data, name, title, issued)
         if kind == "plant":
-            if not mime:
+            if not mime or mime[1] == ".xlsx":
                 raise HTTPException(400, "Bitte eine PDF-, JPG- oder PNG-Datei senden")
         elif not data.startswith(b"%PDF"):
             raise HTTPException(400, "Das ist keine PDF-Datei")

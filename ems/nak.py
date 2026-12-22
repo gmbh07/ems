@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import envelope
+from . import envelope, gridrules
 
 TYPE_A_NO_NA_KVA = 30.0       # Typ A bis 30,0 kVA Maximalkapazität ohne zentralen NA-Schutz
 DOC_LABELS = {
@@ -18,6 +18,7 @@ DOC_LABELS = {
     "install_doc": "Installationsdokument für Erzeugungsanlagen Typ A",
     "inverter_params": "Parameterauszug bzw. Fotos der Wechselrichter-Einstellungen (Kennlinien)",
     "ev_techdata": "Technische Daten der Ladeeinrichtung(en)",
+    "na_protection": "Unterlagen zum externen Netzentkuppelschutz (über der Grenze ohne NA-Schutz)",
 }
 UNBALANCE_A = 16.0            # TOR: Unsymmetrie je speisendem Leiter höchstens 16 A
 SETTING_LABELS = {
@@ -40,13 +41,19 @@ def contract_w(nak) -> float | None:
     return None if nak.contract_kva is None else nak.contract_kva * 1000.0
 
 
-def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> dict:
-    """Ergebnis der Prüfung: Liste von Punkten mit Zustand ok | warn | err | todo | info."""
+def check(cfg, ctrl, today: date | None = None, archived: set | None = None, rules: dict | None = None,
+          concept: dict | None = None) -> dict:
+    """Ergebnis der Prüfung: Liste von Punkten mit Zustand ok | warn | err | todo | info.
+    rules: eingelesene Anschlussregeln des Netzbetreibers, concept: eingelesenes Hüllkurvenkonzept."""
     nak, site, pc, go = cfg.nak, cfg.site, cfg.pv_control, cfg.grid_operator
     today = today or date.today()
+    lim = gridrules.limits_of(rules)
+    na_kva = float(lim["na_protection_kva"])
+    unbalance_a = float(lim["ev_unbalance_a"])
     items = []
-    devices = list(getattr(ctrl, "flow_devices", None) or [d for d in getattr(ctrl, "devices", []) if getattr(d, "in_flow", True)])
-    gens = [d for d in devices if d.kind in ("inverter", "hybrid")]
+    all_devices = list(getattr(ctrl, "devices", []))
+    devices = [d for d in all_devices if getattr(d, "in_flow", True)]
+    gens = [d for d in all_devices if d.kind in ("inverter", "hybrid")]   # Maximalkapazität: auch Monitoring-Geräte
     ctrl_pv = [d for d in devices if d.can_limit_pv]
     cw = contract_w(nak)
 
@@ -71,16 +78,20 @@ def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> 
         if unknown:
             txt += f" (ohne Nennleistung: {', '.join(unknown)})"
         state = "ok"
-        if rated > mc * 1.01:
+        if round(rated / 1000, 1) > nak.max_capacity_kva:
             state = "err"
             txt += ". Die Wechselrichter sind größer als genehmigt – die Maximalkapazität zählt die installierte Leistung, " \
                    "eine elektronische Begrenzung ändert daran nichts."
         elif not gens:
             state = "info"
             txt += ". Kein Wechselrichter im EMS eingebunden."
-        if nak.max_capacity_kva > TYPE_A_NO_NA_KVA:
-            txt += " Über 30,0 kVA ist ein zentraler NA-Schutz erforderlich."
+        over = max(nak.max_capacity_kva, round(rated / 1000, 1))
+        if over > na_kva:
+            txt += (f" Über {na_kva:.1f} kVA ist ein zentraler NA-Schutz erforderlich (Unterlagen zum externen "
+                    "Netzentkuppelschutz) – eine statische Begrenzung ändert daran nichts.").replace(".", ",", 1)
             state = "warn" if state == "ok" else state
+        elif rated and round(rated / 1000, 1) == na_kva:
+            txt += f" Genau an der Grenze von {na_kva:.1f} kVA ohne NA-Schutz – keine Toleranz nach oben.".replace(".", ",", 1)
         items.append(_item("capacity", "Maximalkapazität", state, txt))
 
     # Maximalkapazität ≤ netzwirksame Leistung: keine Begrenzung nötig
@@ -209,6 +220,16 @@ def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> 
             probs.append("keine Bezugsgröße für 100 % – in den Übergangszeiten wird deshalb nichts eingespeist")
         if not batts:
             probs.append("kein Batteriespeicher (Voraussetzung laut Hüllkurvenkonzept)")
+        ref = gridrules.envelope_for(concept, cfg.operator.area_id)
+        if concept and cfg.operator.area_id is None:
+            probs.append("Nahbereichs-ID fehlt (Regelung → Netzanschluss → Netzbetreiber) – Hüllkurve nicht geprüft")
+        elif ref:
+            diff = [k for k, r in ref.items() if (lambda c: c is None or c.day_pct != r["day_pct"] or
+                    (r["day_pct"] < 100 and (c.a, c.b, c.c, c.d) != (r["a"], r["b"], r["c"], r["d"])) or
+                    sorted(c.months) != sorted(r.get("months") or c.months))(cfg.envelope.seasons.get(k))]
+            if diff:
+                probs.append("weicht vom Hüllkurvenkonzept des Netzbetreibers ab (" + ", ".join(
+                    envelope.SEASON_LABELS.get(k, k) for k in diff) + ") – „Hüllkurve übernehmen“")
         now = f"Jetzt: {ev['label']}, {ev['pct']:g} %" + (f" = {_kw(ev['limit_w'])}" if ev["limit_w"] is not None else "")
         items.append(_item("envelope", "Hüllkurve", "warn" if probs else "ok",
                            (now + ". " + "; ".join(probs) + ".") if probs else
@@ -234,14 +255,42 @@ def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> 
                                f"{_kw(tot)}" + ("." if tot <= mx + 1 else
                                                  " – Höchststrom oder „Max. Leistung“ im Gerät reduzieren oder ein Lastmanagement einrichten.")))
         one = [d for d in wbs if d.cfg.loadpoint.phases == 1 or d.cfg.loadpoint.phase_switching]
-        bad = [f"{d.name} ({d.cfg.loadpoint.max_current:g} A)" for d in one if d.cfg.loadpoint.max_current > UNBALANCE_A]
+        bad = [f"{d.name} ({d.cfg.loadpoint.max_current:g} A)" for d in one if d.cfg.loadpoint.max_current > unbalance_a]
         if one:
             items.append(_item("ev_unbalance", "Schieflast beim einphasigen Laden", "warn" if bad else "ok",
-                               (f"Einphasig mehr als {UNBALANCE_A:g} A: " + ", ".join(bad) + " – Höchststrom auf 16 A begrenzen.")
-                               if bad else f"Einphasiges Laden höchstens {UNBALANCE_A:g} A je Leiter."))
+                               (f"Einphasig mehr als {unbalance_a:g} A: " + ", ".join(bad) + " – Höchststrom auf 16 A begrenzen.")
+                               if bad else f"Einphasiges Laden höchstens {unbalance_a:g} A je Leiter."))
         items.append(_item("ev_discharge", "Entladen ins Netz", "info",
                            "Das EMS steuert Wallboxen nur zum Laden. Entladen (Energielieferung) braucht beim Netzbetreiber "
                            "eine eigene Anfrage und gilt als Stromerzeugungsanlage."))
+    # Anmeldung und Zustimmung der Ladeeinrichtungen laut Anschlussregeln
+    if wbs:
+        def wb_kva(d):
+            lp = d.cfg.loadpoint
+            w = lp.max_current * lp.phases * lp.voltage
+            return min(w, d.cfg.max_power_w) / 1000 if d.cfg.max_power_w else w / 1000
+        notes, state = [], "ok"
+        for d in wbs:
+            k = wb_kva(d)
+            if k > lim["ev_interface_kva"]:
+                notes.append(f"{d.name} ({k:.1f} kVA): über {lim['ev_interface_kva']:g} kVA – Zustimmung und Schnittstelle "
+                             "für eine Leistungsvorgabe des Netzbetreibers nötig (Formular Ladestation ab 22 kW)")
+                state = "warn"
+            elif k >= lim["ev_approval_kva"]:
+                notes.append(f"{d.name} ({k:.1f} kVA): ab {lim['ev_approval_kva']:g} kVA vorherige Zustimmung des "
+                             "Netzbetreibers nötig")
+                state = "warn" if nak.ev_max_kw is None else state
+            elif k >= lim["ev_register_kva"]:
+                notes.append(f"{d.name} ({k:.1f} kVA): ab {lim['ev_register_kva']:g} kVA anmelden (Formular "
+                             "Ladeeinrichtung bis 11 kW), dreiphasig anschließen")
+            if d.cfg.loadpoint.phases == 1 and k >= lim["ev_register_kva"]:
+                notes.append(f"{d.name}: einphasig mit {k:.1f} kVA – ab {lim['ev_register_kva']:g} kVA ist ein "
+                             "dreiphasiger Anschluss vorgeschrieben")
+                state = "err"
+        if notes:
+            done = "ev_techdata" in (archived or set()) or nak.docs.get("ev_techdata") or nak.ev_max_kw is not None
+            items.append(_item("ev_rules", "Anmeldung der Ladeeinrichtung", state if not done or state == "err" else "ok",
+                               "; ".join(notes) + (". Anmeldung bzw. NAK der Ladeeinrichtung liegt vor." if done else ".")))
     if nak.ev_contact_required:
         st_ev = [st for st in go.stages if st.block_loads or st.ev_max_w is not None] if go.enabled else []
         if not st_ev:
@@ -264,7 +313,8 @@ def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> 
     # Unterlagen
     archived = archived or set()
     open_docs = [lbl for k, lbl in DOC_LABELS.items()
-                 if not nak.docs.get(k) and k not in archived and (k != "ev_techdata" or nak.ev_max_kw is not None)]
+                 if not nak.docs.get(k) and k not in archived and (k != "ev_techdata" or nak.ev_max_kw is not None)
+                 and (k != "na_protection" or max(nak.max_capacity_kva or 0, round(rated / 1000, 1)) > na_kva)]
     items.append(_item("docs", "Unterlagen für die Betriebserlaubnis", "todo" if open_docs else "ok",
                        ("Offen: " + ", ".join(open_docs) + ".") if open_docs else "Alle Unterlagen erledigt."))
     tests = [k for k in ("test_report", "test_protection") if k in archived]

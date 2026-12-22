@@ -376,7 +376,7 @@ class EnvelopeConfig(BaseModel):
         return base
 
 
-NAK_DOCS = ("schema", "completion", "nak_signed", "install_doc", "inverter_params", "ev_techdata")
+NAK_DOCS = ("schema", "completion", "nak_signed", "install_doc", "inverter_params", "ev_techdata", "na_protection")
 NAK_CURVES = ("qu_ua", "qu_ub", "qu_uc", "qu_ud", "qu_q", "pu_ua", "pu_ub", "lfsm_f", "lfsm_droop", "lfsm_t",
               "trip_ov2_u", "trip_ov2_t", "trip_ov1_u", "trip_ov1_t", "trip_uv1_u", "trip_uv1_t", "trip_uv2_u",
               "trip_uv2_t", "trip_of_f", "trip_of_t", "trip_uf_f", "trip_uf_t")
@@ -407,6 +407,53 @@ class NakConfig(BaseModel):
         self.curves = {k: float(v) for k, v in self.curves.items() if k in NAK_CURVES and v is not None}
         self.docs = {k: bool(v) for k, v in self.docs.items() if k in NAK_DOCS}
         return self
+
+
+_S = Field("", max_length=200)
+
+
+class PartyInfo(BaseModel):
+    """Kontaktdaten für Formulare des Netzbetreibers (Netzbenutzer bzw. Errichter) – bleiben lokal."""
+    salutation: Literal["", "Frau", "Herr", "Firma"] = ""
+    title_pre: str = _S
+    title_post: str = _S
+    first_name: str = _S
+    last_name: str = _S
+    company: str = _S
+    uid: str = _S
+    register_no: str = _S                 # Firmenbuchnummer
+    birth_date: str = _S
+    street: str = _S                      # Straße, Hausnummer, Tür
+    zip_city: str = _S                    # Postleitzahl, Ort
+    phone: str = _S
+    email: str = _S
+
+
+class PlantInfo(BaseModel):
+    """Angaben zur Anlage für Formulare (Installationsdokument, Fertigstellungsmeldung …)."""
+    street: str = _S
+    zip_city: str = _S
+    location: str = _S                    # Grundstücksnummer, Katastralgemeinde, nähere Standortangabe
+    system_no: str = _S                   # Anlagennummer beim Netzbetreiber
+    metering_point: str = _S              # Zählpunkt der Erzeugungsanlage
+    feed_mode: Literal["surplus", "full"] = "surplus"
+    start_date: str = _S                  # gewünschter Beginn der Einspeisung
+    annual_kwh: float | None = Field(None, ge=0, le=1e9)
+    module_kwp: float | None = Field(None, ge=0, le=1e6)
+    storage_coupling: Literal["", "AC", "DC"] = ""
+    island: bool = False                  # inselbetriebsfähig (Notstrom)
+    inverter_types: str = _S              # leer = aus den Geräten im EMS
+    inverter_serials: str = _S
+
+
+class OperatorConfig(BaseModel):
+    """Zuständiger Netzbetreiber: Name (aus seinen Unterlagen erkannt), Netzebene, Hüllkurven-Bereich, Stammdaten."""
+    name: str = _S
+    grid_level: Literal[5, 6, 7] = 7
+    area_id: int | None = Field(None, ge=0, le=999)     # Nahbereichs-ID der Hüllkurve
+    owner: PartyInfo = Field(default_factory=PartyInfo)
+    installer: PartyInfo = Field(default_factory=PartyInfo)
+    plant: PlantInfo = Field(default_factory=PlantInfo)
 
 
 class ApiConfig(BaseModel):
@@ -837,6 +884,7 @@ class Config(BaseModel):
     grid_operator: GridOperatorConfig = Field(default_factory=GridOperatorConfig)
     nak: NakConfig = Field(default_factory=NakConfig)
     envelope: EnvelopeConfig = Field(default_factory=EnvelopeConfig)
+    operator: OperatorConfig = Field(default_factory=OperatorConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -857,7 +905,7 @@ SETTINGS_SECTIONS = {
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
     "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
     "grid_operator": GridOperatorConfig, "nak": NakConfig,
-    "envelope": EnvelopeConfig,
+    "envelope": EnvelopeConfig, "operator": OperatorConfig,
 }
 
 

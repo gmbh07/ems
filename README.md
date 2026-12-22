@@ -664,8 +664,10 @@ Die Werte aus dem Netzanschlusskonzept des Netzbetreibers eintragen: Gültigkeit
 Leistung (kVA oder kW), Kennlinienwerte und ob der Netzbetreiber eine Abschaltung über einen Kontakt verlangt. Das EMS
 prüft dann:
 
-* **Maximalkapazität** – Summe der Nennleistungen der eingebundenen Wechselrichter gegen den Wert im NAK; über
-  30,0 kVA ist ein zentraler NA-Schutz nötig. Ist die Maximalkapazität nicht größer als die netzwirksame Leistung,
+* **Maximalkapazität** – Summe der Nennscheinleistungen aller eingebundenen Wechselrichter (auch der nur zum
+  Monitoring eingebundenen) gegen den Wert im NAK, gerundet auf 0,1 kVA. Es gilt die strenge Grenze ohne Toleranz:
+  bis 30,0 kVA ohne, ab 30,1 kVA mit zentralem NA-Schutz (bzw. die Grenze aus den eingelesenen Anschlussregeln);
+  eine statische Begrenzung ändert daran nichts. Ist die Maximalkapazität nicht größer als die netzwirksame Leistung,
   braucht es keine Einspeisebegrenzung.
 * **Einspeisegrenze** – Betriebsart „Einspeisebegrenzung“ mit der Grenze laut NAK. Nennt das NAK **kVA**, regelt das
   EMS auf Wunsch die **Scheinleistung**: Wirkleistung = √(S² − Q²) mit der Blindleistung des Netzzählers, ohne
@@ -687,6 +689,28 @@ prüft dann:
   Laden sperrt oder reduziert. Neu in den Stufen: **„Laden max. W“** – alle Wallboxen zusammen höchstens so viel
   (reduzierte Ladeleistung S<sub>red</sub>); reicht die Leistung nicht für dreiphasig, wird auf eine Phase umgeschaltet
   bzw. pausiert.
+
+#### Netzbetreiber: Anschlussregeln, Hüllkurvenkonzept und Formulare
+
+Die Karte „Netzbetreiber“ liest die Unterlagen des zuständigen Netzbetreibers (mehrere Dateien auf einmal, PDF oder
+Excel). Die Art wird am Inhalt erkannt:
+
+* **Anschlussregeln** (technische Vorgaben für den Netzanschluss) – Name des Netzbetreibers, Stand, Grenzen (NA-Schutz,
+  dreiphasiger Anschluss, Unsymmetrie, Anmeldung/Zustimmung/Schnittstelle für Ladeeinrichtungen), Relais und Stufen der
+  Wirkleistungsvorgabe, Q(U), P(U), LFSM-O, Schutzeinstellungen und die nötigen Unterlagen. Abweichungen von der TOR
+  Erzeuger Typ A werden angezeigt. Die NAK-Prüfung rechnet danach mit diesen Werten (sonst mit den TOR-Standardwerten)
+  und prüft zusätzlich die Ladeeinrichtungen gegen die Anmelde- und Zustimmungsgrenzen.
+* **Hüllkurvenkonzept** – die Tabellen je Nahbereich (Zeiten A–D, erlaubte Einspeisung am Tag, Monate je Jahreszeit).
+  Nach Auswahl der Nahbereichs-ID (steht im NAK) wird die Hüllkurve übernommen; die NAK-Prüfung meldet, wenn die
+  eingestellte Hüllkurve davon abweicht.
+* **Formulare** – ausfüllbare PDF-Formulare (z. B. Ausführungsanmeldung/Fertigstellungsmeldung, Anmeldung von
+  Ladeeinrichtungen) und das Installationsdokument (Excel-Vorlage). „Ausfüllen …“ befüllt alle bekannten Felder aus
+  den „Stammdaten für Formulare“ (Netzbenutzer, Anlage, Errichter), dem NAK, den Geräten und – beim
+  Installationsdokument in der Spalte „nach IBN“ – dem letzten Prüfprotokoll. Leere Felder sind markiert und können
+  ergänzt werden; Unterschriften und Vermerke des Netzbetreibers bleiben frei. Das Ergebnis wird heruntergeladen oder
+  als „Formular (ausgefüllt)“ im Archiv abgelegt.
+
+Alle Unterlagen liegen im Belegarchiv; die ausgewerteten Werte bleiben nur in der lokalen Datenbank.
 
 #### NAK einlesen und Anlagenunterlagen ablegen
 

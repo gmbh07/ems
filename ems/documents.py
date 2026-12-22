@@ -28,6 +28,11 @@ DOC_TYPES = {
     "ev_techdata": "Technische Daten der Ladeeinrichtung",
     "test_report": "Prüfprotokoll des Errichters (Erstprüfung, Anlagenbuch)",
     "test_protection": "Prüfbericht Netzentkupplungsschutz / Freischaltstelle",
+    "na_protection": "Unterlagen externer Netzentkuppelschutz",
+    "operator_rules": "Anschlussregeln des Netzbetreibers",
+    "envelope_concept": "Hüllkurvenkonzept des Netzbetreibers",
+    "form": "Formular des Netzbetreibers (Vorlage)",
+    "form_filled": "Formular (ausgefüllt)",
     "conformity": "Konformitätserklärung / Zertifikat",
     "datasheet": "Datenblatt",
     "contract": "Netzzugangsvertrag / Betriebserlaubnis",
@@ -37,11 +42,28 @@ MIME = ((b"%PDF", "application/pdf", ".pdf"), (b"\xff\xd8\xff", "image/jpeg", ".
         (b"\x89PNG\r\n\x1a\n", "image/png", ".png"))
 
 
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def is_xlsx(data: bytes) -> bool:
+    if not data.startswith(b"PK\x03\x04"):
+        return False
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return "xl/workbook.xml" in z.namelist()
+    except zipfile.BadZipFile:
+        return False
+
+
 def mime_of(data: bytes) -> tuple[str, str] | None:
     """Dateiart am Inhalt erkennen → (MIME-Typ, Endung) oder None."""
     for magic, mime, ext in MIME:
         if data.startswith(magic):
             return mime, ext
+    if is_xlsx(data):
+        return XLSX, ".xlsx"
     return None
 COLS = "id, kind, number, title, period_from, period_to, issued, total_eur, filename, size, added, info"
 

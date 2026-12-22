@@ -389,6 +389,33 @@ const SETTINGS = {
     ["season", "Jahreszeit", "sel", { options: [["auto", "automatisch nach Monat"], ["summer", "immer Sommer"], ["trans1", "immer Übergang 1"], ["trans2", "immer Übergang 2"], ["winter", "immer Winter"]] }],
     ["reference_w", "100 % entsprechen", "num", { unit: "W", nullable: true, help: "leer = netzwirksame Leistung aus dem NAK" }],
   ] },
+  operator: { title: "Stammdaten für Formulare", fields: [
+    ["name", "Netzbetreiber", "text", { help: "wird beim Einlesen der Anschlussregeln automatisch eingetragen" }],
+    ["grid_level", "Netzebene", "sel", { num: true, options: [[7, "Netzebene 7 (Niederspannung)"], [6, "Netzebene 6 (Trafostation)"], [5, "Netzebene 5 (Mittelspannung)"]] }],
+    ["owner.salutation", "Netzbenutzer: Anrede", "sel", { options: [["", "–"], ["Frau", "Frau"], ["Herr", "Herr"], ["Firma", "Firma"]] }],
+    ["owner.title_pre", "Titel vorangestellt", "text"], ["owner.title_post", "Titel nachgestellt", "text"],
+    ["owner.first_name", "Vorname", "text"], ["owner.last_name", "Nachname", "text"],
+    ["owner.company", "Firmenname, Rechtsform", "text"], ["owner.uid", "UID-Nummer", "text"],
+    ["owner.register_no", "Firmenbuchnummer", "text"], ["owner.birth_date", "Geburtsdatum", "text", { placeholder: "TT.MM.JJJJ" }],
+    ["owner.street", "Straße, Hausnummer, Tür", "text"], ["owner.zip_city", "Postleitzahl, Ort", "text", { placeholder: "8010 Graz" }],
+    ["owner.phone", "Telefon", "text"], ["owner.email", "E-Mail", "text"],
+    ["plant.street", "Anlage: Straße, Hausnummer", "text", { help: "leer = Adresse des Netzbenutzers" }],
+    ["plant.zip_city", "Anlage: Postleitzahl, Ort", "text", { help: "leer = Adresse des Netzbenutzers" }],
+    ["plant.location", "Nähere Standortangabe", "text", { placeholder: "Grundstücksnummer, Katastralgemeinde" }],
+    ["plant.system_no", "Anlagennummer", "text", { help: "steht auf der Rechnung bzw. im NAK" }],
+    ["plant.feed_mode", "Betriebsweise", "sel", { options: [["surplus", "Überschusseinspeisung"], ["full", "Volleinspeisung"]] }],
+    ["plant.start_date", "Gewünschter Beginn der Einspeisung", "text", { placeholder: "TT.MM.JJJJ" }],
+    ["plant.module_kwp", "Modulleistung", "num", { unit: "kWp", nullable: true, help: "leer = Summe der Modulflächen der PV-Prognose" }],
+    ["plant.annual_kwh", "Prognostizierte Jahresenergie", "num", { unit: "kWh", nullable: true }],
+    ["plant.storage_coupling", "Speicher: Kopplung", "sel", { options: [["", "–"], ["AC", "AC"], ["DC", "DC"]] }],
+    ["plant.island", "Speicher: inselbetriebsfähig", "bool"],
+    ["plant.inverter_types", "Wechselrichter-Typen", "text", { help: "leer = aus den eingebundenen Wechselrichtern" }],
+    ["plant.inverter_serials", "Wechselrichter-Seriennummern", "text", { help: "leer = soweit die Geräte sie melden" }],
+    ["installer.company", "Errichter: Firma", "text"], ["installer.uid", "Errichter: UID-Nummer", "text"],
+    ["installer.register_no", "Errichter: Firmenbuchnummer", "text"],
+    ["installer.street", "Errichter: Straße, Hausnummer", "text"], ["installer.zip_city", "Errichter: Postleitzahl, Ort", "text"],
+    ["installer.phone", "Errichter: Telefon", "text"], ["installer.email", "Errichter: E-Mail", "text"],
+  ] },
   nak: { title: "Netzanschlusskonzept", fields: [
     ["enabled", "NAK-Prüfung aktiv", "bool", { help: "zeigt das Ergebnis auch in der Regelungs-Übersicht" }],
     ["valid_until", "Gültig bis", "date", { nullable: true }],
@@ -2931,6 +2958,100 @@ function NakDocuments({ info, onDone }) {
           <button class="ghost small" aria-label=${`${d.title} löschen`} onClick=${() => del(d)}>Löschen</button></td></tr>`)}</tbody></table></div>`}
     <p class="small muted">Alle Unterlagen stehen auch unter <a href="#/economy-documents">Wirtschaftlichkeit → Belege</a> und sind in der Datensicherung enthalten.</p></div>`;
 }
+const FORM_SRC = { auto: ["ok", "aus dem EMS"], missing: ["warn", "fehlt"], choose: ["", "bitte wählen"],
+  sign: ["", "Unterschrift"], operator: ["", "füllt der Netzbetreiber aus"] };
+function FormDialog({ doc, onClose, onDone }) {
+  const [a, setA] = useState(null);
+  const [vals, setVals] = useState({});
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [onlyMissing, setOnlyMissing] = useState(false);
+  useEffect(() => { api(`/api/forms/${doc.id}`).then(r => { setA(r); setVals(Object.fromEntries(r.fields.map(f => [f.name, f.value || ""]))); }).catch(e => setErr(e.message)); }, [doc.id]);
+  const editable = (f) => f.source !== "sign" && f.source !== "operator";
+  const open = a ? a.fields.filter(f => editable(f) && !vals[f.name] && f.type !== "check") : [];
+  const shown = a ? a.fields.filter(f => editable(f) && (!onlyMissing || !vals[f.name])) : [];
+  const run = async (archive) => {
+    setBusy(true);
+    try {
+      const values = Object.fromEntries(Object.entries(vals).filter(([, v]) => v !== ""));
+      if (archive) { await api(`/api/forms/${doc.id}/fill`, { method: "POST", body: { values, archive: true } }); toast("Ausgefülltes Formular abgelegt"); onDone(); onClose(); return; }
+      const r = await fetch(`/api/forms/${doc.id}/fill`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "ems" }, body: JSON.stringify({ values }) });
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      const name = decodeURIComponent((r.headers.get("Content-Disposition") || "").split("''")[1] || "formular");
+      const url = URL.createObjectURL(await r.blob()); const el = document.createElement("a"); el.href = url; el.download = name; el.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const input = (f) => f.type === "check" ? html`<input type="checkbox" checked=${vals[f.name] === "On"} onChange=${e => setVals({ ...vals, [f.name]: e.target.checked ? "On" : "Off" })} />`
+    : f.type === "choice" ? html`<select value=${vals[f.name]} onChange=${e => setVals({ ...vals, [f.name]: e.target.value })}><option value="">–</option>${f.options.map(o => html`<option value=${o}>${o}</option>`)}</select>`
+    : html`<input value=${vals[f.name]} onInput=${e => setVals({ ...vals, [f.name]: e.target.value })} />`;
+  return html`<${Dialog} title=${`Formular ausfüllen: ${doc.title}`} onClose=${onClose}
+    footer=${html`<button class="primary" disabled=${!a || busy} onClick=${() => run(false)}>Herunterladen</button>
+      <button disabled=${!a || busy} onClick=${() => run(true)}>Im Archiv ablegen</button><button class="ghost" onClick=${onClose}>Abbrechen</button>`}>
+    ${err ? html`<p style="color:var(--critical-text)">${err}</p>` : !a ? html`<p class="muted">Lese Formular …</p>` : html`
+      <p class="small muted">Vorbefüllt aus Stammdaten, NAK, Geräten und dem letzten Prüfprotokoll. ${open.length ? html`<strong>${open.length} Felder sind noch leer</strong> – bitte ergänzen oder leer lassen. ` : "Alle Felder sind befüllt. "}
+        Unterschriften und Vermerke des Netzbetreibers bleiben frei. Änderungen hier gelten nur für dieses Formular – dauerhaft unter „Stammdaten für Formulare“.</p>
+      <label class="row small" style="gap:6px"><input type="checkbox" checked=${onlyMissing} onChange=${e => setOnlyMissing(e.target.checked)} /> nur leere Felder zeigen</label>
+      <table class="small"><tbody>${shown.map(f => html`<tr style=${!vals[f.name] && f.type !== "check" ? "background:var(--warning-bg, rgba(240,180,0,.12))" : ""}>
+        <td style="width:45%">${f.label}<div class="muted">${FORM_SRC[f.source]?.[1] || ""}</div></td><td>${input(f)}</td></tr>`)}</tbody></table>`}</${Dialog}>`;
+}
+function NakOperator({ onDone }) {
+  const [st, reload] = usePoll(() => api("/api/operator"), 0);
+  const [busy, setBusy] = useState(null);
+  const [form, setForm] = useState(null);
+  const dd = (x) => x ? x.split("-").reverse().join(".") : "–";
+  const nf = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 3 });
+  const both = () => { reload(); onDone(); };
+  const read = async (ev) => {
+    const files = [...(ev.target.files || [])]; ev.target.value = ""; if (!files.length) return;
+    for (const [i, f] of files.entries()) {
+      setBusy(`Lese ${i + 1} von ${files.length} …`);
+      try { const r = await uploadDoc(f, { kind: "operator" });
+        toast(`${f.name}: ${r.duplicate ? "schon im Archiv, neu ausgewertet" : "erkannt als " + (r.title || r.doc_type)}${r.changed?.length ? " · übernommen: " + r.changed.join(", ") : ""}`); }
+      catch (e) { toast(`${f.name}: ${e.message}`, true); }
+    }
+    setBusy(null); both();
+  };
+  const setArea = async (area_id) => {
+    setBusy("Übernehme …");
+    try { const r = await api("/api/operator/envelope", { method: "POST", body: { area_id: area_id === "" ? null : Number(area_id) } });
+      toast(r.changed.length ? "Übernommen: " + r.changed.join(", ") : "Nahbereich gespeichert"); both(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(null); }
+  };
+  if (!st) return html`<div class="card"><h2>Netzbetreiber</h2><p class="muted">Lade …</p></div>`;
+  const c = st.config, r = st.rules, env = st.envelope;
+  const templates = st.forms.filter(f => f.doc_type === "form"), filled = st.forms.filter(f => f.doc_type === "form_filled");
+  return html`<div class="card"><h2>Netzbetreiber</h2>
+    <p class="small muted">Zuerst die Unterlagen des zuständigen Netzbetreibers einlesen: Anschlussregeln (technische Vorgaben), Hüllkurvenkonzept, ausfüllbare Formulare (PDF) und das Installationsdokument (Excel).
+      Das EMS erkennt die Art selbst, übernimmt Grenzwerte und Kennlinien in die NAK-Prüfung und legt alles im Archiv ab.</p>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+      <span>Zuständig: <strong>${c.name || "noch nicht erkannt"}</strong> · Netzebene ${c.grid_level}</span>
+      <label class="btn primary" style="cursor:pointer"><input type="file" multiple accept="application/pdf,.pdf,.xlsx" style="display:none" disabled=${!!busy} onChange=${read} />${busy || "Unterlagen des Netzbetreibers einlesen …"}</label></div>
+    ${r ? html`<h3>Anschlussregeln <span class="muted small">Stand ${dd(r.date)}</span></h3>
+      <table class="small"><tbody>${st.limits.map(l => html`<tr><td>${l.label}</td><td class="r" style="white-space:nowrap">${nf.format(l.value)} ${l.unit}</td>
+        <td class="muted">${l.from_doc ? "aus dem Dokument" : "Standardwert"}</td></tr>`)}</tbody></table>
+      ${Object.keys(r.differs || {}).length > 0 && html`<p class="small" style="color:var(--warning-text, inherit)">Abweichend von der TOR Erzeuger: ${Object.entries(r.differs).map(([k, v]) => `${k} ${nf.format(v)}`).join(", ")}</p>`}
+      ${r.wlv_stages?.length > 0 && html`<p class="small">Wirkleistungsvorgabe über den Smart Meter: Stufen ${r.wlv_stages.join(" / ")} %</p>`}
+      <p class="small muted">Die strenge Grenze gilt: bis ${nf.format(st.limits.find(l => l.key === "na_protection_kva")?.value ?? 30)} kVA ohne, darüber mit zentralem NA-Schutz – gerechnet mit der Nennscheinleistung der Wechselrichter auf 0,1 kVA, eine statische Begrenzung ändert daran nichts.</p>`
+      : html`<p class="small muted">Noch keine Anschlussregeln eingelesen – die NAK-Prüfung nutzt die Standardwerte der TOR Erzeuger.</p>`}
+    ${env ? html`<h3>Hüllkurvenkonzept <span class="muted small">Stand ${dd(env.date)}</span></h3>
+      <div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+        <label class="f" style="min-width:18em"><span>Nahbereich (steht im NAK) <${InfoTip} text="Die Nahbereichs-ID steht im Netzanschlusskonzept bzw. im Installationsdokument. Mit der Auswahl werden die Zeiten A–D und die erlaubte Einspeisung am Tag für alle Jahreszeiten in die Hüllkurve übernommen." /></span>
+          <select value=${c.area_id ?? ""} disabled=${!!busy} onChange=${e => setArea(e.target.value)}><option value="">– bitte wählen –</option>
+            ${env.areas.map(a => html`<option value=${a.id}>${a.id} – ${a.name}</option>`)}</select></label>
+        ${c.area_id != null && html`<button class="small" disabled=${!!busy} onClick=${() => setArea(c.area_id)}>Hüllkurve erneut übernehmen</button>`}</div>`
+      : html`<p class="small muted">Kein Hüllkurvenkonzept eingelesen.</p>`}
+    <h3>Formulare</h3>
+    ${templates.length ? html`<table class="small"><tbody>${templates.map(f => html`<tr><td><strong>${f.title}</strong><div class="muted">${f.filename}</div></td>
+      <td class="r" style="white-space:nowrap"><button class="small" onClick=${() => setForm(f)}>Ausfüllen …</button>
+        <a class="btn ghost small" href=${`/api/documents/${f.id}/file`} target="_blank" rel="noopener">Vorlage</a></td></tr>`)}</tbody></table>`
+      : html`<p class="small muted">Noch keine Formulare – ausfüllbare PDF-Formulare oder das Installationsdokument (Excel) oben einlesen.</p>`}
+    ${filled.length > 0 && html`<p class="small">Ausgefüllt im Archiv: ${filled.map((f, i) => html`${i ? " · " : ""}<a href=${`/api/documents/${f.id}/file`} target="_blank" rel="noopener">${f.title}</a>`)}</p>`}
+    ${form && html`<${FormDialog} doc=${form} onClose=${() => setForm(null)} onDone=${both} />`}</div>`;
+}
+function OperatorCard() {
+  const [st, reload] = usePoll(() => api("/api/settings").then(s => s.operator), 0);
+  return st ? html`<${SettingsCard} section="operator" data=${st} onSaved=${reload} empty=${!st.owner?.last_name && !st.owner?.company} />` : null;
+}
 function NakProtocol({ admin, last, onDone }) {
   const [list, reload] = usePoll(() => api("/api/nak/protocols"), 0);
   const [busy, setBusy] = useState(false);
@@ -3025,10 +3146,12 @@ function ControlNak({ user }) {
           <td style="white-space:nowrap;vertical-align:top"><span class="badge"><i class=${`dot ${NAK_ICON[it.state][0]}`}></i>${NAK_ICON[it.state][1]}</span></td>
           <td><strong>${it.title}</strong><div>${it.text}</div>${fixBtn(it) && html`<div style="margin-top:4px">${fixBtn(it)}</div>`}</td></tr>`)}</tbody></table>
         <p class="small muted">Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.</p></div>
+      ${admin && html`<${NakOperator} onDone=${reload} />`}
       ${admin && html`<${NakDocuments} info=${info} onDone=${reload} />`}
       <${NakProtocol} admin=${admin} last=${info.protocol} onDone=${reload} />
       <${SettingsCard} section="nak" data=${info.config} onSaved=${reload}
         extra=${(d, setD) => html`<${NakExtra} d=${d} setD=${setD} info=${info} />`} />
+      ${admin && html`<${OperatorCard} />`}
       <div id="envelope-card"><${SettingsCard} section="envelope" data=${info.envelope.config} onSaved=${reload}
         extra=${(d, setD) => html`<${EnvelopeExtra} d=${d} setD=${setD} now=${info.envelope.now} />`} /></div></div>`}`;
 }
