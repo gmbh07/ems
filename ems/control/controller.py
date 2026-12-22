@@ -77,6 +77,10 @@ class ExternalSetpoints:
                 for k, (v, ts) in self._v.items()}
 
 
+def _kw(w: float) -> str:
+    return f"{w / 1000:.1f}".replace(".", ",") + " kW"
+
+
 class Controller:
     def __init__(self, cfg: Config, devices: list[Device]):
         self.cfg = cfg
@@ -276,6 +280,18 @@ class Controller:
                  and d.v("battery_power") is not None]
         if ems_b and oth_b:
             out.append(f"Speicher wird möglicherweise doppelt gezählt: {', '.join(ems_b)} und {', '.join(oth_b)}.")
+        # Energiebilanz: Verbrauch = Netz + Erzeugung − Speicherladung kann nicht deutlich negativ sein
+        st = self.site or {}
+        load, pv, batt, grid = (st.get(k) for k in ("load_power", "pv_power", "battery_power", "grid_power"))
+        if load is not None and load < -200 and grid is not None:
+            if batt is not None and pv is not None and batt > pv + max(grid, 0) + 200:
+                out.append(f"Energiebilanz geht nicht auf: Speicher lädt {_kw(batt)}, Erzeugung nur {_kw(pv)} bei "
+                           f"{'Einspeisung' if grid < 0 else 'Netzbezug'} – es fehlt eine Erzeugung im Energiefluss "
+                           "(z. B. ein Wechselrichter, der in der PV-Summe des anderen Energiemanagers nicht enthalten ist) "
+                           "oder ein Speicherwert ist falsch.")
+            else:
+                out.append(f"Hausverbrauch rechnerisch negativ ({_kw(load)}): Netz + Erzeugung − Speicherladung ergibt weniger "
+                           "als 0 – eine Erzeugung fehlt im Energiefluss oder das Vorzeichen des Netzzählers ist falsch.")
         return out
 
     def _site_values(self) -> dict:

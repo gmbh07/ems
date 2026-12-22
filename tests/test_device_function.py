@@ -75,3 +75,14 @@ async def test_api_device_function(tmp_path):
         assert d["config"]["function"] == "monitor"
         assert (await c.put(f"/api/devices/{did}/function", json={"function": "xyz"})).status_code == 422
     await app.stop()
+
+
+async def test_energy_balance_warning():
+    """Fehlende Erzeugung: Speicher lädt mehr als PV bei Einspeisung → Hinweis statt stiller 0-W-Anzeige."""
+    cfg = Config()
+    ext = _dev("s1", "ems", {"pv_power": 12000, "ac_power": -1500, "battery_power": 13500, "battery_soc": 30})
+    meter = _dev("nz", "meter", {"power": -200}, grid_meter=True)
+    ctl = Controller(cfg, [ext, meter])
+    await ctl.cycle()
+    assert ctl.site["load_power"] < 0
+    assert any("Energiebilanz" in w for w in ctl.status()["flow_warnings"])
