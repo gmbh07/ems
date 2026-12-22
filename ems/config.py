@@ -128,6 +128,8 @@ class DeviceConfig(BaseModel):
     function: Literal["flow", "monitor"] = "flow"
     flow_pv: bool = True           # Erzeugung dieses Geräts im Energiefluss zählen
     flow_battery: bool = True      # Speicher dieses Geräts im Energiefluss zählen
+    # Fremd-EMS: Geräte-IDs der Wechselrichter, die in dessen PV-Summe NICHT enthalten sind (zählen zusätzlich)
+    pv_excludes: list[str] = Field(default_factory=list)
     grid_meter: bool = False       # Kurzform für meter.role = "grid" (Kompatibilität)
     invert_grid: bool = False      # Vorzeichen der Zählerleistung umdrehen
     rated_power_w: float | None = None      # Nennleistung überschreiben

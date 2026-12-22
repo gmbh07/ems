@@ -332,6 +332,10 @@ function Field({ f, value, onChange }) {
   const [path, label, type, o = {}] = f;
   const id = "f_" + path.replace(/\./g, "_");
   if (type === "bool") return html`<label class="check"><input id=${id} type="checkbox" checked=${!!(value ?? o.dflt)} onChange=${e => onChange(path, e.target.checked)} /><span>${label}${o.info && html` <${InfoTip} text=${o.info} label=${`Erklärung: ${label}`} />`}${o.help && html` <span class="muted small">– ${o.help}</span>`}</span></label>`;
+  if (type === "multi") { const cur = value || [];
+    return html`<div class="f" role="group" aria-label=${label} style="grid-column:1/-1"><span>${label}${o.info && html` <${InfoTip} text=${o.info} label=${`Erklärung: ${label}`} />`}</span>
+      ${o.options.map(([v, l]) => html`<label class="check"><input type="checkbox" checked=${cur.includes(v)} onChange=${e => onChange(path, e.target.checked ? [...cur, v] : cur.filter(x => x !== v))} /><span>${l}</span></label>`)}
+      ${!o.options.length && html`<span class="muted small">${o.none || "–"}</span>`}${o.help && html`<span class="muted small">${o.help}</span>`}</div>`; }
   let input;
   if (type === "sel") input = html`<select id=${id} value=${value ?? ""} onChange=${e => { const v = e.target.value; onChange(path, o.num ? Number(v) : v === "" && o.nullable ? null : v); }}>
     ${o.nullable && html`<option value="">– keine –</option>`}
@@ -1475,6 +1479,7 @@ function Devices({ user }) {
             : html`<span class="badge"><i class="dot good"></i>Energiefluss${d.config.flow_pv === false ? " ohne Erzeugung" : ""}${d.config.flow_battery === false ? " ohne Speicher" : ""}</span>`}
           <${InfoTip} text="Energiefluss: zählt in Übersicht, Energiestatistik, Wirtschaftlichkeit und Regelung. Nur Monitoring: Messwerte nur auf der Geräteseite und im Verlauf, zählt nirgends mit und wird nicht geregelt – z. B. wenn ein anderes Gerät (smart1, Fremd-EMS) dieselben Werte schon als Summe liefert. Genauer einstellen: Gerät bearbeiten → Funktion im EMS." />
           ${admin && html`<button class="small" style="margin-left:auto" onClick=${() => setFunction(d, (d.config.function || "flow") === "monitor" ? "flow" : "monitor")}>${(d.config.function || "flow") === "monitor" ? "In Energiefluss aufnehmen" : "Nur Monitoring"}</button>`}</div>
+        ${d.config.pv_excludes?.length > 0 && html`<div class="muted small" style="margin-top:4px">PV-Summe ohne: ${d.config.pv_excludes.map(id => active.find(x => x.id === id)?.name || id).join(", ")}</div>`}
         ${(d.config.function || "flow") !== "monitor" && live?.controllable && (live.control_active
           ? html`<div class="row small" style="margin-top:8px;justify-content:space-between"><span class="badge"><i class="dot good"></i>Regelung aktiv</span>
               ${admin && html`<button class="small" onClick=${() => setControl(d, false)}>Regelung sperren</button>`}</div>`
@@ -1605,6 +1610,12 @@ function deviceFields(kind, entry, devices, selfId) {
         info: "Aus, wenn die Erzeugung schon über andere Geräte (z. B. die einzelnen Wechselrichter) im EMS gezählt wird – dann zählen nur Netz und Speicher dieses Geräts." }],
       ["flow_battery", "Speicher dieses Geräts im Energiefluss zählen", "bool", { show: d => (d.function || "flow") === "flow",
         info: "Aus, wenn derselbe Speicher schon über ein anderes Gerät im EMS eingebunden ist." }]] : []),
+    ...(kind === "ems" ? [["pv_excludes", "Nicht in der PV-Summe dieses Geräts enthalten", "multi", {
+      options: (devices || []).filter(d => ["inverter", "hybrid"].includes(d.kind) && d.id !== selfId).map(d => [d.id, d.name]),
+      none: "Kein Wechselrichter als eigenes Gerät eingebunden.",
+      show: d => (d.function || "flow") === "flow" && d.flow_pv !== false,
+      help: "Angekreuzte Wechselrichter zählen zusätzlich zur PV-Summe, ohne Warnung vor Doppelzählung. Sie müssen selbst im Energiefluss sein.",
+      info: "Der andere Energiemanager (z. B. smart1) liefert eine PV-Summe. Fehlt darin ein Wechselrichter, wird der Hausverbrauch zu niedrig angezeigt. Diesen Wechselrichter als eigenes Gerät einbinden, in den Energiefluss aufnehmen und hier ankreuzen. Nicht ankreuzen: Wechselrichter, die in der Summe schon enthalten sind – die bleiben auf „Nur Monitoring“." }]] : []),
   ] : [];
   return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten ohne Regelung. Erst wenn das hier an ist und die Funktion „Energiefluss“ gewählt ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
 }
@@ -1637,7 +1648,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
   };
   const allFields = kind && deviceFields(kind, entry, devices, dev?.id);
   // Neue Geräte starten immer als „Nur Monitoring“ ohne Regelung – Funktion und Freigabe erst nach dem Anlegen
-  const later = ["function", "flow_pv", "flow_battery", "control.active"];
+  const later = ["function", "flow_pv", "flow_battery", "pv_excludes", "control.active"];
   const fields = !allFields || editing ? allFields : { ...allFields, specific: allFields.specific.filter(f => !later.includes(f[0])), extra: allFields.extra.filter(f => !later.includes(f[0])) };
   const title = editing ? `${dev.name} bearbeiten` : mode === "replace" ? `${dev.name} ersetzen` : "Gerät hinzufügen";
   const onField = (p, v) => setCfg(c => set(c, p, v));

@@ -270,11 +270,18 @@ class Controller:
         """Hinweise auf doppelt gezählte Werte (z. B. Gesamterzeugung eines Fremd-EMS und dieselben Wechselrichter)."""
         out = []
         fl = self.flow_devices
-        ems_pv = [d.name for d in fl if d.kind == "ems" and d.flow_pv]
-        inv_pv = [d.name for d in fl if d.kind in ("inverter", "hybrid") and d.flow_pv]
-        if ems_pv and inv_pv:
-            out.append(f"Erzeugung wird möglicherweise doppelt gezählt: {', '.join(ems_pv)} (Werte eines anderen EMS) "
-                       f"und {', '.join(inv_pv)}. Ein Gerät auf „Nur Monitoring“ stellen oder dessen Erzeugung abwählen.")
+        for e in (d for d in fl if d.kind == "ems" and d.flow_pv):
+            inv = [d for d in self.devices if d.kind in ("inverter", "hybrid")]
+            dup = [d.name for d in inv if d.flow_pv and d.id not in e.cfg.pv_excludes]
+            if dup:
+                out.append(f"Erzeugung wird möglicherweise doppelt gezählt: {e.name} (Werte eines anderen EMS) "
+                           f"und {', '.join(dup)}. Ein Gerät auf „Nur Monitoring“ stellen, dessen Erzeugung abwählen oder – "
+                           f"wenn es in der PV-Summe fehlt – bei {e.name} unter „Nicht in der PV-Summe enthalten“ ankreuzen.")
+            miss = [d.name for d in inv if not d.flow_pv and d.id in e.cfg.pv_excludes]
+            if miss:
+                out.append(f"Erzeugung fehlt im Energiefluss: {', '.join(miss)} ist in der PV-Summe von {e.name} nicht "
+                           "enthalten und zählt derzeit nicht mit – der Hausverbrauch wird zu niedrig angezeigt. "
+                           "Nach Prüfung der Werte in den Energiefluss aufnehmen.")
         ems_b = [d.name for d in fl if d.kind == "ems" and d.flow_battery and d.v("battery_power") is not None]
         oth_b = [d.name for d in fl if d.kind != "ems" and d.kind != "meter" and d.flow_battery
                  and d.v("battery_power") is not None]

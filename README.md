@@ -466,6 +466,12 @@ oder beim anderen Energiemanager bzw. Hybrid-Wechselrichter „Erzeugung im Ener
 (Netz und Speicher zählen weiter). Erkennt das EMS eine mögliche Doppelzählung, weist es auf der Übersicht und
 unter Geräte darauf hin.
 
+Fehlt ein Wechselrichter in der PV-Summe des anderen Energiemanagers, wird der Hausverbrauch zu niedrig. Dann den
+Wechselrichter als eigenes Gerät in den Energiefluss aufnehmen und beim Energiemanager unter Bearbeiten →
+**„Nicht in der PV-Summe dieses Geräts enthalten“** ankreuzen: Er zählt zusätzlich, ohne Warnung vor Doppelzählung.
+Steht er noch auf „Nur Monitoring“, meldet das EMS die fehlende Erzeugung. Beim Ersetzen des Wechselrichters geht die
+Zuordnung auf das neue Gerät über.
+
 **Strompreise, Kosten und Ersparnis** (Regelung → Strompreise): Bezugs- und Einspeisepreis je als
 - fester Preis (ct/kWh brutto),
 - **Link zur Tarifseite**, z. B. eines Floater-Tarifs mit monatlichem Preis: Das EMS ruft die Seite alle N Stunden ab

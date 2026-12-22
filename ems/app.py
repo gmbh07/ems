@@ -392,11 +392,23 @@ class EmsApp:
                         rt = self._runtime(r["id"])
                         if rt:
                             rt.cfg.parent_meter = dev_id
+                self._replace_pv_exclude(replace_id, dev_id)
             self.db.add_device(dc.model_dump(exclude_none=True), series_id)
             self._spawn(self.db.get_device(dev_id))
         old_name = f" (ersetzt {replace_id})" if replace_id else ""
         self.alerts.event("info", f"Gerät hinzugefügt: {dc.name or dev_id}{old_name}", "", dev_id, notify=False)
         return dev_id
+
+    def _replace_pv_exclude(self, old: str, new: str | None) -> None:
+        """Verweise „nicht in der PV-Summe enthalten“ auf das Ersatzgerät umhängen bzw. entfernen."""
+        for r in self.db.list_devices():
+            ex = r["config"].get("pv_excludes") or []
+            if old in ex:
+                ex = [new if x == old else x for x in ex if new or x != old]
+                self.db.update_device(r["id"], {**r["config"], "pv_excludes": ex})
+                rt = self._runtime(r["id"])
+                if rt:
+                    rt.cfg.pv_excludes = ex
 
     async def update_device(self, dev_id: str, data: dict) -> None:
         row = self.db.get_device(dev_id)
@@ -470,6 +482,7 @@ class EmsApp:
                     rt = self._runtime(r["id"])
                     if rt:
                         rt.cfg.parent_meter = None
+            self._replace_pv_exclude(dev_id, None)
         self.errors.pop(dev_id, None)
         self.alerts.event("info", f"Gerät entfernt: {row['name']}", "Messdaten bleiben im Archiv", dev_id,
                           notify=False)

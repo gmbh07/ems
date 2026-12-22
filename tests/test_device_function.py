@@ -86,3 +86,35 @@ async def test_energy_balance_warning():
     await ctl.cycle()
     assert ctl.site["load_power"] < 0
     assert any("Energiebilanz" in w for w in ctl.status()["flow_warnings"])
+
+
+async def test_inverter_missing_in_external_pv_sum(tmp_path):
+    """Wechselrichter, der in der PV-Summe des Fremd-EMS fehlt: zählt zusätzlich, keine Doppelzählungs-Warnung."""
+    ctl, ext, inv1, inv2 = _plant()
+    inv2.cfg.function = "monitor"
+    ext.cfg.pv_excludes = ["wr1"]
+    await ctl.cycle()
+    assert ctl.site["pv_power"] == 9000 + 5000 and ctl.status()["flow_warnings"] == []
+    inv2.cfg.function = "flow"                                  # nicht angekreuzt: weiterhin Warnung, nur für WR2
+    w = ctl.flow_warnings()
+    assert len(w) == 1 and "WR2" in w[0] and "WR1" not in w[0]
+    inv1.cfg.function = inv2.cfg.function = "monitor"
+    w = ctl.flow_warnings()
+    assert any("fehlt im Energiefluss" in x and "WR1" in x for x in w) and not any("doppelt" in x for x in w)
+
+
+async def test_pv_excludes_follow_replace_and_delete(tmp_path):
+    from ems.app import EmsApp
+    raw = {"database": str(tmp_path / "ems.db"), "system": {"demo_port": 5338}}
+    app = EmsApp(Config.model_validate(raw), raw)
+    await app.start()
+    try:
+        inv = {"driver": "sunspec", "host": "192.0.2.1", "kind": "inverter"}
+        a = await app.add_device(inv)
+        s1 = await app.add_device({"driver": "smart1_local", "host": "192.0.2.2", "pv_excludes": [a]})
+        b = await app.add_device(inv, replace_id=a)
+        assert app.db.get_device(s1)["config"]["pv_excludes"] == [b] == app._runtime(s1).cfg.pv_excludes
+        await app.delete_device(b)
+        assert app.db.get_device(s1)["config"]["pv_excludes"] == [] == app._runtime(s1).cfg.pv_excludes
+    finally:
+        await app.stop()
