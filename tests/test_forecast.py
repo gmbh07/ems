@@ -233,3 +233,100 @@ def test_plane_validity_and_recalculate(tmp_path):
     assert model(1) > m1_before * 1.1
     with pytest.raises(ForecastError):
         asyncio.run(svc.recalculate(tomorrow, today.isoformat()))
+
+
+# ---------------------------------------------------------------------------- mehrere Quellen
+def _multi_transport(fail=()):
+    """Open-Meteo je Modell mit anderer Einstrahlung (ICON-D2 nur 24 h), Forecast.Solar mit Wh je Stunde."""
+    t0 = int(datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append(str(req.url))
+        if req.url.host == "api.forecast.solar":
+            if "fsolar" in fail:
+                return httpx.Response(429, json={"message": {"code": 429}})
+            # Pfad: /estimate/lat/lon/neigung/azimut/kwp
+            parts = req.url.path.split("/")
+            assert parts[1] == "estimate" and parts[4] == "30" and parts[5] == "0" and float(parts[6]) == 5
+            periods = {}
+            for h in range(48):
+                t = datetime.fromtimestamp(t0 + (h + 1) * H, UTC).strftime("%Y-%m-%d %H:%M:%S")
+                periods[t] = 2500 if 8 <= h % 24 <= 16 else 0
+            return httpx.Response(200, json={"result": {"watt_hours_period": periods},
+                                             "message": {"info": {"timezone": "UTC"}}})
+        q = dict(req.url.params)
+        model = q.get("models", "best_match")
+        if model in fail:
+            return httpx.Response(500, json={"reason": "kaputt"})
+        n = 24 if model == "icon_d2" else 48
+        gti = {"best_match": 600, "icon_d2": 400}.get(model, 600)
+        times = [t0 + h * H for h in range(1, 49)]
+        vals = [(gti if 8 <= (t // H) % 24 <= 16 else 0) if i < n else None for i, t in enumerate(times)]
+        key = "global_tilted_irradiance" if model == "best_match" else f"global_tilted_irradiance_{model}"
+        return httpx.Response(200, json={"hourly": {"time": times, key: vals, "temperature_2m": [15] * 48}})
+    return handler, calls, t0
+
+
+def test_multi_source_blend_and_failover(tmp_path):
+    from ems.forecast import blend, parse_fsolar
+    db = Database(tmp_path / "m.db")
+    cfg = ForecastConfig(enabled=True, latitude=47.1, longitude=15.2, calibrate=False, models=["best_match", "icon_d2"],
+                         forecast_solar=True, planes=[{"name": "Süd", "kwp": 5, "tilt": 30, "azimuth": 0}])
+    svc = ForecastService(db, lambda: cfg, lambda: "UTC")
+    handler, calls, t0 = _multi_transport()
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    st = asyncio.run(svc.refresh())
+    assert st["multi"] and {s["id"] for s in st["sources"]} == {"om:best_match", "om:icon_d2", "fsolar"}
+    assert "Forecast.Solar" in st["attribution"] and "Open-Meteo" in st["attribution"]
+    noon, noon2 = t0 + 12 * H, t0 + 36 * H
+    a, b, c = (svc.sources[s]["raw"][noon] for s in ("om:best_match", "om:icon_d2", "fsolar"))
+    assert c == 2500 and a > b > 0
+    assert svc.power_at(noon) == pytest.approx((a + b + c) / 3)         # gleiche Gewichte ohne Kennzahlen
+    assert noon2 not in svc.sources["om:icon_d2"]["raw"]                # ICON-D2 nur 2 Tage
+    assert svc.power_at(noon2) == pytest.approx((svc.sources["om:best_match"]["raw"][noon2] + 2500) / 2)
+    # Forecast.Solar wird wegen des Abruflimits nicht bei jeder Aktualisierung abgefragt
+    n = sum("forecast.solar" in u for u in calls)
+    asyncio.run(svc.refresh())
+    assert sum("forecast.solar" in u for u in calls) == n
+    # Ausfall einer Quelle: die übrigen rechnen weiter, Meldung nennt die Quelle
+    handler2, _, _ = _multi_transport(fail=("icon_d2",))
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler2))
+    st = asyncio.run(svc.refresh())
+    assert "DWD ICON-D2" in st["error"] and svc.power_at(noon) > 0
+    # alle aus: Fehler, letzte Werte bleiben erhalten
+    handler3, _, _ = _multi_transport(fail=("best_match", "icon_d2", "fsolar"))
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler3))
+    asyncio.run(svc.refresh())                       # Werte aus dem Cache der Quellen tragen weiter
+    assert svc.power_at(noon) > 0
+    # Hilfsfunktionen
+    assert blend({"x": {1: 100.0}, "y": {1: 300.0, 2: 50.0}}, {"x": 2.0}, {"x": 3.0, "y": 1.0}) == {1: 225.0, 2: 50.0}
+    p = parse_fsolar({"result": {"watt_hours_period": {"2026-06-01 08:00:00": 100, "2026-06-01 08:30:00": 200,
+                                                       "2026-06-01 09:00:00": 300}},
+                      "message": {"info": {"timezone": "Europe/Vienna"}}}, "UTC")
+    b8 = int(datetime(2026, 6, 1, 8, tzinfo=ZoneInfo("Europe/Vienna")).timestamp())
+    assert p == {b8 - H: 100, b8: 500}
+
+
+def test_weights_follow_measured_accuracy(tmp_path):
+    """Die Quelle, deren festgehaltene Prognose näher an der Messung lag, bekommt das größere Gewicht."""
+    db = Database(tmp_path / "w.db")
+    cfg = ForecastConfig(enabled=True, latitude=47.1, longitude=15.2, calibrate=False, models=["best_match", "icon_d2"],
+                         planes=[{"name": "Süd", "kwp": 5, "tilt": 30, "azimuth": 0}])
+    svc = ForecastService(db, lambda: cfg, lambda: "UTC")
+    handler, _, t0 = _multi_transport()
+    svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    svc._ensure_log()
+    past = [t0 - d * 86400 + h * H for d in range(1, 6) for h in range(8, 17)]
+    db.executemany("INSERT INTO energy(key,bucket,wh) VALUES('site:pv',?,3000)", [(b,) for b in past])
+    db.executemany("INSERT INTO forecast_log(kind,bucket,wh) VALUES(?,?,?)",
+                   [("src:om:best_match", b, 3100.0) for b in past] + [("src:om:icon_d2", b, 1500.0) for b in past])
+    asyncio.run(svc.refresh())
+    s = svc.sources
+    assert s["om:best_match"]["err_pct"] == pytest.approx(3.3, abs=0.1) and s["om:icon_d2"]["err_pct"] == pytest.approx(50)
+    assert s["om:best_match"]["weight"] > 0.95                         # 1/5² gegen 1/50²
+    acc = svc.accuracy(days=10)
+    assert acc["sources"]["om:best_match"]["bias_pct"] == pytest.approx(3.3, abs=0.1)
+    assert acc["sources"]["om:icon_d2"]["name"] == "DWD ICON-D2"
+    # neue Werte je Quelle werden für die Gewichtung festgehalten
+    assert db.query("SELECT COUNT(*) AS n FROM forecast_log WHERE kind='src:om:icon_d2' AND bucket >= ?", (t0,))[0]["n"] > 0

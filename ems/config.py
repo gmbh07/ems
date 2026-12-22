@@ -223,8 +223,15 @@ class PvPlane(BaseModel):
         return (not self.valid_from or day >= self.valid_from) and (not self.valid_to or day <= self.valid_to)
 
 
+# Wettermodelle über Open-Meteo (kostenlos, ohne Schlüssel); „best_match“ = Auswahl von Open-Meteo je Standort
+FORECAST_MODELS = ("best_match", "icon_d2", "icon_eu", "ecmwf_ifs025", "gfs_seamless", "meteofrance_seamless",
+                   "ukmo_seamless")
+
+
 class ForecastConfig(BaseModel):
     enabled: bool = False
+    models: list[str] = Field(default_factory=lambda: ["best_match"])   # je Modell eine eigene Prognose
+    forecast_solar: bool = False            # zusätzlich Forecast.Solar (öffentlicher Zugang ohne Schlüssel)
     address: str = ""
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
@@ -238,6 +245,18 @@ class ForecastConfig(BaseModel):
     adapt_grid_charge: bool = True          # Netzladen: Platz für erwarteten PV-Überschuss freihalten
     adapt_charge_delay: bool = False        # Laden verzögern, solange der restliche Überschuss den Speicher füllt
     delay_margin_pct: float = Field(default=30.0, ge=0, le=200)  # Reserve: Überschuss muss Speicherlücke + x % sein
+
+    @field_validator("models")
+    @classmethod
+    def _models(cls, v):
+        out = [m for m in dict.fromkeys(v or []) if m in FORECAST_MODELS]
+        return out
+
+    @model_validator(mode="after")
+    def _some_source(self):
+        if not self.models and not self.forecast_solar:
+            self.models = ["best_match"]
+        return self
 
 
 class ExternalConfig(BaseModel):

@@ -169,7 +169,7 @@ function LineChart({ series, height = 260, unit = "W", range }) {
       axes: [{ ...axis, values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min) || 1;
         return vals.map(v => { const d = new Date(v * 1000); return span > 800 * 86400 ? String(d.getFullYear()) : span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`) }],
       series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : unit === "€" ? new Date(v * 1000).toLocaleDateString("de-DE", { month: "2-digit", year: "numeric" }) : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
-        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
+        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: s.width || 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
     };
     plot.current?.destroy();
     plot.current = new uPlot(opts, [ts, ...cols], ref.current);
@@ -401,7 +401,7 @@ const SETTINGS = {
     ["currency", "Währung", "text"],
   ] },
   forecast: { title: "PV-Prognose", fields: [
-    ["enabled", "PV-Prognose aktivieren", "bool", { help: "Wetterdaten von Open-Meteo, stündlich aktualisiert" }],
+    ["enabled", "PV-Prognose aktivieren", "bool", { help: "Wetterdaten von Open-Meteo und auf Wunsch Forecast.Solar, stündlich aktualisiert" }],
     ["efficiency_pct", "Systemwirkungsgrad", "num", { unit: "%", nullable: false, help: "Verluste durch Wechselrichter, Kabel, Verschmutzung; üblich 80–90 %", show: d => d.enabled }],
     ["ac_limit_kw", "Wechselrichter-Leistung gesamt", "num", { unit: "kW", help: "Prognose wird darauf begrenzt; leer = keine Grenze", show: d => d.enabled }],
     ["calibrate", "An gemessener PV-Erzeugung angleichen (letzte 14 Tage)", "bool", { show: d => d.enabled }],
@@ -1946,6 +1946,24 @@ function Integrations() {
 // ---------------------------------------------------------------------- Regelung / Einstellungen
 // ====================================================================== PV-Prognose
 const AZ = [[-90, "Ost"], [-45, "Südost"], [0, "Süd"], [45, "Südwest"], [90, "West"], [180, "Nord"]];
+const FC_MODELS = [["best_match", "Open-Meteo Standardauswahl", "wählt je Standort das passende Modell"],
+  ["icon_d2", "DWD ICON-D2", "2,2 km, 2 Tage, Mitteleuropa – sehr genau für AT/DE"], ["icon_eu", "DWD ICON-EU", "7 km, 5 Tage, Europa"],
+  ["ecmwf_ifs025", "ECMWF IFS", "Europäisches Zentrum, 25 km, global"], ["gfs_seamless", "NOAA GFS", "USA, global – unabhängiges Modell"],
+  ["meteofrance_seamless", "Météo-France", "ARPEGE/AROME"], ["ukmo_seamless", "UK Met Office", "global"]];
+function ForecastSources({ d, setD }) {
+  const models = d.models || ["best_match"];
+  const toggle = (m, on) => setD({ ...d, models: on ? [...models, m] : models.filter(x => x !== m) });
+  const n = models.length + (d.forecast_solar ? 1 : 0);
+  return html`<h3 class="small" style="margin-top:12px">Prognosequellen</h3>
+    <p class="muted small" style="margin-top:0">Alle kostenlos und ohne Schlüssel. Jede gewählte Quelle wird für sich gerechnet und an der gemessenen PV-Erzeugung kalibriert; kombiniert wird gewichtet nach dem Fehler der letzten 14 Tage – genauere Quellen zählen stärker, fällt eine aus, rechnen die übrigen weiter. Zwei bis vier unabhängige Quellen sind ein guter Wert.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:4px 12px">
+      ${FC_MODELS.map(([k, name, hint]) => html`<label class="check small"><input type="checkbox" aria-label=${name} checked=${models.includes(k)}
+        disabled=${models.includes(k) && n === 1} onChange=${e => toggle(k, e.target.checked)} /><span>${name} <span class="muted">– ${hint}</span></span></label>`)}
+      <label class="check small"><input type="checkbox" aria-label="Forecast.Solar" checked=${!!d.forecast_solar} disabled=${d.forecast_solar && n === 1}
+        onChange=${e => setD({ ...d, forecast_solar: e.target.checked })} /><span>Forecast.Solar <span class="muted">– eigenes PV-Modell, kostenloser öffentlicher Zugang (Abruflimit je Stunde, heute + morgen)</span></span></label>
+    </div>`;
+}
+
 function ForecastSetup({ d, setD }) {
   const [q, setQ] = useState(d.address || "");
   const [hits, setHits] = useState(null);
@@ -1978,6 +1996,7 @@ function ForecastSetup({ d, setD }) {
     <div class="fields"><label class="f"><span>Breitengrad</span><${DecimalInput} aria-label="Breitengrad" value=${d.latitude} onValue=${v => setD({ ...d, latitude: v })} /></label>
       <label class="f"><span>Längengrad</span><${DecimalInput} aria-label="Längengrad" value=${d.longitude} onValue=${v => setD({ ...d, longitude: v })} /></label></div>
     <p class="muted small">Die Adresse wird nur zur Suche an OpenStreetMap (Nominatim) gesendet; gespeichert werden die Koordinaten. ${d.latitude != null && html`<a href=${`https://www.openstreetmap.org/?mlat=${d.latitude}&mlon=${d.longitude}#map=17/${d.latitude}/${d.longitude}`} target="_blank" rel="noopener">Auf der Karte prüfen</a>`}</p>
+    <${ForecastSources} d=${d} setD=${setD} />
     <h3 class="small" style="margin-top:12px">Dachflächen</h3>
     <div class="scroll"><table><thead><tr><th>Bezeichnung</th><th class="r">kWp</th><th class="r">Neigung °</th><th>Ausrichtung</th><th>gültig ab</th><th>gültig bis</th><th></th></tr></thead><tbody>
       ${planes.map((p, i) => html`<tr>
@@ -2014,6 +2033,9 @@ function ForecastAccuracy() {
     ${kinds.length > 0 && html`<div class="scroll"><table><thead><tr><th>Prognose</th><th class="r">Tage</th><th class="r">Tendenz</th><th class="r">Ø Abweichung je Tag</th><th class="r">Tage innerhalb ±20 %</th></tr></thead><tbody>
       ${kinds.map(([k, v]) => html`<tr><td>${FC_KIND[k]}</td><td class="r">${v.days}</td><td class="r" title="Summe Prognose gegenüber Summe gemessen">${sign(v.bias_pct)}</td><td class="r">${nf1.format(v.mean_abs_pct)} %</td><td class="r">${v.within20_pct} %</td></tr>`)}
     </tbody></table></div>`}
+    ${Object.keys(a.sources || {}).length > 1 && html`<div class="scroll"><table><thead><tr><th>Quelle (kalibriert)</th><th class="r">Tage</th><th class="r">Tendenz</th><th class="r">Ø Abweichung je Tag</th><th class="r">Tage innerhalb ±20 %</th></tr></thead><tbody>
+      ${Object.entries(a.sources).sort((x, y) => x[1].mean_abs_pct - y[1].mean_abs_pct).map(([k, v]) => html`<tr><td>${v.name}</td><td class="r">${v.days}</td><td class="r">${sign(v.bias_pct)}</td><td class="r">${nf1.format(v.mean_abs_pct)} %</td><td class="r">${v.within20_pct} %</td></tr>`)}
+    </tbody></table></div>`}
     <${LineChart} series=${series} unit="kWh" height=${200} />
     <details><summary class="muted small">Werte je Tag (kWh)</summary><div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Tag</th><th class="r">Gemessen</th><th class="r">Vortag</th><th class="r">Abw.</th><th class="r">Kurzfristig</th><th class="r">Abw.</th><th class="r">Modell</th><th class="r">Abw.</th></tr></thead><tbody>
       ${[...a.days].reverse().map(d => html`<tr><td>${fmtDate(d.date)}</td><td class="r">${nf1.format(d.actual_kwh)}</td>
@@ -2028,17 +2050,29 @@ function ForecastCard({ admin }) {
   if (!f || !f.enabled) return null;
   const refresh = async () => { setBusy(true); try { await api("/api/forecast/refresh", { method: "POST" }); toast("Prognose aktualisiert"); reload(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
   const t = f.series.map(x => x.t + 1800);
-  const series = f.series.length ? [{ key: "pv", label: "PV-Prognose", t, v: f.series.map(x => x.pv_w), span: true },
-    { key: "home", label: "Ø Verbrauch", t, v: f.series.map(x => x.load_w), dash: [6, 4], span: true }] : [];
+  const SRC_COL = ["--s3", "--s4", "--s5", "--s6", "--s7", "--s8", "--s2", "--s1"];
+  const series = f.series.length ? [{ key: "pv", label: f.multi ? "PV-Prognose (kombiniert)" : "PV-Prognose", t, v: f.series.map(x => x.pv_w), span: true },
+    { key: "home", label: "Ø Verbrauch", t, v: f.series.map(x => x.load_w), dash: [6, 4], span: true },
+    ...(f.multi ? (f.sources || []).map((src, i) => ({ key: `src${i}`, label: src.name, color: cssVar(SRC_COL[i % SRC_COL.length]), dash: [2, 3], width: 1,
+      t, v: f.series.map(x => x.src?.[src.id] ?? null) })) : [])] : [];
   const c = f.control, p = f.plan;
   return html`<div class="card"><h2>PV-Prognose</h2>
     ${f.error && html`<div class="alert warn">${f.error}</div>`}
     ${f.today_kwh != null ? html`<div class="tiles">
       <div class="tile"><div class="label">Heute</div><div class="value">${nf1.format(f.today_kwh)} kWh</div><div class="sub">noch ${nf1.format(f.remaining_kwh)} kWh</div></div>
-      <div class="tile"><div class="label">Morgen</div><div class="value">${nf1.format(f.tomorrow_kwh)} kWh</div><div class="sub">${f.calib_hours ? `Korrektur ×${nf2.format(f.factor)} (${f.calib_hours} h gemessen)` : "noch nicht kalibriert"}</div></div>
+      <div class="tile"><div class="label">Morgen</div><div class="value">${nf1.format(f.tomorrow_kwh)} kWh</div><div class="sub">${f.multi ? `${f.sources.length} Quellen kombiniert` : f.calib_hours ? `Korrektur ×${nf2.format(f.factor)} (${f.calib_hours} h gemessen)` : "noch nicht kalibriert"}</div></div>
       ${p && html`<div class="tile"><div class="label">Überschuss über Verbrauch</div><div class="value">${kWh(p.remaining_surplus)}</div><div class="sub">heute noch · nächster Tag ${kWh(p.next_surplus)}</div></div>`}
     </div>` : html`<p class="muted">Noch keine Prognose – Standort und Dachflächen eintragen und speichern.</p>`}
     <${LineChart} series=${series} height=${220} range=${[+startOf(new Date(), "day"), +addUnit(startOf(new Date(), "day"), "day", 2)]} />
+    ${f.multi && html`<div class="scroll"><table><thead><tr><th>Quelle</th><th class="r">Heute</th><th class="r">Morgen</th><th class="r" title="Angleichung an die gemessene Erzeugung">Korrektur</th>
+        <th class="r" title="mittlere Abweichung der festgehaltenen Prognose von der Messung, letzte 14 Tage">Abweichung</th><th class="r">Gewicht</th><th>Status</th></tr></thead><tbody>
+      ${f.sources.map(src => html`<tr><td>${src.name}</td><td class="r">${src.today_kwh == null ? "–" : `${nf1.format(src.today_kwh)} kWh`}</td><td class="r">${src.tomorrow_kwh == null ? "–" : `${nf1.format(src.tomorrow_kwh)} kWh`}</td>
+        <td class="r">${src.factor == null ? "–" : `×${nf2.format(src.factor)}`}</td>
+        <td class="r">${src.err_pct == null ? html`<span class="muted" title=${`${src.err_hours} von 24 nötigen Stunden`}>sammelt …</span>` : `±${nf0.format(src.err_pct)} %`}</td>
+        <td class="r">${src.weight == null ? "–" : `${nf0.format(src.weight * 100)} %`}</td>
+        <td class="small">${src.error ? html`<span style="color:var(--critical-text)">${src.error}</span>` : src.fetched ? new Date(src.fetched * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "–"}</td></tr>`)}
+    </tbody></table></div>
+    <p class="muted small">Gewicht = 1 / Abweichung²: eine Quelle mit halb so großer Abweichung zählt viermal so stark. Solange eine Quelle noch keine 24 aussagekräftigen Stunden festgehalten hat, bekommt sie das mittlere Gewicht der übrigen.</p>`}
     ${c && html`<p class="small" style="margin-top:8px"><strong>Auswirkung auf die Regelung:</strong>
       ${c.capacity_missing ? html` <span class="muted">Speicherkapazität fehlt – bitte beim Speicher (Geräte → Bearbeiten) die Kapazität eintragen.</span>` : html`
       Netzladen bis ${pct(c.grid_charge_target_soc)} · Bedarf bis zum nächsten Überschuss ${kWh(p?.bridge_need)}${c.delay ? " · Laden wird verzögert" : ""}`}</p>`}

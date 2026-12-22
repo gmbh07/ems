@@ -731,6 +731,16 @@ Aus der **Adresse** (Suche über OpenStreetMap/Nominatim, gespeichert werden nur
 PV-Prognose für heute und morgen. Wetterdaten: [Open-Meteo](https://open-meteo.com) (Einstrahlung auf die
 geneigte Fläche und Temperatur, CC BY 4.0, ohne Schlüssel).
 
+* **Mehrere Quellen (alle kostenlos, ohne Schlüssel):** je gewähltem Wettermodell von Open-Meteo eine eigene
+  Rechnung – Standardauswahl, DWD ICON-D2 (2,2 km, 2 Tage, sehr genau für Mitteleuropa), DWD ICON-EU, ECMWF,
+  NOAA GFS, Météo-France, UK Met Office – und auf Wunsch [Forecast.Solar](https://forecast.solar) (öffentlicher
+  Zugang mit Abruflimit je Stunde; das EMS fragt höchstens alle 30 min ab, je Ausrichtung eine Abfrage).
+* **Kombination:** Jede Quelle wird für sich kalibriert. Das EMS hält stündlich die Prognose jeder Quelle fest und
+  vergleicht sie mit der gemessenen Erzeugung der letzten 14 Tage; Gewicht = 1 / Abweichung² (eine Quelle mit halb
+  so großer Abweichung zählt viermal so stark). Neue Quellen bekommen bis zu 24 aussagekräftigen Stunden das
+  mittlere Gewicht. Fällt eine Quelle aus oder rechnet sie nicht so weit voraus (ICON-D2), zählen die übrigen.
+  Unter Regelung → Prognose stehen je Quelle Tagessumme, Korrektur, Abweichung und Gewicht, im Diagramm die
+  Einzelkurven, im 30-Tage-Vergleich die Treffsicherheit je Quelle.
 * **Kalibrierung:** Die Prognose wird mit der gemessenen PV-Erzeugung der letzten 14 Tage verglichen
   (Faktor 0,5–1,5). Abgeregelte Stunden ziehen den Faktor nicht nach unten.
 * **Verbrauchsprofil:** durchschnittlicher Hausverbrauch je Stunde, getrennt nach Werktag und Wochenende

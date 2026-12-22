@@ -10,6 +10,12 @@ Ablauf:
     (Einspeisegrenze) den Faktor nicht nach unten ziehen. Faktor 0,5 … 1,5.
   * Verbrauchsprofil: durchschnittlicher Hausverbrauch je Stunde (Werktag/Wochenende) der letzten 14 Tage
 
+Mehrere Quellen (alle kostenlos, ohne Schlüssel): je gewähltem Wettermodell von Open-Meteo eine eigene Rechnung
+(z. B. DWD ICON-D2, ECMWF, GFS) und auf Wunsch Forecast.Solar (öffentlicher Zugang, Abruflimit je Stunde – höchstens
+alle 30 min abgefragt). Jede Quelle wird für sich kalibriert; kombiniert wird gewichtet nach ihrem Fehler: die
+stündlich festgehaltene Prognose jeder Quelle (forecast_log „src:<quelle>“) wird mit der gemessenen Erzeugung der
+letzten 14 Tage verglichen, Gewicht = 1 / Fehler². Fällt eine Quelle aus, rechnen die übrigen weiter.
+
 Die Regelung fragt nur bereits berechnete Werte ab (keine Netzwerkzugriffe im Regelzyklus).
 """
 from __future__ import annotations
@@ -36,6 +42,71 @@ TEMP_COEFF = -0.004          # Leistungsänderung je °C Zelltemperatur über 25
 CALIB_DAYS = 14
 CALIB_QUANTILE = 0.7
 REFRESH_S = 3600
+FSOLAR_URL = "https://api.forecast.solar/estimate"
+FSOLAR_MIN_S = 1800          # öffentlicher Zugang: Abruflimit je Stunde – höchstens alle 30 min abfragen
+MIN_ERR_PCT = 5.0            # kleinster Fehler für die Gewichtung (sonst dominiert eine Quelle nach wenigen Tagen)
+WEIGHT_MIN_HOURS = 24        # so viele aussagekräftige Stunden braucht eine Quelle für ein eigenes Gewicht
+SOURCE_NAMES = {"om:best_match": "Open-Meteo (Standardauswahl)", "om:icon_d2": "DWD ICON-D2",
+                "om:icon_eu": "DWD ICON-EU", "om:ecmwf_ifs025": "ECMWF IFS", "om:gfs_seamless": "NOAA GFS",
+                "om:meteofrance_seamless": "Météo-France", "om:ukmo_seamless": "UK Met Office",
+                "fsolar": "Forecast.Solar"}
+
+
+def source_ids(cfg) -> list[str]:
+    return [f"om:{m}" for m in cfg.models] + (["fsolar"] if cfg.forecast_solar else [])
+
+
+def source_error(series: dict[int, float], measured: dict[int, float], factor: float, kwp: float,
+                 now: float) -> tuple[float | None, int]:
+    """Mittlere absolute Abweichung (in % der mittleren Erzeugung) über aussagekräftige Stunden."""
+    limit = max(50.0, kwp * 100.0)
+    pairs = [(series[b] * factor, measured.get(b, 0.0)) for b in series
+             if b + 3600 <= now and (series[b] * factor >= limit or measured.get(b, 0.0) >= limit)]
+    if len(pairs) < WEIGHT_MIN_HOURS:
+        return None, len(pairs)
+    act = sum(a for _, a in pairs)
+    if act <= 0:
+        return None, len(pairs)
+    return round(sum(abs(f - a) for f, a in pairs) / act * 100, 1), len(pairs)
+
+
+def blend(sources: dict[str, dict[int, float]], factors: dict[str, float], weights: dict[str, float]) -> dict[int, float]:
+    """Gewichtetes Mittel der kalibrierten Quellen je Stunde; fehlt eine Quelle in einer Stunde, zählen die übrigen."""
+    out = {}
+    for b in sorted({b for v in sources.values() for b in v}):
+        num = den = 0.0
+        for sid, raw in sources.items():
+            v = raw.get(b)
+            if v is None:
+                continue
+            w = weights.get(sid, 1.0)
+            num += w * factors.get(sid, 1.0) * v
+            den += w
+        if den:
+            out[b] = num / den
+    return out
+
+
+def parse_fsolar(data: dict, tz_default: str) -> dict[int, float]:
+    """Forecast.Solar-Antwort → Wh je Stunde (Stundenbeginn, UTC-Sekunden). watt_hours_period = Energie des
+    Abschnitts, der zum Zeitstempel (Ortszeit des Standorts) endet."""
+    res = (data or {}).get("result") or {}
+    periods = res.get("watt_hours_period") or {}
+    zone = ((data.get("message") or {}).get("info") or {}).get("timezone") or tz_default
+    try:
+        tz = ZoneInfo(zone)
+    except Exception:                                  # noqa: BLE001
+        tz = ZoneInfo(tz_default)
+    out: dict[int, float] = {}
+    for k, wh in periods.items():
+        try:
+            t = datetime.fromisoformat(str(k)).replace(tzinfo=tz).timestamp()
+            v = float(wh)
+        except (TypeError, ValueError):
+            continue
+        b = int(t - 1) // 3600 * 3600
+        out[b] = out.get(b, 0.0) + max(0.0, v)
+    return out
 
 
 LOG_TABLE = ("CREATE TABLE IF NOT EXISTS forecast_log(kind TEXT NOT NULL, bucket INTEGER NOT NULL, "
@@ -116,7 +187,7 @@ def bucket_power(planes: list[dict], wx: dict[str, dict[int, tuple]], bucket: in
             continue
         key = plane.get("_wx") or orient_key(plane["tilt"], plane["azimuth"])
         w = wx.get(key, {}).get(bucket)
-        if w is None:
+        if w is None or w[0] is None:            # z. B. ICON-D2 rechnet nur 2 Tage voraus
             missing = True
             continue
         total += plane_power(w[0], w[1], plane["kwp"], efficiency)
@@ -208,8 +279,10 @@ class ForecastService:
         self.get_tz = get_tz
         self.client_factory = lambda: httpx.AsyncClient(timeout=20, follow_redirects=True,
                                                         headers={"User-Agent": USER_AGENT})
-        self.raw: dict[int, float] = {}   # Rohprognose W je Stundenbeginn
+        self.raw: dict[int, float] = {}   # Rohprognose W je Stundenbeginn (bei mehreren Quellen: kombiniert)
         self.factor = 1.0
+        self.sources: dict[str, dict] = {}   # Quelle → {"raw": {Stunde: W}, "error", "fetched", "factor", ...}
+        self.recalc_factor = 1.0
         self.calib_hours = 0
         self.profile: dict[tuple[bool, int], float] = {}
         self.fetched: float | None = None
@@ -232,12 +305,18 @@ class ForecastService:
         self.fetched = c.get("fetched")
         self.error = c.get("error")
         self.profile = {(bool(int(k[0])), int(k[2:])): v for k, v in c.get("profile", {}).items()}
+        self.recalc_factor = c.get("recalc_factor", self.factor)
+        for sid, v in (c.get("sources") or {}).items():
+            self.sources[sid] = {**v, "raw": {int(k): float(x) for k, x in (v.get("raw") or {}).items()}}
 
     def _save_cache(self) -> None:
         self.db.set_meta("forecast.cache", json.dumps({
             "raw": {str(k): round(v, 1) for k, v in self.raw.items()}, "factor": self.factor,
             "calib_hours": self.calib_hours, "fetched": self.fetched, "error": self.error,
-            "profile": {f"{int(we)}:{h}": round(v, 1) for (we, h), v in self.profile.items()}}))
+            "profile": {f"{int(we)}:{h}": round(v, 1) for (we, h), v in self.profile.items()},
+            "recalc_factor": self.recalc_factor,
+            "sources": {sid: {**v, "raw": {str(k): round(x, 1) for k, x in v["raw"].items()}}
+                        for sid, v in self.sources.items()}}))
 
     @property
     def active(self) -> bool:
@@ -273,9 +352,12 @@ class ForecastService:
         return out
 
     async def _weather(self, client, lat: float, lon: float, tilt: float, azimuth: float,
-                       start: str | None = None, end: str | None = None, url: str = FORECAST_URL) -> dict:
+                       start: str | None = None, end: str | None = None, url: str = FORECAST_URL,
+                       model: str = "best_match") -> dict:
         params = {"latitude": lat, "longitude": lon, "hourly": "global_tilted_irradiance,temperature_2m",
                   "tilt": tilt, "azimuth": azimuth, "timeformat": "unixtime", "timezone": "GMT"}
+        if model and model != "best_match":
+            params["models"] = model
         if start:
             params.update({"start_date": start, "end_date": end or start})
         else:
@@ -291,10 +373,41 @@ class ForecastService:
                 reason = ""
             raise ForecastError(f"Wetterdienst: HTTP {r.status_code} {reason}".strip())
         h = r.json().get("hourly") or {}
-        if "time" not in h or "global_tilted_irradiance" not in h:
+        # mit Modellwahl heißen die Reihen je nach Version „…_<modell>“
+        gti = h.get("global_tilted_irradiance") or h.get(f"global_tilted_irradiance_{model}")
+        temp = h.get("temperature_2m") or h.get(f"temperature_2m_{model}")
+        if "time" not in h or gti is None:
             raise ForecastError("Wetterdienst: unerwartete Antwort")
-        return {"time": h["time"], "gti": h["global_tilted_irradiance"],
-                "temp": h.get("temperature_2m") or [None] * len(h["time"])}
+        return {"time": h["time"], "gti": gti, "temp": temp or [None] * len(h["time"])}
+
+    async def _fsolar(self, client, cfg, planes: list[dict], tz_name: str) -> dict[int, float]:
+        """Forecast.Solar (öffentlich, ohne Schlüssel): je Ausrichtung eine Abfrage mit der Summe der kWp."""
+        day = datetime.now(ZoneInfo(tz_name)).date().isoformat()
+        groups: dict[tuple, float] = {}
+        for p in planes:
+            if _plane_valid(p, day):
+                k = (round(float(p["tilt"])), round(float(p["azimuth"])))
+                groups[k] = groups.get(k, 0.0) + float(p["kwp"])
+        out: dict[int, float] = {}
+        for (tilt, az), kwp in groups.items():
+            url = f"{FSOLAR_URL}/{cfg.latitude:.4f}/{cfg.longitude:.4f}/{tilt}/{az}/{kwp:.3f}"
+            try:
+                r = await client.get(url, headers={"Accept": "application/json"})
+            except httpx.HTTPError as e:
+                raise ForecastError(f"Forecast.Solar nicht erreichbar ({type(e).__name__})") from e
+            if r.status_code == 429:
+                raise ForecastError("Forecast.Solar: Abruflimit des kostenlosen Zugangs erreicht – nächster Versuch später")
+            if r.status_code != 200:
+                raise ForecastError(f"Forecast.Solar: HTTP {r.status_code}")
+            try:
+                part = parse_fsolar(r.json(), tz_name)
+            except ValueError:
+                raise ForecastError("Forecast.Solar: unerwartete Antwort") from None
+            for b, wh in part.items():
+                out[b] = out.get(b, 0.0) + wh
+        if not out:
+            raise ForecastError("Forecast.Solar: keine Werte")
+        return out
 
     async def refresh(self) -> dict:
         cfg = self.get_cfg()
@@ -308,24 +421,51 @@ class ForecastService:
                   and (not p.valid_to or p.valid_to >= first) and (not p.valid_from or p.valid_from <= last)]
         if not planes:
             raise ForecastError("Keine PV-Fläche mit Leistung (kWp) angelegt, die aktuell gültig ist")
-        try:
-            wx: dict[str, dict[int, tuple]] = {}
-            async with self.client_factory() as c:
-                for p in planes:                  # je Ausrichtung nur eine Abfrage
-                    key = orient_key(p["tilt"], p["azimuth"])
-                    if key not in wx:
-                        wx[key] = series_to_wx(await self._weather(c, cfg.latitude, cfg.longitude,
-                                                                   p["tilt"], p["azimuth"]))
-        except ForecastError as e:
-            self.error = str(e)
-            self._save_cache()
-            raise
         ac = cfg.ac_limit_kw * 1000 if cfg.ac_limit_kw else None
-        self.wx = wx
-        buckets = sorted({b for v in wx.values() for b in v})
-        self.raw = {b: bucket_power(planes, wx, b, cfg.efficiency_pct / 100.0, ac, tz) or 0.0 for b in buckets}
-        self.fetched = time.time()
-        self.error = None
+        ids = source_ids(cfg)
+        primary = next((i for i in ids if i.startswith("om:")), None)
+        now = time.time()
+        keep_from = int(now) - (PAST_DAYS + 2) * 86400
+        errors = []
+        async with self.client_factory() as c:
+            for sid in ids:
+                src = self.sources.get(sid) or {"raw": {}}
+                try:
+                    if sid == "fsolar":
+                        if src.get("raw") and src.get("fetched") and now - src["fetched"] < FSOLAR_MIN_S:
+                            continue                       # Abruflimit schonen, letzte Werte gelten weiter
+                        new = await self._fsolar(c, cfg, planes, self.get_tz())
+                        if ac:
+                            new = {b: min(v, ac) for b, v in new.items()}
+                    else:
+                        wx: dict[str, dict[int, tuple]] = {}
+                        for p in planes:                  # je Ausrichtung nur eine Abfrage
+                            key = orient_key(p["tilt"], p["azimuth"])
+                            if key not in wx:
+                                wx[key] = series_to_wx(await self._weather(c, cfg.latitude, cfg.longitude,
+                                                                           p["tilt"], p["azimuth"], model=sid[3:]))
+                        if sid == primary:
+                            self.wx = wx
+                        new = {}
+                        for b in sorted({b for v in wx.values() for b in v}):
+                            v = bucket_power(planes, wx, b, cfg.efficiency_pct / 100.0, ac, tz)
+                            if v is not None:
+                                new[b] = v
+                    raw = {b: v for b, v in src.get("raw", {}).items() if b >= keep_from}
+                    raw.update(new)                       # ältere Stunden (z. B. Forecast.Solar: nur heute/morgen) bleiben
+                    self.sources[sid] = {**src, "raw": raw, "error": None, "fetched": now}
+                except ForecastError as e:
+                    errors.append(f"{SOURCE_NAMES.get(sid, sid)}: {e}" if len(ids) > 1 else str(e))
+                    self.sources[sid] = {**src, "raw": src.get("raw", {}), "error": str(e)}
+        for sid in list(self.sources):
+            if sid not in ids:
+                del self.sources[sid]
+        if not any(self.sources[s]["raw"] for s in ids):
+            self.error = "; ".join(errors) or "Keine Prognosequelle lieferte Werte"
+            self._save_cache()
+            raise ForecastError(self.error)
+        self.fetched = now
+        self.error = "; ".join(errors) or None
         await self.db.run(self._update_history)
         await self.db.run(self.log_forecast)
         self._save_cache()
@@ -340,12 +480,40 @@ class ForecastService:
         since = int(time.time()) - CALIB_DAYS * 86400
         pv = {r["bucket"]: r["wh"] for r in self.db.query(
             "SELECT bucket, wh FROM energy WHERE key = 'site:pv' AND bucket >= ?", (since,))}
-        if cfg.calibrate:
-            day = datetime.now(tz).date().isoformat()
-            self.factor, self.calib_hours = calibration(self.raw, pv, sum(p.kwp for p in cfg.planes
-                                                                          if p.valid_on(day)))
-        else:
-            self.factor, self.calib_hours = 1.0, 0
+        day = datetime.now(tz).date().isoformat()
+        kwp = sum(p.kwp for p in cfg.planes if p.valid_on(day))
+        now = time.time()
+        self._ensure_log()
+        logged: dict[str, dict[int, float]] = {}
+        for r in self.db.query("SELECT kind, bucket, wh FROM forecast_log WHERE kind LIKE 'src:%' AND bucket >= ?",
+                               (since,)):
+            logged.setdefault(r["kind"][4:], {})[r["bucket"]] = r["wh"]
+        ids = [sid for sid in source_ids(cfg) if self.sources.get(sid, {}).get("raw")]
+        factors, weights, errs = {}, {}, {}
+        for sid in ids:
+            src = self.sources[sid]
+            hist = {b: v for b, v in src["raw"].items() if b + 3600 <= now}
+            hist.update(logged.get(sid, {}))          # festgehaltene Prognose hat Vorrang vor nachträglichen Werten
+            f, n = calibration(hist, pv, kwp, now) if cfg.calibrate else (1.0, 0)
+            err, eh = source_error(logged.get(sid, {}), pv, f, kwp, now)
+            factors[sid], errs[sid] = f, err
+            src.update(factor=f, calib_hours=n, err_pct=err, err_hours=eh)
+        known = [e for e in errs.values() if e is not None]
+        for sid in ids:                               # ohne eigene Kennzahl: mittleres Gewicht der übrigen
+            e = errs[sid] if errs[sid] is not None else (sum(known) / len(known) if known else 10.0)
+            weights[sid] = 1.0 / max(MIN_ERR_PCT, e) ** 2
+        tot = sum(weights.values()) or 1.0
+        for sid in ids:
+            self.sources[sid]["weight"] = round(weights[sid] / tot, 3)
+        if len(ids) == 1:                             # eine Quelle: Rohwerte und Faktor wie bisher
+            self.raw = dict(self.sources[ids[0]]["raw"])
+            self.factor, self.calib_hours = factors[ids[0]], self.sources[ids[0]]["calib_hours"]
+        elif ids:
+            self.raw = blend({sid: self.sources[sid]["raw"] for sid in ids}, factors, weights)
+            self.factor = 1.0                         # bereits je Quelle kalibriert
+            self.calib_hours = max(self.sources[sid]["calib_hours"] for sid in ids)
+        primary = next((sid for sid in ids if sid.startswith("om:")), None)
+        self.recalc_factor = factors.get(primary, self.factor) if primary else self.factor
         rows = self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:home' AND bucket >= ? "
                              "AND bucket < ?", (since, int(time.time()) // 3600 * 3600))
         self.profile = consumption_profile(rows, tz, cfg.base_load_w)
@@ -385,6 +553,12 @@ class ForecastService:
                 rows.append(("model", b, w))
         self.db.executemany("INSERT INTO forecast_log(kind,bucket,wh) VALUES(?,?,?) "
                             "ON CONFLICT(kind,bucket) DO UPDATE SET wh = excluded.wh", rows)
+        # je Quelle die unkalibrierte Prognose vor Beginn der Stunde (Grundlage der Gewichtung)
+        src_rows = [(f"src:{sid}", b, round(v, 1)) for sid, src in self.sources.items()
+                    for b, v in src.get("raw", {}).items() if b >= hour0]
+        if src_rows:
+            self.db.executemany("INSERT INTO forecast_log(kind,bucket,wh) VALUES(?,?,?) "
+                                "ON CONFLICT(kind,bucket) DO UPDATE SET wh = excluded.wh", src_rows)
         # Wetter je Ausrichtung dazu, damit die Werte bei geänderter Anlagenbeschreibung nachgerechnet werden können
         wx_rows = [(kind, b, key, w[0], w[1]) for kind, b, _ in rows
                    for key, series in (getattr(self, "wx", None) or {}).items()
@@ -412,9 +586,17 @@ class ForecastService:
 
         logged = self.db.query("SELECT kind, bucket, wh FROM forecast_log WHERE bucket >= ? AND bucket < ?", (start, end))
         if not logged:
-            return {"days": [], "summary": {}, "hint": None}
+            return {"days": [], "summary": {}, "hint": None, "sources": {}}
+        src_days: dict[str, dict[str, float]] = {}
         for r in logged:
-            add(datetime.fromtimestamp(r["bucket"], tz).date().isoformat(), r["kind"], r["wh"])
+            d = datetime.fromtimestamp(r["bucket"], tz).date().isoformat()
+            if r["kind"].startswith("src:"):
+                per.setdefault(d, {"actual": 0.0, "dayahead": None, "latest": None, "model": None})
+                sid = r["kind"][4:]
+                f = (self.sources.get(sid) or {}).get("factor", 1.0)
+                src_days.setdefault(sid, {})[d] = src_days.get(sid, {}).get(d, 0.0) + r["wh"] * f
+            else:
+                add(d, r["kind"], r["wh"])
         for r in self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:pv' AND bucket >= ? AND bucket < ?",
                                (start, end)):
             d = datetime.fromtimestamp(r["bucket"], tz).date().isoformat()
@@ -430,7 +612,13 @@ class ForecastService:
                                        if v[k] is not None and v["actual"] >= 500 else None)
             out.append(row)
         summary = {k: _accuracy_summary(out, k) for k in ("dayahead", "latest", "model")}
-        return {"days": out, "summary": summary, "hint": _accuracy_hint(summary)}
+        sources = {}
+        for sid, days in src_days.items():
+            rows = [{"src_kwh": days[r["date"]] / 1000, "actual_kwh": r["actual_kwh"]} for r in out if r["date"] in days]
+            sm = _accuracy_summary(rows, "src")
+            if sm:
+                sources[sid] = {**sm, "name": SOURCE_NAMES.get(sid, sid)}
+        return {"days": out, "summary": summary, "hint": _accuracy_hint(summary), "sources": sources}
 
     def _config_sig(self) -> str:
         cfg = self.get_cfg()
@@ -490,7 +678,7 @@ class ForecastService:
         planes = [p.model_dump() for p in cfg.planes if p.kwp > 0]
         eff = cfg.efficiency_pct / 100.0
         ac = cfg.ac_limit_kw * 1000 if cfg.ac_limit_kw else None
-        factor = self.factor if cfg.calibrate else 1.0
+        factor = self.recalc_factor if cfg.calibrate else 1.0
 
         def load():
             self._ensure_log()
@@ -612,8 +800,25 @@ class ForecastService:
         tz = ZoneInfo(self.get_tz())
         start = datetime.fromtimestamp(now, tz).replace(hour=0, minute=0, second=0, microsecond=0)
         t0 = int(start.timestamp())
-        series = [{"t": b, "pv_w": round(self.power_at(b)), "load_w": round(self.load_at(b))}
+        multi = len(self.sources) > 1
+        series = [{"t": b, "pv_w": round(self.power_at(b)), "load_w": round(self.load_at(b)),
+                   **({"src": {sid: (round(v * src.get("factor", 1.0)) if (v := src["raw"].get(b)) is not None else None)
+                               for sid, src in self.sources.items()}} if multi else {})}
                   for b in range(t0, t0 + 48 * 3600, 3600)] if self.raw else []
+
+        def src_day(src, off):
+            day = (start + timedelta(days=off)).date()
+            vals = [v for b, v in src["raw"].items() if datetime.fromtimestamp(b, tz).date() == day]
+            return round(sum(vals) * src.get("factor", 1.0) / 1000, 2) if vals else None
+        sources = [{"id": sid, "name": SOURCE_NAMES.get(sid, sid), "error": src.get("error"),
+                    "fetched": src.get("fetched"), "factor": src.get("factor"), "weight": src.get("weight"),
+                    "err_pct": src.get("err_pct"), "err_hours": src.get("err_hours", 0),
+                    "today_kwh": src_day(src, 0), "tomorrow_kwh": src_day(src, 1)}
+                   for sid, src in self.sources.items()]
+        attribution = "Wetterdaten: Open-Meteo.com (CC BY 4.0)" if any(s.startswith("om:") for s in self.sources) \
+            or not self.sources else ""
+        if "fsolar" in self.sources:
+            attribution = (attribution + " · " if attribution else "") + "PV-Prognose: Forecast.Solar"
         return {
             "enabled": cfg.enabled, "fetched": self.fetched, "error": self.error,
             "factor": self.factor, "calib_hours": self.calib_hours,
@@ -624,8 +829,8 @@ class ForecastService:
                                        and datetime.fromtimestamp(b, tz).date() == start.date()) / 1000, 2)
             if self.raw else None,
             "plan": self.plan(now) if self.raw else None,
-            "series": series,
-            "attribution": "Wetterdaten: Open-Meteo.com (CC BY 4.0)",
+            "series": series, "sources": sources, "multi": multi,
+            "attribution": attribution,
         }
 
 
