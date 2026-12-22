@@ -2094,6 +2094,44 @@ function MbSourcePicker({ onClose, onAdd }) {
   </${Dialog}>`;
 }
 
+// API-Keys externer Systeme: je System ein eigener, benannter Schlüssel, einzeln löschbar
+function ApiKeysCard({ onChange }) {
+  const [d, load] = usePoll(() => api("/api/system/api_keys"), 30000);
+  const [name, setName] = useState("");
+  const [fresh, setFresh] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const keyRef = useRef();
+  const act = async (fn, msg) => { setBusy(true); try { const r = await fn(); if (msg) toast(msg); await load(); onChange(); return r || true; } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const create = async (e) => { e.preventDefault(); const r = await act(() => api("/api/system/api_keys", { method: "POST", body: { name } })); if (r) { setFresh(r); setName(""); } };
+  const rename = async (e) => { e.preventDefault(); if (await act(() => api(`/api/system/api_keys/${edit.id}`, { method: "PUT", body: { name: edit.name } }), "Name geändert")) setEdit(null); };
+  const del = async (k) => {
+    if (!confirm(`API-Key „${k.name}“ löschen? Dieses System hat danach keinen Zugriff mehr. Alle anderen API-Keys bleiben gültig.`)) return;
+    if (await act(() => api(`/api/system/api_keys/${k.id}`, { method: "DELETE" }), `API-Key „${k.name}“ gelöscht`) && fresh?.id === k.id) setFresh(null);
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(fresh.key); toast("In die Zwischenablage kopiert"); }
+    catch { keyRef.current?.select(); toast(document.execCommand("copy") ? "In die Zwischenablage kopiert" : "Bitte markieren und von Hand kopieren"); }   // ohne https
+  };
+  const when = (t) => new Date(t * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
+  return html`<div class="card"><h2>API-Keys</h2>
+    <p class="muted small">Für jedes externe System einen eigenen Schlüssel erzeugen. So ist klar, wer zugreift, und ein einzelner Schlüssel lässt sich löschen, ohne die anderen Systeme zu stören.
+      Ein API-Key darf Werte lesen sowie Vorgaben und Betriebsarten setzen, aber keine Einstellungen ändern.</p>
+    ${fresh && html`<div class="alert" style="display:block"><strong>Neuer API-Key für „${fresh.name}“</strong> – jetzt kopieren und im externen System eintragen, er wird nur dieses eine Mal angezeigt.
+      <div class="row" style="margin-top:8px"><input ref=${keyRef} readonly value=${fresh.key} style="flex:1;min-width:200px;max-width:420px;font-family:monospace" aria-label="Neuer API-Key" onFocus=${e => e.target.select()} />
+        <button onClick=${copy}>Kopieren</button><button class="ghost" onClick=${() => setFresh(null)}>Fertig</button></div></div>`}
+    ${d && (d.keys.length > 0 || d.config_key) && html`<div style="overflow-x:auto"><table><thead><tr><th>Externes System</th><th class="hide-s">Schlüssel</th><th class="hide-s">Erzeugt</th><th>Zuletzt verwendet</th><th></th></tr></thead><tbody>
+      ${d.keys.map(k => html`<tr key=${k.id}><td>${edit?.id === k.id ? html`<form class="row" onSubmit=${rename}><input value=${edit.name} maxlength="60" aria-label="Name des API-Keys" onInput=${e => setEdit({ ...edit, name: e.target.value })} />
+            <button class="primary small" disabled=${busy || !edit.name.trim()}>Speichern</button><button type="button" class="ghost small" onClick=${() => setEdit(null)}>Abbrechen</button></form>` : html`<strong>${k.name}</strong>`}</td>
+        <td class="hide-s"><code>${k.hint ? `…${k.hint}` : "•••"}</code></td><td class="hide-s">${when(k.created_at)}</td><td>${k.last_used ? when(k.last_used) : html`<span class="muted">noch nie</span>`}</td>
+        <td style="text-align:right"><button class="ghost small" disabled=${busy} aria-label=${`${k.name} umbenennen`} onClick=${() => setEdit({ id: k.id, name: k.name })}>Umbenennen</button>
+          <button class="danger small" disabled=${busy} aria-label=${`${k.name} löschen`} onClick=${() => del(k)}>Löschen</button></td></tr>`)}
+      ${d.config_key && html`<tr><td>Fester Schlüssel</td><td colspan="4" class="muted small">steht als <code>api.api_key</code> in der Datei config.yaml und lässt sich nur dort ändern</td></tr>`}
+    </tbody></table></div>`}
+    <form class="row" style="margin-top:12px" onSubmit=${create}><input value=${name} maxlength="60" placeholder="Name, z. B. Home Assistant" aria-label="Name für neuen API-Key" style="flex:1;min-width:200px;max-width:320px" onInput=${e => setName(e.target.value)} />
+      <button class="primary" disabled=${busy || !name.trim()}>API-Key erzeugen</button></form></div>`;
+}
+
 function Integrations() {
   const [d, reload] = usePoll(() => api("/api/integrations"), 0);
   if (!d) return html`<h1>API & Schnittstellen</h1><p class="muted">Lade …</p>`;
@@ -2104,13 +2142,14 @@ function Integrations() {
       <tr><td><strong>smart1-Portal</strong><div class="muted small">Messwerte importieren (diese Seite)</div></td><td>${st(d.smart1)}</td></tr>
       <tr><td><strong>EG-Austria</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy-communities">Wirtschaftlichkeit → Energiegemeinschaften</a></div></td><td>${st(d.eg_austria)}</td></tr>
       <tr><td><strong>eg.info</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy-communities">Wirtschaftlichkeit → Energiegemeinschaften</a></div></td><td>${st(d.eg_info)}</td></tr>
-      <tr><td><strong>EMS-API (REST)</strong><div class="muted small">für Direktvermarkter, Node-RED, eigene Skripte</div></td><td>${d.api_key_set ? html`<span class="badge"><i class="dot good"></i>API-Key vorhanden</span>` : html`<span class="badge">kein API-Key</span>`}</td></tr>
+      <tr><td><strong>EMS-API (REST)</strong><div class="muted small">für Direktvermarkter, Node-RED, eigene Skripte</div></td><td>${d.api_keys ? html`<span class="badge"><i class="dot good"></i>${d.api_keys === 1 ? "1 API-Key" : `${d.api_keys} API-Keys`}</span>` : html`<span class="badge">kein API-Key</span>`}</td></tr>
       <tr><td><strong>Modbus-Server (Relay)</strong><div class="muted small">Werte für Loxone, ioBroker, Home Assistant, SPS – unter <a href="#/modbusserver">Modbus-Server</a></div></td><td>${d.modbus_server?.running ? html`<span class="badge"><i class="dot good"></i>aktiv, Port ${d.modbus_server.port}</span>` : d.modbus_server?.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge">aus</span>`}</td></tr>
       <tr><td><strong>MQTT / Home Assistant</strong><div class="muted small">unter <a href="#/system">System</a></div></td><td>${d.mqtt ? html`<span class="badge"><i class="dot good"></i>aktiv</span>` : html`<span class="badge">aus</span>`}</td></tr>
     </tbody></table></div>
+    <${ApiKeysCard} onChange=${reload} />
     <${Smart1Card} st=${d.smart1} reload=${reload} />
     <div class="card"><h2>EMS-API (REST)</h2>
-      <p class="muted small">Andere Systeme lesen den Zustand und setzen Vorgaben mit dem Header <code>X-API-Key</code>. Den Schlüssel unter <a href="#/system">System</a> erzeugen. Vorgaben verfallen nach <code>timeout_s</code> und müssen regelmäßig gesendet werden.</p>
+      <p class="muted small">Andere Systeme lesen den Zustand und setzen Vorgaben mit dem Header <code>X-API-Key</code>. Den Schlüssel oben unter „API-Keys“ erzeugen, je System einen eigenen. Vollständige Dokumentation: <a href="/api/docs" target="_blank">/api/docs</a>. Vorgaben verfallen nach <code>timeout_s</code> und müssen regelmäßig gesendet werden.</p>
       <table><thead><tr><th>Aufruf</th><th>Zweck</th></tr></thead><tbody>
         <tr><td><code>GET /api/status</code></td><td>Anlagen- und Gerätewerte, aktive Vorgaben</td></tr>
         <tr><td><code>POST /api/setpoints</code></td><td>Vorgaben, z. B. <code>{"pv_limit_pct": 60, "battery_power_w": -3000}</code></td></tr>
@@ -2308,7 +2347,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
   ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"], ["control-gridop", "Netzbetreiber"], ["control-nak", "Netzanschluss (NAK)"]];
 function SubTabs({ tabs, active, label }) {
-  return html`<nav class="ctabs" aria-label=${label}>${tabs.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
+  return html`<nav class="ctabs" aria-label=${label}>${sortMenu(tabs).map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
 }
 const ControlTabs = ({ active }) => html`<${SubTabs} tabs=${CONTROL_TABS} active=${active} label="Regelung" />`;
 function useSettings() { return usePoll(() => api("/api/settings"), 0); }
@@ -4368,7 +4407,6 @@ function SystemUpdate() {
 function System({ onDemo }) {
   const [sys, reloadSys] = usePoll(() => api("/api/system"), 5000);
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
-  const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!sys || !s) return html`<p class="muted">Lade …</p>`;
   const demo = async (on) => {
@@ -4376,7 +4414,6 @@ function System({ onDemo }) {
     setBusy(true);
     try { await api("/api/settings/system", { method: "PUT", body: { ...s.system, demo: on } }); toast(on ? "Demo-Modus eingeschaltet" : "Demo-Modus beendet"); reload(); reloadSys(); onDemo(); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  const newKey = async () => { if (sys.api_key && !confirm("Neuen API-Key erzeugen? Der alte wird ungültig.")) return; await api("/api/system/api_key", { method: "POST" }); setShowKey(true); reloadSys(); reload(); };
   const days = Math.floor(sys.uptime_s / 86400), hrs = Math.floor(sys.uptime_s % 86400 / 3600);
   return html`<h1>System</h1><${SysTabs} active="system" />
     <div class="grid g2">
@@ -4390,9 +4427,7 @@ function System({ onDemo }) {
           <a class="btn ghost" href="/api/system/dbexport?series=false" download title="ohne 5-Minuten-Verläufe – deutlich kleiner; Energie je Stunde bleibt vollständig">ohne Verläufe (kleiner)</a></div></div>
       <div class="card"><h2>Demo-Modus</h2><p>${sys.demo ? "Der Demo-Modus ist aktiv: ein eingebauter Simulator stellt eine Beispielanlage mit PV, Speicher, Wallbox, Heizstab und Unterzähler bereit." : "Der Demo-Modus ist aus."}</p>
         <button class=${sys.demo ? "danger" : ""} disabled=${busy} onClick=${() => demo(!sys.demo)}>${sys.demo ? "Demo-Modus beenden" : "Demo-Modus einschalten"}</button></div>
-      <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small">Für Vorgaben per REST (z. B. Direktvermarkter, Home Assistant): Header <code>X-API-Key</code>. Dokumentation: <a href="/api/docs" target="_blank">/api/docs</a></p>
-        <div class="row"><input readonly value=${sys.api_key ? (showKey ? sys.api_key : "••••••••••••••••") : "kein Schlüssel"} style="max-width:320px" aria-label="API-Key" />
-          ${sys.api_key && html`<button onClick=${() => setShowKey(!showKey)}>${showKey ? "Verbergen" : "Anzeigen"}</button>`}<button onClick=${newKey}>Neu erzeugen</button></div></div>
+      <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small" style="margin-bottom:0">API-Keys für externe Systeme werden unter <a href="#/api">API</a> verwaltet.</p></div>
       <${SettingsCard} section="system" data=${s.system} onSaved=${reload} />
       <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${() => { reload(); setTimeout(reloadSys, 1500); }}>
         <span class="muted small">${!sys.mqtt.enabled ? "" : sys.mqtt.connected ? `✓ verbunden${s.mqtt.ha_discovery ? ` · ${sys.mqtt.ha_entities} Entitäten in Home Assistant` : ""}` : `✗ nicht verbunden${sys.mqtt.error ? ": " + sys.mqtt.error : ""}`}</span>
@@ -5057,12 +5092,76 @@ const PAGES = [
   ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["setup", "Einrichtung", "✦", SetupWizard, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 
+// Reihenfolge der Menüpunkte je Benutzer: flache Liste der Seiten-IDs, leer = Standard. Seiten, die in der Liste fehlen
+// (z. B. nach einem Update neu), reihen sich hinter ihrem Vorgänger in der Standardreihenfolge ein.
+let menuOrder = [];
+function sortMenu(items, order = menuOrder) {
+  if (!order.length) return items;
+  const out = items.filter(p => order.includes(p[0])).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+  items.forEach((p, i) => { if (!order.includes(p[0])) out.splice(i ? out.indexOf(items[i - 1]) + 1 : 0, 0, p); });
+  return out;
+}
+
+function MenuOrderDialog({ pages, onClose, onSaved }) {
+  const [list, setList] = useState(() => sortMenu(pages));
+  const [open, setOpen] = useState(null);
+  const [drag, setDrag] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const siblings = (p) => list.filter(x => x[5] === p[5]);
+  const place = (p, target) => {            // p an die Stelle von target setzen (nur innerhalb derselben Ebene)
+    if (!target || p === target || p[5] !== target[5]) return;
+    const down = list.indexOf(p) < list.indexOf(target), l = list.filter(x => x !== p);
+    l.splice(l.indexOf(target) + (down ? 1 : 0), 0, p); setList(l);
+  };
+  const save = async (order) => {
+    setBusy(true);
+    try { await api("/api/auth/menu-order", { method: "PUT", body: { order } }); toast(order.length ? "Reihenfolge gespeichert" : "Standardreihenfolge wiederhergestellt"); await onSaved(); onClose(); }
+    catch (e) { toast(e.message, true); setBusy(false); }
+  };
+  const flat = () => list.filter(p => !p[5]).flatMap(p => [p[0], ...list.filter(x => x[5] === p[0]).map(x => x[0])]);
+  const row = (p) => {
+    const sib = siblings(p), i = sib.indexOf(p), subs = list.filter(x => x[5] === p[0]);
+    return html`<div key=${p[0]}><div class=${`mo-row${p[5] ? " sub" : ""}${drag === p ? " drag" : ""}`} draggable="true"
+        onDragStart=${e => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p[0]); setDrag(p); }} onDragEnd=${() => setDrag(null)}
+        onDragOver=${e => { if (drag && drag[5] === p[5]) { e.preventDefault(); } }} onDrop=${e => { e.preventDefault(); if (drag) place(drag, p); setDrag(null); }}>
+        <span class="mo-grip" aria-hidden="true">⠿</span><span aria-hidden="true">${p[2]}</span><span class="mo-name">${p[1]}</span>
+        ${subs.length > 0 && html`<button type="button" class="ghost small" aria-expanded=${open === p[0]} onClick=${() => setOpen(open === p[0] ? null : p[0])}>${subs.length}<span class="mo-word"> ${subs.length === 1 ? "Unterpunkt" : "Unterpunkte"}</span> ${open === p[0] ? "▾" : "▸"}</button>`}
+        <button type="button" class="ghost" aria-label=${`${p[1]} nach oben`} disabled=${i === 0} onClick=${() => place(p, sib[i - 1])}>↑</button>
+        <button type="button" class="ghost" aria-label=${`${p[1]} nach unten`} disabled=${i === sib.length - 1} onClick=${() => place(p, sib[i + 1])}>↓</button></div>
+      ${open === p[0] && subs.map(row)}</div>`;
+  };
+  return html`<${Dialog} title="Menü sortieren" onClose=${onClose} footer=${html`<button disabled=${busy} onClick=${() => save([])} title="Standardreihenfolge wiederherstellen">Zurücksetzen</button><span style="flex:1"></span>
+      <button disabled=${busy} onClick=${onClose}>Abbrechen</button><button class="primary" disabled=${busy} onClick=${() => save(flat())}>Speichern</button>`}>
+    <p class="small muted" style="margin-top:0">Mit den Pfeilen oder durch Ziehen verschieben. Die Reihenfolge gilt für Ihren Benutzer auf allen Geräten.</p>
+    ${list.filter(p => !p[5]).map(row)}</${Dialog}>`;
+}
+
+// Seitenmenü: Unterpunkte sind eingeklappt; offen ist nur die Gruppe der aktuellen Seite oder die per Pfeil geöffnete
+const navGroup = (id) => PAGES.find(p => p[0] === id)?.[5] || id;
+function SideNav({ pages, active }) {
+  const [open, setOpen] = useState(navGroup(active));
+  useEffect(() => setOpen(navGroup(active)), [active]);
+  const link = ([id, name, icon, , , parent], cls = "", onClick) => html`<a href=${`#/${id}`} onClick=${onClick} aria-current=${id === active ? "page" : null}
+    class=${[id === active ? "active" : "", parent ? "sub" : "", cls].join(" ").trim()}><span aria-hidden="true">${icon}</span>${name}</a>`;
+  pages = sortMenu(pages);
+  return pages.filter(p => !p[5]).map(p => {
+    const id = p[0], subs = pages.filter(x => x[5] === id), isOpen = open === id;
+    if (!subs.length) return html`<div key=${id}>${link(p)}</div>`;
+    const toggle = () => setOpen(isOpen ? null : id);
+    return html`<div class="nav-group" key=${id}><div class="nav-head">
+        ${link(p, !isOpen && active !== id && navGroup(active) === id ? "within" : "", id === active ? (e) => { e.preventDefault(); toggle(); } : null)}
+        <button type="button" class=${`nav-toggle${id === active ? " on" : ""}`} aria-expanded=${isOpen} aria-label=${`Unterpunkte von ${p[1]} ${isOpen ? "einklappen" : "ausklappen"}`} onClick=${toggle}>${isOpen ? "▾" : "▸"}</button></div>
+      ${isOpen && subs.map(x => link(x))}</div>`;
+  });
+}
+
 function App() {
   const [auth, setAuth] = useState(null);
   const [route, setRoute] = useState(location.hash.slice(2) || "overview");
   const [toastMsg, setToast] = useState(null);
   const [menu, setMenu] = useState(false);
   const [pw, setPw] = useState(false);
+  const [sorting, setSorting] = useState(false);
   toastSet = setToast;
   const loadAuth = () => api("/api/auth/state").then(setAuth).catch(() => setAuth({ user: null }));
   useEffect(() => { loadAuth(); const h = () => { setRoute(location.hash.slice(2) || "overview"); setMenu(false); }; addEventListener("hashchange", h); addEventListener("ems-auth", loadAuth); return () => { removeEventListener("hashchange", h); removeEventListener("ems-auth", loadAuth); }; }, []);
@@ -5073,14 +5172,16 @@ function App() {
   if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}`;
   const user = auth.user, admin = user.role === "admin";
   colorOverrides = auth.colors || {};
+  menuOrder = auth.menu_order || [];
   const pages = PAGES.filter(p => admin || !p[4]);
   const page = pages.find(p => p[0] === route) || pages[0];
   const logout = async () => { await api("/api/auth/logout", { method: "POST" }); loadAuth(); };
   return html`<div class="shell">
     <nav class=${`side ${menu ? "open" : ""}`} aria-label="Navigation">
       <div class="brand">${auth.site_name}<small>Energie-Management</small></div>
-      <div class="nav">${pages.map(([id, name, icon, , , parent]) => html`<a href=${`#/${id}`} class=${[id === page[0] ? "active" : "", parent ? "sub" : ""].join(" ").trim()}><span aria-hidden="true">${icon}</span>${name}</a>`)}
+      <div class="nav"><${SideNav} pages=${pages} active=${page[0]} />
         <div class="sep"></div>
+        <a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setSorting(true); }}><span aria-hidden="true">↕</span>Menü sortieren</a>
         <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}><span aria-hidden="true">🔑</span>Passwort ändern</a>
         <a href="#" onClick=${e => { e.preventDefault(); logout(); }}><span aria-hidden="true">⎋</span>Abmelden (${user.username})</a></div>
     </nav>
@@ -5089,7 +5190,7 @@ function App() {
         ${auth.demo && html`<span class="badge"><i class="dot warn"></i>Demo-Modus – simulierte Werte</span>`}
         ${!admin && html`<span class="badge">Nur Ansicht</span>`}</div>
       <${page[3]} user=${user} onDemo=${loadAuth} />
-    </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${admin && html`<${UpdatePopup} />`}${T}`;
+    </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${pages} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
 }
 
 render(html`<${App} />`, document.getElementById("app"));

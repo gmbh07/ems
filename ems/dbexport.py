@@ -53,6 +53,8 @@ def sanitize(path: str, config: dict | None = None, series: bool = True) -> dict
             "devices_cleaned": 0, "series": series}
     if "sessions" in tables:
         info["sessions"] = con.execute("DELETE FROM sessions").rowcount
+    if "api_keys" in tables:
+        con.execute("DELETE FROM api_keys")
     if "documents" in tables:                      # Belegarchiv: PDFs mit Namen, Anschrift, Zählpunkten
         info["documents"] = con.execute("DELETE FROM documents").rowcount
     if "users" in tables:

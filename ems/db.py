@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS users(
   role TEXT NOT NULL, created_at REAL, last_login REAL);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
   created_at REAL, expires_at REAL);
+CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
+  hint TEXT, created_at REAL, last_used REAL);
 CREATE TABLE IF NOT EXISTS energy(key TEXT NOT NULL, bucket INTEGER NOT NULL, wh REAL NOT NULL,
   PRIMARY KEY(key, bucket)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS series(key TEXT NOT NULL, ts INTEGER NOT NULL, avg REAL, min REAL, max REAL,

@@ -909,6 +909,13 @@ Auch später möglich über „Rückwirkend neu berechnen …“. API: `POST /ap
 Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
 API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.
 
+### Seitenmenü
+
+Unterpunkte sind eingeklappt; offen ist nur die Gruppe der aktuellen Seite. Der Pfeil neben einem Menüpunkt klappt
+seine Unterpunkte auf und zu, ohne die Seite zu wechseln. Mit **Menü sortieren** (unten im Menü) lässt sich die
+Reihenfolge der Menüpunkte und der Unterpunkte innerhalb ihrer Gruppe ändern – je Benutzer gespeichert, auf allen
+Geräten gleich, mit „Zurücksetzen“ wieder im Standard.
+
 ### Farben (System → Farben)
 
 Die Farben aller Datenpunkte (PV, Netzbezug, Einspeisung, Speicher-Ladung/-Entladung, Verbrauch, Wallboxen,
@@ -1053,7 +1060,12 @@ Port 502 öffnen darf, enthält die systemd-Einheit `AmbientCapabilities=CAP_NET
 
 Vorgaben kommen per REST, MQTT oder Modbus TCP (siehe Modbus-Server) – alle drei Wege wirken gleich.
 
-Unter **System** einen API-Key erzeugen. Vorgaben verfallen nach `timeout_s` und müssen regelmäßig gesendet werden:
+Unter **API → API-Keys** für jedes externe System einen eigenen, benannten Schlüssel erzeugen (z. B. „Home
+Assistant“, „Direktvermarkter“). Er wird nur einmal angezeigt; gespeichert ist nur ein Hash. Die Liste zeigt, wann jeder
+Schlüssel zuletzt verwendet wurde. Wird einer gelöscht, bleiben die anderen gültig. Der API-Key früherer Versionen wird
+beim Update als „Bisheriger API-Key“ übernommen und gilt weiter.
+
+Vorgaben verfallen nach `timeout_s` und müssen regelmäßig gesendet werden:
 
 ```bash
 curl -X POST http://ems:8080/api/setpoints -H 'X-API-Key: <key>' -H 'Content-Type: application/json' \

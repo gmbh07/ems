@@ -59,7 +59,7 @@ async def test_auth_roles_and_csrf(client):
 
 async def test_api_key_for_setpoints(client, ems):
     await login_admin(client)
-    key = (await client.post("/api/system/api_key", headers=H)).json()["api_key"]
+    key = (await client.post("/api/system/api_keys", json={"name": "Vermarkter"}, headers=H)).json()["key"]
     async with httpx.AsyncClient(transport=client._transport, base_url="http://test") as ext:
         assert (await ext.post("/api/setpoints", json={"pv_limit_w": 1000})).status_code == 401
         r = await ext.post("/api/setpoints", json={"pv_limit_w": 1000}, headers={"X-API-Key": key})

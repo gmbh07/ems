@@ -17,7 +17,7 @@ import tempfile
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import secrets
@@ -92,6 +92,14 @@ class UserUpdate(BaseModel):
     role: Literal["admin", "viewer"] | None = None
 
 
+class ApiKeyIn(BaseModel):
+    name: str = Field(max_length=200)
+
+
+class MenuOrderIn(BaseModel):
+    order: list[Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")]] = Field(max_length=200)
+
+
 class PasswordIn(BaseModel):
     old_password: str
     new_password: str
@@ -143,8 +151,12 @@ def create_app(ems: EmsApp) -> FastAPI:
     def principal(request: Request) -> dict | None:
         key = request.headers.get("x-api-key")
         if key:
-            if ems.api_key and secrets.compare_digest(key, ems.api_key):
-                return {"username": "api", "role": "api", "via": "key"}
+            k = auth.key_for(key)
+            if k:
+                return {"username": k["name"], "role": "api", "via": "key"}
+            fixed = ems.boot.api.api_key                     # fester Schlüssel aus der config.yaml
+            if fixed and secrets.compare_digest(key.encode(), fixed.encode()):
+                return {"username": "config.yaml", "role": "api", "via": "key"}
             raise HTTPException(401, "Ungültiger API-Key")
         user = auth.user_for_token(request.cookies.get(COOKIE))
         if user:
@@ -215,7 +227,9 @@ def create_app(ems: EmsApp) -> FastAPI:
             user = None
         return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name,
                 "demo": ems.cfg.system.demo, "version": __version__,
-                "colors": ems.cfg.system.colors if user else {}}
+                "colors": ems.cfg.system.colors if user else {},
+                "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
+                if user and user.get("via") == "cookie" else []}
 
     @app.post("/api/auth/setup")
     def auth_setup(body: UserIn, request: Request, response: Response):
@@ -259,6 +273,14 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise _err(exc)
         return {"ok": True, "relogin": True}
 
+    @app.put("/api/auth/menu-order")
+    def menu_order(body: MenuOrderIn, user=Depends(viewer)):
+        """Reihenfolge der Menüpunkte des angemeldeten Benutzers; leere Liste = Standard."""
+        if user.get("via") != "cookie":
+            raise HTTPException(400, "Nur für angemeldete Benutzer")
+        db.set_meta(f"menu_order:{user['id']}", json.dumps(list(dict.fromkeys(body.order))))
+        return {"ok": True}
+
     # ------------------------------------------------------------------ Benutzer
     @app.get("/api/users", dependencies=[Depends(admin)])
     def users():
@@ -285,6 +307,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             auth.delete_user(uid)
         except ValueError as exc:
             raise _err(exc)
+        db.execute("DELETE FROM meta WHERE key=?", (f"menu_order:{uid}",))
         return {"ok": True}
 
     # ------------------------------------------------------------------ Status
@@ -1236,7 +1259,7 @@ def create_app(ems: EmsApp) -> FastAPI:
     @app.get("/api/integrations", dependencies=[Depends(admin)])
     async def integrations():
         return {"smart1": ems.smart1.info(), "eg_austria": ems.egaustria.info(), "eg_info": ems.eginfo.info(),
-                "mqtt": ems.cfg.mqtt.enabled, "mqtt_prefix": ems.cfg.mqtt.topic_prefix, "api_key_set": bool(ems.api_key),
+                "mqtt": ems.cfg.mqtt.enabled, "mqtt_prefix": ems.cfg.mqtt.topic_prefix, "api_keys": len(auth.list_keys()) + bool(ems.boot.api.api_key),
                 "modbus_server": ems.modbus_server.status()}
 
     @app.post("/api/integrations/smart1/connect", dependencies=[Depends(admin)])
@@ -2335,7 +2358,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             pass
         return {"version": __version__, "uptime_s": round(time.time() - ems.started_at),
                 "database": ems.boot.database, "database_size": size, "demo": ems.cfg.system.demo,
-                "api_key": ems.api_key, "devices": len(ems.devices),
+                "devices": len(ems.devices),
                 "cycle_ms": round(ems.ctrl.last_cycle_ms, 1), "mqtt": ems.mqtt.info()}
 
     @app.get("/api/system/update", dependencies=[Depends(admin)])
@@ -2404,12 +2427,39 @@ def create_app(ems: EmsApp) -> FastAPI:
             return {"base": base, "head": head, "direction": "unknown", "commits": [], "total": 0,
                     "error": f"Änderungsliste nicht abrufbar: {str(exc)[:120]}"}
 
-    @app.post("/api/system/api_key", dependencies=[Depends(admin)])
-    async def new_api_key():
-        data = ems.cfg.system.model_dump()
-        data["api_key"] = secrets.token_urlsafe(24)
-        await ems.set_settings("system", data)
-        return {"api_key": data["api_key"]}
+    @app.get("/api/system/api_keys", dependencies=[Depends(admin)])
+    def api_keys():
+        """API-Keys externer Systeme (ohne die Schlüssel selbst)."""
+        return {"keys": auth.list_keys(), "config_key": bool(ems.boot.api.api_key)}
+
+    @app.post("/api/system/api_keys", dependencies=[Depends(admin)])
+    def api_key_create(body: ApiKeyIn):
+        """Neuen API-Key mit Namen erzeugen; der Schlüssel wird nur in dieser Antwort geliefert."""
+        try:
+            kid, key = auth.create_key(body.name)
+        except ValueError as exc:
+            raise _err(exc)
+        name = " ".join(body.name.split())
+        ems.alerts.event("info", "API-Key erzeugt", name, notify=False)
+        return {"id": kid, "name": name, "key": key}
+
+    @app.put("/api/system/api_keys/{kid}", dependencies=[Depends(admin)])
+    def api_key_rename(kid: int, body: ApiKeyIn):
+        try:
+            if not auth.rename_key(kid, body.name):
+                raise HTTPException(404, "API-Key nicht gefunden")
+        except ValueError as exc:
+            raise _err(exc)
+        return {"ok": True}
+
+    @app.delete("/api/system/api_keys/{kid}", dependencies=[Depends(admin)])
+    def api_key_delete(kid: int):
+        """Einen API-Key löschen – alle anderen bleiben gültig."""
+        name = auth.delete_key(kid)
+        if name is None:
+            raise HTTPException(404, "API-Key nicht gefunden")
+        ems.alerts.event("info", "API-Key gelöscht", name, notify=False)
+        return {"ok": True}
 
     @app.get("/api/system/backup", dependencies=[Depends(admin)])
     async def backup():

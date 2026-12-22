@@ -161,10 +161,6 @@ class EmsApp:
         # eigene Profile aus dem Modbus-Scanner (Präfix „eigen_“, überdecken nie mitgelieferte)
         return [*self.boot.profile_dirs, str(self.custom_profile_dir)]
 
-    @property
-    def api_key(self) -> str | None:
-        return self.cfg.system.api_key or self.boot.api.api_key
-
     # ------------------------------------------------------------------ Einstellungen
     def _load_settings(self) -> Config:
         stored = self.db.get_settings()
@@ -211,6 +207,8 @@ class EmsApp:
     async def set_settings(self, section: str, data: dict) -> dict:
         if section not in SETTINGS_SECTIONS:
             raise KeyError(section)
+        if section == "system":
+            data = {**data, "api_key": None}                 # API-Keys liegen in einer eigenen Tabelle
         model = SETTINGS_SECTIONS[section].model_validate(data)
         # Gesamtkonfiguration prüfen (z. B. Einspeisebegrenzung braucht eine Grenze)
         Config.model_validate({**self.settings(), section: model.model_dump()})
@@ -248,6 +246,9 @@ class EmsApp:
         if self.db.get_meta("initialized") is None:
             self._first_start_import()
         self._migrate_driver_ids()
+        if self.cfg.system.api_key:                          # früher gab es nur einen API-Key in den Einstellungen
+            self.auth.adopt_key(self.cfg.system.api_key)
+            await self.set_settings("system", self.cfg.system.model_dump())
         for row in self.db.list_devices():
             self._spawn(row)
         if self.cfg.system.demo:

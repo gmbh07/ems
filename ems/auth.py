@@ -85,6 +85,52 @@ class Auth:
             return False
         return self.db.one("SELECT COUNT(*) n FROM users WHERE role='admin'")["n"] <= 1
 
+    # ------------------------------------------------------------------ API-Keys externer Systeme
+    # Gespeichert wird nur der Hash; der Schlüssel selbst ist einmalig beim Erzeugen sichtbar.
+    def _key_name(self, name: str, own_id: int | None = None) -> str:
+        name = " ".join((name or "").split())
+        if not name or len(name) > 60:
+            raise ValueError("Bitte einen Namen mit höchstens 60 Zeichen angeben, z. B. „Home Assistant“")
+        if any(r["name"].casefold() == name.casefold() and r["id"] != own_id for r in self.list_keys()):
+            raise ValueError("Es gibt schon einen API-Key mit diesem Namen")
+        return name
+
+    def list_keys(self) -> list[dict]:
+        return self.db.query("SELECT id, name, hint, created_at, last_used FROM api_keys ORDER BY id")
+
+    def create_key(self, name: str, key: str | None = None) -> tuple[int, str]:
+        name = self._key_name(name)
+        key = key or secrets.token_urlsafe(24)
+        cur = self.db.execute("INSERT INTO api_keys(name, key_hash, hint, created_at) VALUES(?,?,?,?)",
+                              (name, _token_hash(key), key[-4:] if len(key) >= 16 else "", time.time()))
+        return cur.lastrowid, key
+
+    def adopt_key(self, key: str) -> None:
+        """Den einzigen API-Key früherer Versionen übernehmen, damit angebundene Systeme weiterlaufen."""
+        if not self.db.one("SELECT id FROM api_keys WHERE key_hash=?", (_token_hash(key),)):
+            names = {r["name"] for r in self.list_keys()}
+            name, n = "Bisheriger API-Key", 2
+            while name in names:
+                name, n = f"Bisheriger API-Key {n}", n + 1
+            self.create_key(name, key)
+
+    def rename_key(self, key_id: int, name: str) -> bool:
+        return self.db.execute("UPDATE api_keys SET name=? WHERE id=?",
+                               (self._key_name(name, key_id), key_id)).rowcount > 0
+
+    def delete_key(self, key_id: int) -> str | None:
+        """Löscht den Schlüssel → Name (None, wenn es ihn nicht gibt)."""
+        r = self.db.one("SELECT name FROM api_keys WHERE id=?", (key_id,))
+        self.db.execute("DELETE FROM api_keys WHERE id=?", (key_id,))
+        return r["name"] if r else None
+
+    def key_for(self, key: str) -> dict | None:
+        r = self.db.one("SELECT id, name, last_used FROM api_keys WHERE key_hash=?", (_token_hash(key),))
+        now = time.time()
+        if r and now - (r["last_used"] or 0) > 60:          # höchstens einmal je Minute schreiben
+            self.db.execute("UPDATE api_keys SET last_used=? WHERE id=?", (now, r["id"]))
+        return r
+
     def login(self, username: str, password: str) -> str | None:
         u = self.db.one("SELECT * FROM users WHERE lower(username)=lower(?)", (username,))
         if not u or not verify_password(password, u["pw_hash"]):

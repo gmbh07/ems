@@ -504,7 +504,7 @@ class SystemConfig(BaseModel):
     public_metrics: bool = False         # /metrics ohne Anmeldung erreichbar
     demo: bool = False                   # Demo-Modus mit eingebautem Simulator
     demo_port: int = 5020                # Port des eingebauten Simulators (nur 127.0.0.1)
-    api_key: str | None = None           # Schlüssel für externe Systeme (Header X-API-Key)
+    api_key: str | None = None           # nur noch zur Übernahme aus früheren Versionen (jetzt Tabelle api_keys)
     colors: dict[str, str] = Field(default_factory=dict)   # eigene Farben der Datenpunkte (Schlüssel -> #rrggbb)
 
     @field_validator("colors")
