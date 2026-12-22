@@ -41,7 +41,7 @@ from pathlib import Path
 import yaml
 
 from .. import expr
-from ..modbus import REG_COUNT, ModbusConnection, decode, decode_str, encode
+from ..modbus import REG_COUNT, ModbusConnection, ModbusUnreachable, decode, decode_str, encode
 from .base import CANONICAL, Driver
 
 log = logging.getLogger(__name__)
@@ -172,6 +172,10 @@ class ProfileDriver(Driver):
         self._phase_expr = ps if isinstance(ps, str) else None
         self.supports_phase_switch = False if self._phase_expr else bool(ps)
         self._slow_until: dict = {}
+        self._optional_skip: dict = {}             # nicht lesbare Zusatzdaten: Block -> nächster Versuch
+        self._block_ok: set = set()                # Blöcke, die dieses Gerät schon einmal geliefert hat
+        self._block_split: dict = {}               # abgelehnte Blöcke: wie oft hintereinander einzeln gelesen
+        self._single: set = set()                  # daraus entstandene Einzelabfragen (dürfen fehlen)
         self.battery_modes = tuple(int(m) for m in (self.controls.get("battery_mode") or {}).get("modes", (1, 2, 3)))
 
     def _env(self, extra: dict | None = None) -> dict:
@@ -187,43 +191,68 @@ class ProfileDriver(Driver):
         raw: dict = {}
         now = time.monotonic()
         slow: dict = {}
-        skip = getattr(self, "_optional_skip", None)
-        if skip is None:
-            skip = self._optional_skip = {}
-        for fc, start, count, names, unit in self.blocks:
+        skip = self._optional_skip
+        answered = False                           # hat das Gerät in diesem Durchgang überhaupt etwas geliefert?
+        silent = False                             # ein Zusatzblock blieb unbeantwortet: übrige erst beim nächsten Mal
+        error: Exception | None = None
+        for fc, start, count, names, unit in list(self.blocks):
+            key = (fc, start, unit)
             optional = all(self.points[n].get("optional") for n in names)
             every = min(float(self.points[n].get("every_s") or 0) for n in names)
-            if every and self._slow_until.get((fc, start, unit), 0) > now:
+            if every and self._slow_until.get(key, 0) > now:
                 raw.update({n: self.last.get(n) for n in names})
                 continue
-            if optional and skip.get((fc, start, unit), 0) > now:
-                raw.update({n: None for n in names})
+            if (optional and silent) or skip.get(key, 0) > now:
+                raw.update({n: self.last.get(n) if silent and key in self._block_ok else None for n in names})
                 continue
             try:
                 regs = await self._read_block(fc, start, count, unit)
             except Exception as exc:
+                unreachable = isinstance(exc, ModbusUnreachable)
+                if unreachable and key in self._block_ok:
+                    raise                          # hat schon funktioniert: Gerät bzw. Verbindung ist ausgefallen
+                error = exc
                 if optional:
                     # Gerät liefert diese Zusatzdaten nicht: leer lassen, 10 min später erneut versuchen
                     log.debug("Optionale Register %s ab %s nicht lesbar: %s", fc, start, exc)
-                    skip[(fc, start, unit)] = now + 600
+                    skip[key] = now + 600
+                    silent = unreachable
                     raw.update({n: None for n in names})
+                    continue
+                if key in self._single and not unreachable:
+                    if key not in self._block_ok:  # Register gibt es hier nicht: nicht jedes Mal erneut fragen
+                        skip[key] = now + 600
+                    raw[names[0]] = None
                     continue
                 if len(names) == 1:
                     raise
-                # Fallback: Einzelabfrage (manche Geräte lehnen Lücken im Block ab)
+                # Fallback: Einzelabfrage (manche Geräte lehnen Lücken im Block ab oder antworten dann nicht)
+                got = 0
                 for n in names:
                     p = self.points[n]
                     try:
                         r = await self._read_block(fc, p["addr"], _reg_count(p), unit)
                         raw[n] = self._decode_point(p, r, 0)
+                        got += 1
+                    except ModbusUnreachable:
+                        raise                      # auch einzeln keine Antwort: nicht jeden Punkt abwarten
                     except Exception as exc:
                         log.debug("Punkt %s nicht lesbar: %s", n, exc)
+                        error = exc
                         raw[n] = None
+                if got:
+                    answered = True
+                    self._split_block(key)
                 continue
+            answered = True
+            self._block_ok.add(key)
+            self._block_split.pop(key, None)
             for n in names:
                 raw[n] = self._decode_point(self.points[n], regs, self.points[n]["addr"] - start)
             if every:
-                slow[(fc, start, unit)] = now + every
+                slow[key] = now + every
+        if error is not None and not answered:
+            raise error                            # nichts lesbar: nicht mit lauter leeren Werten „online“ melden
         env = {**self.consts, **self.params, **raw}
         out: dict = {}
         for key, src in self.values.items():
@@ -244,6 +273,22 @@ class ProfileDriver(Driver):
         if self._phase_expr:
             self.supports_phase_switch = bool(expr.evaluate(self._phase_expr, self._env()))
         return {k: out.get(k) for k in CANONICAL if k in out}
+
+    def _split_block(self, key: tuple) -> None:
+        """Lehnt das Gerät einen Block dreimal hintereinander ab, ihn künftig gleich einzeln lesen (spart die Anfrage)."""
+        self._block_split[key] = self._block_split.get(key, 0) + 1
+        if self._block_split[key] < 3:
+            return
+        del self._block_split[key]
+        blocks: list = []
+        for b in self.blocks:
+            if (b[0], b[1], b[4]) == key:
+                parts = [(b[0], self.points[n]["addr"], _reg_count(self.points[n]), [n], b[4]) for n in b[3]]
+                blocks += parts
+                self._single.update((x[0], x[1], x[4]) for x in parts)
+            else:
+                blocks.append(b)
+        self.blocks = blocks
 
     def _decode_point(self, p: dict, regs: list, offset: int):
         if p.get("fc") in ("coil", "discrete"):

@@ -345,6 +345,10 @@ abrufen“ bleiben auch gesperrt bedienbar, ebenso Schalter für den laufenden B
 
 ## Regelung im Detail
 
+**Ausgefallene Geräte:** Antwortet ein Gerät dreimal hintereinander nicht (längstens rund 12 s), gilt es als offline. Es
+wird im Hintergrund alle 5–15 s neu versucht und hält die übrige Regelung nicht auf. Ist es zurück, schreibt das EMS die
+aktuelle Vorgabe erneut. Lehnt ein Gerät Vorgaben dreimal hintereinander ab, folgt der nächste Versuch nach 10 s.
+
 **Speicher mit Betriebsarten-Steuerung** kennen nur Betriebsarten statt Watt-Vorgaben (Normal, Entladen sperren,
 Laden aus dem Netz, teils Entladen). Das EMS nutzt sie so: Bei *Eigenverbrauch* regelt der Wechselrichter selbst;
 das EMS sperrt nur das Entladen, wenn das Auto nicht aus dem Hausspeicher geladen werden soll. Bei *fester* oder

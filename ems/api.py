@@ -2446,10 +2446,14 @@ def create_app(ems: EmsApp) -> FastAPI:
     def series_keys():
         """Verfügbare Verläufe mit Beschriftung (auch von gelöschten Geräten)."""
         names = db.series_names()
-        rows = db.query("SELECT DISTINCT key FROM series")
+        # Schlüssel über den Index von einem zum nächsten springen (DISTINCT läse die ganze Tabelle); neue Geräte
+        # stehen bis zum ersten abgeschlossenen Intervall nur im Arbeitsspeicher
+        keys = {r["key"] for r in db.query(
+            "WITH RECURSIVE k(key) AS (SELECT MIN(key) FROM series UNION ALL "
+            "SELECT (SELECT MIN(key) FROM series WHERE key > k.key) FROM k WHERE k.key IS NOT NULL) "
+            "SELECT key FROM k WHERE key IS NOT NULL")} | set(list(ems.recorder._acc))
         out = []
-        for r in rows:
-            k = r["key"]
+        for k in keys:
             if k.startswith("dev:"):
                 _, sid, rest = k.split(":", 2)
                 info = names.get(sid, {"name": sid, "deleted": True})

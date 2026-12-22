@@ -1,6 +1,7 @@
 """Device = Treiber + Konfiguration + Zustand + Schreiblogik (Totband, zyklisches Auffrischen)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -10,6 +11,10 @@ from .config import DeviceConfig
 from .drivers.base import Driver
 
 log = logging.getLogger(__name__)
+
+OFFLINE_AFTER = 3                # Fehlversuche hintereinander bis „offline“
+RETRY_MAX_S = 15.0               # ausgefallene Geräte: längste Pause zwischen zwei Leseversuchen
+WRITE_RETRY_S = 10.0             # nach drei Schreibfehlern hintereinander: Pause bis zum nächsten Versuch
 
 # Hauptwert je Steuerbefehl für den Totband-Vergleich
 _MAIN = {"pv_limit": "watts", "battery_power": "watts", "power": "watts", "charge": "amps", "switch": "on",
@@ -27,6 +32,9 @@ class _Setpoint:
     written_at: float = 0.0
     active: bool = False             # wurde jemals gesteuert (-> beim Beenden freigeben)
     error: str | None = None
+    fails: int = 0                   # Schreibfehler hintereinander
+    retry_at: float = 0.0
+    rewrite: bool = False            # Gerät war weg (evtl. Neustart): aktuelle Vorgabe erneut schreiben
 
     @property
     def value(self):
@@ -54,6 +62,9 @@ class Device:
         self.auto_values: dict = {}      # Werte des Treibers vor der Zuordnung eigener Datenpunkte
         self._ready = False
         self._next_setup = 0.0
+        self._task: asyncio.Task | None = None       # laufende Abfrage (kann über mehrere Zyklen dauern)
+        self._task_since = 0.0
+        self._next_poll = 0.0
         self.sp: dict[str, _Setpoint] = {}
         self.flex: dict = {}             # Status der Überschuss-/Lastregelung (für die Anzeige)
 
@@ -161,6 +172,35 @@ class Device:
         return max(0.0, float(p or 0))
 
     # ---------- Lesen ----------
+    def start_poll(self) -> asyncio.Task | None:
+        """Abfrage für diesen Zyklus starten bzw. die noch laufende liefern, wenn die Regelung darauf warten soll.
+
+        Ausgefallene Geräte werden im Hintergrund weiter versucht (None): Sie dürfen die übrige Anlage – Einspeisegrenze,
+        Lastmanagement, Netzbetreibervorgaben – nicht aufhalten."""
+        now = time.monotonic()
+        down = not self.state.online and self.state.fail_count > 0
+        if self._task is None or self._task.done():
+            if down and now < self._next_poll:
+                return None
+            self._task, self._task_since = asyncio.create_task(self.poll(), name=f"poll-{self.id}"), now
+        return None if down else self._task
+
+    def check_overdue(self) -> None:
+        """Abfrage läuft schon zu lange: als offline melden, damit nicht mit alten Werten weitergeregelt wird."""
+        if self._task is None or self._task.done():
+            return
+        limit = OFFLINE_AFTER * (self.cfg.timeout_s + 1)
+        if time.monotonic() - self._task_since >= limit and self.state.online:
+            self.state.fail_count = max(self.state.fail_count, OFFLINE_AFTER)
+            self._set_offline(f"keine vollständige Antwort seit {limit:.0f} s")
+
+    def _set_offline(self, error: str) -> None:
+        self.state.error = error
+        if self.state.online:
+            log.warning("Gerät %s offline: %s", self.id, error)
+            self.state.offline_since = time.time()
+        self.state.online = False
+
     async def poll(self) -> None:
         now = time.monotonic()
         try:
@@ -187,6 +227,8 @@ class Device:
             self.state.values = vals
             if not self.state.online:
                 log.info("Gerät %s online", self.id)
+                for sp in self.sp.values():
+                    sp.rewrite = sp.params is not None
             self.state.online = True
             self.state.error = None
             self.state.fail_count = 0
@@ -195,11 +237,9 @@ class Device:
         except Exception as exc:
             self.state.fail_count += 1
             self.state.error = str(exc) or type(exc).__name__
-            if self.state.fail_count >= 3 or not self._ready:
-                if self.state.online:
-                    log.warning("Gerät %s offline: %s", self.id, exc)
-                    self.state.offline_since = time.time()
-                self.state.online = False
+            if self.state.fail_count >= OFFLINE_AFTER or not self._ready:
+                self._set_offline(self.state.error)
+                self._next_poll = time.monotonic() + min(RETRY_MAX_S, 5.0 * max(1, self.state.fail_count - 2))
             if not self._ready:
                 self._next_setup = now + 30  # Erkennung später erneut versuchen
             log.debug("Lesefehler %s: %s", self.id, exc)
@@ -208,7 +248,7 @@ class Device:
     def _needs_write(self, sp: _Setpoint, params: dict | None, deadband: float, refresh: float, main: str) -> bool:
         if params is None:
             return sp.active and sp.params is not None
-        if sp.params is None:
+        if sp.params is None or sp.rewrite:
             return True
         for k, v in params.items():
             old = sp.params.get(k)
@@ -231,14 +271,19 @@ class Device:
         refresh = _min_nonzero(refresh, self.driver.control_refresh_s(name))
         if not self._needs_write(sp, params, deadband, refresh, _MAIN.get(name, "")):
             return
+        if sp.fails >= 3 and time.monotonic() < sp.retry_at:
+            return
         try:
             await self.driver.control(name, params)
             sp.params, sp.written_at = (dict(params) if params is not None else None), time.monotonic()
             sp.active = sp.active or params is not None
             sp.error = None
+            sp.fails, sp.rewrite = 0, False
             log.debug("%s: %s -> %s", self.id, name, params)
         except Exception as exc:
             sp.error = str(exc)
+            sp.fails += 1
+            sp.retry_at = time.monotonic() + WRITE_RETRY_S
             log.warning("%s: %s schreiben fehlgeschlagen: %s", self.id, name, exc)
 
     async def apply_pv_limit(self, watts: float | None, deadband: float, refresh: float) -> None:
@@ -260,9 +305,13 @@ class Device:
     async def release_all(self) -> None:
         for name, sp in list(self.sp.items()):
             if sp.active:
+                sp.retry_at = 0.0                    # Freigabe nicht wegen früherer Schreibfehler auslassen
                 await self.apply(name, None)
 
     async def close(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.wait([self._task], timeout=2)
         try:
             await self.driver.close()
         except Exception:

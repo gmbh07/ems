@@ -38,6 +38,10 @@ class ModbusError(Exception):
     pass
 
 
+class ModbusUnreachable(ModbusError):
+    """Keine Verbindung oder keine Antwort (im Unterschied zu einer Fehlermeldung des Geräts)."""
+
+
 def decode(regs: list[int], dtype: str, word_order: str = "big", nan_check: bool = True):
     """Dekodiert Register (16 Bit, Big-Endian je Wort) in einen Wert."""
     n = REG_COUNT[dtype]
@@ -115,7 +119,7 @@ class ModbusConnection:
         if not self._client.connected:
             ok = await self._client.connect()
             if not ok:
-                raise ModbusError(f"Verbindung zu {self.name} fehlgeschlagen")
+                raise ModbusUnreachable(f"Verbindung zu {self.name} fehlgeschlagen")
             log.info("Modbus verbunden: %s", self.name)
         return self._client
 
@@ -134,7 +138,10 @@ class ModbusConnection:
                 raise
             except Exception as exc:  # Verbindung zurücksetzen, nächster Versuch verbindet neu
                 await self.close()
-                raise ModbusError(f"{self.name} unit {unit}: {exc!r}") from exc
+                raise ModbusUnreachable(f"{self.name} unit {unit}: {exc!r}") from exc
+            except asyncio.CancelledError:      # offene Anfrage verwerfen, sonst bekäme die nächste deren Antwort
+                await self.close()
+                raise
             finally:
                 if self.request_delay:
                     await asyncio.sleep(self.request_delay)

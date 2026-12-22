@@ -46,7 +46,9 @@ class Recorder:
         self.db = db
         self.history_days = history_days
         self._energy: dict[tuple[str, int], float] = defaultdict(float)
-        self._acc: dict[str, list[float]] = {}     # key -> [summe, anzahl, min, max]
+        # laufendes 5-Minuten-Intervall: key -> [summe, anzahl, min, max]; erst am Intervallende gespeichert
+        self._acc: dict[str, list[float]] = {}
+        self._slot_from = 0.0                      # erster Messwert im laufenden Intervall
         self._slot: int | None = None
         self._fine: dict[str, deque] = {}          # key -> (ts, avg, min, max) der letzten 24 h
         self._fine_acc: dict[str, list[float]] = {}
@@ -118,9 +120,10 @@ class Recorder:
 
     def _sample(self, ctrl, site: dict, now: float) -> None:
         slot = int(now // SLOT) * SLOT
-        if self._slot is not None and slot != self._slot:
-            self.flush_async()
-        self._slot = slot
+        if slot != self._slot:
+            if self._slot is not None:
+                self.flush_async(series=True)
+            self._slot, self._slot_from = slot, now
         vals: dict[str, float] = {}
         for k, src in (("site:grid", "grid_power"), ("site:pv", "pv_power"), ("site:battery", "battery_power"),
                        ("site:home", "load_power"), ("site:soc", "battery_soc"), ("site:ev", "ev_power"),
@@ -178,13 +181,16 @@ class Recorder:
                 a[3] = max(a[3], v)
 
     # ------------------------------------------------------------------ Speichern
-    def _take(self):
+    def _take(self, with_series: bool):
         energy = [(k, b, wh) for (k, b), wh in self._energy.items()]
         self._energy = defaultdict(float)
         series = []
-        if self._slot is not None:
-            series = [(k, self._slot, a[0] / a[1], a[2], a[3]) for k, a in self._acc.items() if a[1]]
-        self._acc = {}
+        if with_series and self._slot is not None:
+            # Anteil am Intervall, falls es davon schon Werte gibt (Neustart mitten im Intervall)
+            end = min(time.time(), self._slot + SLOT)
+            share = min(1.0, max(0.0, (end - self._slot_from) / max(1.0, end - self._slot)))
+            series = [(k, self._slot, a[0] / a[1], a[2], a[3], share) for k, a in self._acc.items() if a[1]]
+            self._acc = {}
         self._last_flush = time.monotonic()
         return energy, series
 
@@ -194,10 +200,9 @@ class Recorder:
                 "INSERT INTO energy(key,bucket,wh) VALUES(?,?,?) "
                 "ON CONFLICT(key,bucket) DO UPDATE SET wh = wh + excluded.wh", energy)
         if series:
-            # Teilmittelwerte desselben Intervalls zusammenführen (gewichtet ~ gleich)
             self.db.executemany(
-                "INSERT INTO series(key,ts,avg,min,max) VALUES(?,?,?,?,?) "
-                "ON CONFLICT(key,ts) DO UPDATE SET avg=(avg+excluded.avg)/2, "
+                "INSERT INTO series(key,ts,avg,min,max) VALUES(?1,?2,?3,?4,?5) "
+                "ON CONFLICT(key,ts) DO UPDATE SET avg=avg+(excluded.avg-avg)*?6, "
                 "min=MIN(min,excluded.min), max=MAX(max,excluded.max)", series)
         if time.time() - self._last_cleanup > 86400:
             self._last_cleanup = time.time()
@@ -205,8 +210,9 @@ class Recorder:
             # Viertelstunden-Bezug (Netzentgelt-Abrechnung) bleibt erhalten – klein und für Monatsvergleiche nötig
             self.db.execute("DELETE FROM series WHERE ts < ? AND key NOT LIKE '%\\_q15' ESCAPE '\\'", (cutoff,))
 
-    def flush_async(self) -> None:
-        energy, series = self._take()
+    def flush_async(self, series: bool = False) -> None:
+        """Energie speichern (jede Minute); Verläufe nur, wenn das 5-Minuten-Intervall abgeschlossen ist."""
+        energy, series = self._take(series)
         if not energy and not series:
             return
         try:
@@ -238,8 +244,10 @@ class Recorder:
         hi = max(rows, key=lambda r: r["max"])
         return {"min": lo["min"], "min_ts": lo["ts"], "max": hi["max"], "max_ts": hi["ts"]}
 
-    def flush(self) -> None:
-        energy, series = self._take()
+    def flush(self, series: bool = False) -> None:
+        """Sofort speichern. Verläufe des laufenden Intervalls nur beim Beenden (series=True): Auswertungen ergänzen
+        sie über current(), ein Zwischenspeichern würde den Mittelwert verfälschen."""
+        energy, series = self._take(series)
         self._safe_write(energy, series)
 
 

@@ -1,7 +1,8 @@
 """Regelkern: liest alle Geräte, berechnet Vorgaben und verteilt sie herstellerunabhängig.
 
 Ablauf pro Zyklus:
-  1. Alle Geräte parallel lesen (Geräte an einer gemeinsamen Verbindung werden serialisiert)
+  1. Alle Geräte parallel lesen (Geräte an einer gemeinsamen Verbindung werden serialisiert).
+     Ausgefallene Geräte werden im Hintergrund weiter versucht und halten den Zyklus nicht auf
   2. Anlagenwerte bilden (Netz, PV, Batterie, Verbrauch)
   3. Batterie-Gesamtvorgabe nach Modus (off | self_consumption | fixed | external),
      plus Bezugsgrenze (Peak Shaving), dann Aufteilung auf alle steuerbaren Speicher
@@ -33,6 +34,8 @@ from .gridop import GridOperator
 from ..tariff import Tariff
 
 log = logging.getLogger(__name__)
+
+POLL_WAIT_S = 5.0                # so lange wartet ein Zyklus höchstens auf Messwerte
 
 EXTERNAL_KEYS = ("pv_limit_w", "pv_limit_pct", "export_limit_w", "battery_power_w", "grid_target_w")
 
@@ -169,8 +172,15 @@ class Controller:
         async with self.lock:
             await asyncio.gather(*(finish(d) for d in self.devices), return_exceptions=True)
 
+    async def _poll(self) -> None:
+        tasks = [t for d in self.devices if (t := d.start_poll()) is not None]
+        if tasks:
+            await asyncio.wait(tasks, timeout=POLL_WAIT_S)
+        for d in self.devices:
+            d.check_overdue()
+
     async def cycle(self) -> None:
-        await asyncio.gather(*(d.poll() for d in self.devices))
+        await self._poll()
         self.site = self._site_values()
         self.quarter.tz = self.cfg.site.timezone
         self.quarter.update(self.site.get("grid_power"), self.site.get("load_power"))
@@ -208,6 +218,8 @@ class Controller:
         pc, bc = self.cfg.pv_control, self.cfg.battery_control
         jobs = []
         for d in self.flow_devices:
+            if not d.state.online:                  # nicht erreichbar: nach der Rückkehr wird wieder geschrieben
+                continue
             if d.id in pv_targets:
                 jobs.append(d.apply_pv_limit(pv_targets[d.id], pc.deadband_w, pc.refresh_s))
             if d.id in batt_targets:
@@ -215,7 +227,7 @@ class Controller:
             if d.id in mode_targets:
                 jobs.append(d.apply_battery_mode(mode_targets[d.id], bc.refresh_s))
         for p in self.flex.plans:
-            if p.params is not None:
+            if p.params is not None and p.device.state.online:
                 main = p.params.get("watts", 0)
                 db = 50.0
                 if p.device.kind == "heater" and p.device.cfg.heater and not p.device.cfg.heater.stages_w:
@@ -228,14 +240,16 @@ class Controller:
                     by_id[dev_id].flex = {"mode": "logic", "block": bid, "note": logic.notes.get(bid, "")}
         for dev_id, (control, params) in logic_targets.items():
             d = by_id.get(dev_id)
-            if d is not None:
+            if d is not None and d.state.online:
                 db = 50.0 if control in ("power", "charge") else 0.0
                 jobs.append(d.apply(control, params, db))
         if self.logic is not None:
             for dev_id in self.logic.pop_released():
                 d = by_id.get(dev_id)
-                if d is not None:
+                if d is not None and d.state.online:
                     jobs.append(d.release_all())
+                elif d is not None:
+                    self.logic.released.add(dev_id)         # freigeben, sobald es wieder erreichbar ist
         await asyncio.gather(*jobs)
         self._grid_check()
         self.cycle_count += 1

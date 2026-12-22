@@ -108,7 +108,7 @@ async def test_device_lifecycle_keeps_archive(client, ems):
                                                                   "meter": {"role": "grid", "limit_w": 30000}}}, headers=H)
         assert ems.devices[0] is rt and rt.cfg.meter.limit_w == 30000
         await asyncio.sleep(1)
-        ems.recorder.flush()
+        ems.recorder.flush(series=True)
         # Löschen: Messdaten bleiben erhalten
         assert (await client.delete(f"/api/devices/{new}", headers=H)).status_code == 200
         assert ems.devices == []
@@ -439,7 +439,7 @@ async def test_meter_phase_currents_and_daily_extremes(client, ems, monkeypatch)
         rec._sample(Ctl(), {}, now - 60 + i)
     ex = rec.day_extremes("dev:m1:m:current_max", now - 3600)
     assert ex["max"] == 27.5 and ex["min"] == 0.5
-    rec.flush()
+    rec.flush(series=True)
     r = (await client.get("/api/history/daily", params={"key": "dev:m1:m:current_l2", "days": 2})).json()
     assert r[0]["max"] == 4.0 and r[0]["min"] == 0.4
     assert (await client.get("/api/history/daily", params={"key": "dev:m1:power"})).json()[0]["max"] == 1000.0
@@ -480,7 +480,7 @@ async def test_fresh_install_records_nothing_without_devices(tmp_path):
         site = app.ctrl.site
         assert site["devices_online"] == 0
         assert all(site[k] is None for k in ("pv_power", "ev_power", "heater_power", "switch_power", "grid_power"))
-        app.recorder.flush()
+        app.recorder.flush(series=True)
         assert app.db.query("SELECT COUNT(*) AS n FROM series")[0]["n"] == 0
         assert app.db.query("SELECT COUNT(*) AS n FROM energy")[0]["n"] == 0
         assert not app.recorder._acc and not app.recorder._fine_acc
