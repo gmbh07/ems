@@ -910,6 +910,14 @@ Auch später möglich über „Rückwirkend neu berechnen …“. API: `POST /ap
 Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
 API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.
 
+### Hinweise bestätigen und Meldungsarchiv
+
+Hinweise der Analyse, der Wirtschaftlichkeit und zur PV-Bilanz haben ein Kästchen **„Gelesen und bestätigt“** (nur
+Administrator). Danach liegen sie unter **Ereignisse → Meldungsarchiv** und werden für alle Benutzer ausgeblendet;
+„Wieder anzeigen“ holt sie zurück. Ändert sich der Inhalt deutlich (z. B. neue Datenlücken, Bilanzabweichung um mehr als
+20 % und 50 kWh oder mit anderem Vorzeichen), erscheint der Hinweis von selbst wieder. Laufende Störungen und Alarme
+lassen sich nicht wegklicken.
+
 ### Seitenmenü
 
 Unterpunkte sind eingeklappt; offen ist nur die Gruppe der aktuellen Seite. Der Pfeil neben einem Menüpunkt klappt

@@ -661,6 +661,46 @@ function SettingsCard({ section, data, onSaved, children, extra, top, confirmSav
       ${dirty ? html`<button class="ghost" onClick=${discard}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}${children}</div></div>`;
 }
 
+// ---------------------------------------------------------------- Hinweise mit „Gelesen und bestätigt“ und Meldungsarchiv
+// Bestätigte Hinweise liegen in der Datenbank (für alle Benutzer) und werden ausgeblendet. Ändert sich der Inhalt (sig)
+// oder ein Zahlenwert deutlich (über 20 % und 50, oder das Vorzeichen), erscheint der Hinweis wieder.
+let noticeList = null;
+const noticeSubs = new Set();
+const loadNotices = async () => { try { noticeList = await api("/api/notices"); } catch { noticeList = noticeList || []; } noticeSubs.forEach(f => f({})); };
+function useNotices() {
+  const [, force] = useState({});
+  useEffect(() => { noticeSubs.add(force); loadNotices(); return () => noticeSubs.delete(force); }, []);
+  return noticeList;
+}
+const noticeDone = (n, a) => !!a && (a.sig || "") === (n.sig || "") && (n.value == null || a.value == null
+  || (Math.sign(n.value) === Math.sign(a.value) && Math.abs(n.value - a.value) <= Math.max(50, 0.2 * Math.abs(a.value))));
+function Notices({ items, user }) {
+  const list = useNotices();
+  const [busy, setBusy] = useState("");
+  if (!list || !items.length) return html`<div></div>`;
+  const byKey = Object.fromEntries(list.map(a => [a.key, a]));
+  const open = items.filter(n => !noticeDone(n, byKey[n.key])), hidden = items.length - open.length;
+  const ack = async (n) => {
+    setBusy(n.key);
+    try { await api("/api/notices", { method: "PUT", body: { key: n.key, title: n.title, text: [n.lead, n.text].filter(Boolean).join(" "), sig: n.sig || "", value: n.value ?? null } }); await loadNotices(); toast("Bestätigt und ins Meldungsarchiv verschoben"); }
+    catch (e) { toast(e.message, true); } finally { setBusy(""); }
+  };
+  return html`<div>${open.map(n => html`<div key=${n.key} class=${`alert ${n.level === "warn" ? "warn" : ""}`}><strong><span aria-hidden="true">${{ warn: "⚠", good: "✓", info: "ℹ" }[n.level] || ""}</span> ${n.title}</strong>
+      ${n.lead && html`<div style="margin:4px 0"><strong>${n.lead}</strong></div>`}<div class="small">${n.text}</div>
+      ${user?.role === "admin" && html`<label class="check small" style="margin:6px 0 0"><input type="checkbox" checked=${busy === n.key} disabled=${!!busy} onChange=${() => ack(n)} /><span>Gelesen und bestätigt</span></label>`}</div>`)}
+    ${hidden > 0 && html`<p class="small muted">${hidden === 1 ? "1 bestätigte Meldung" : `${hidden} bestätigte Meldungen`} im <a href="#/notices">Meldungsarchiv</a>.</p>`}</div>`;
+}
+
+function NoticeArchive({ user }) {
+  const list = useNotices();
+  const back = async (n) => { try { await api(`/api/notices?key=${encodeURIComponent(n.key)}`, { method: "DELETE" }); await loadNotices(); toast("Meldung wird wieder angezeigt, solange sie zutrifft"); } catch (e) { toast(e.message, true); } };
+  return html`<h1>Meldungsarchiv</h1><div class="card">
+    <p class="muted small">Hinweise, die mit „Gelesen und bestätigt“ abgehakt wurden. Sie werden für alle Benutzer nicht mehr angezeigt. Ändert sich ihr Inhalt deutlich, erscheinen sie wieder.</p>
+    ${!list ? html`<p class="muted">Lade …</p>` : !list.length ? html`<p class="muted">Noch keine bestätigten Meldungen.</p>` : html`<div class="scroll"><table><thead><tr><th>Bestätigt</th><th>Meldung</th><th></th></tr></thead><tbody>
+      ${list.map(n => html`<tr key=${n.key}><td class="small num" style="white-space:nowrap">${fmtTs(n.ts)}${n.username && html`<div class="muted">${n.username}</div>`}</td><td><strong>${n.title}</strong><div class="muted small">${n.text}</div></td>
+        <td class="r">${user.role === "admin" && html`<button class="ghost small" onClick=${() => back(n)}>Wieder anzeigen</button>`}</td></tr>`)}</tbody></table></div>`}</div>`;
+}
+
 function Dialog({ title, onClose, children, footer }) {
   const ref = useRef();
   useEffect(() => { ref.current.showModal(); }, []);
@@ -1158,7 +1198,7 @@ function ValuePicker({ sel, setSel, types = ["kwh", "pct", "eur"], single = fals
     <button class="ghost small" onClick=${() => setSel(sel.length ? [] : CMP_DEFAULT)}>${sel.length ? "keine" : "Standard"}</button></fieldset>`;
 }
 
-function EnergyCompare() {
+function EnergyCompare({ user }) {
   const [an] = usePoll(() => api("/api/analysis"), 0);
   const today = new Date();
   const [mode, setMode] = useState("years");
@@ -1264,16 +1304,30 @@ function EnergyCompare() {
               ${d != null && Math.abs(d) >= 0.5 && html`<div class="small" style=${`color:var(${better ? "--good-text" : "--text-2"})`}>${d > 0 ? "+" : "−"}${nf0.format(Math.abs(d))}${t === "pct" ? " Pkt." : " %"}</div>`}</td>`; })}</tr>`; })}
         <tr><td class="muted">Tage mit Daten</td>${res.periods.map(p => html`<td class=${`r small ${p.coverage_pct < 90 ? "" : "muted"}`}>${p.covered_days} / ${p.days}${p.coverage_pct < 90 ? " ⚠" : ""}</td>`)}</tr>
       </tbody></table></div>` : html`<p class="muted">Oben Werte auswählen.</p>`}
-      ${res.periods.some(p => p.costs) && html`<${BenefitBreakdown} periods=${res.periods} cur=${cur} />`}
+      ${res.periods.some(p => p.costs) && html`<${BenefitBreakdown} periods=${res.periods} cur=${cur} user=${user} />`}
       <${CompareData} periods=${res.periods} sel=${sel} cur=${cur} />
       <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften). Zusammensetzung des Vorteils und alle Werte je Abschnitt darunter. Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. Abschnitte ohne Daten bleiben im Diagramm leer. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p></div>`}
     </div>
-    <${PlantAnalysis} an=${an} />`;
+    <${PlantAnalysis} an=${an} user=${user} />`;
 }
 
 // Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös; Bilanzabweichung (kWh) nur als Hinweis auf unstimmige Daten
 const unexplainedBig = (e) => e && Math.abs(e.unexplained_kwh || 0) > Math.max(20, 0.03 * Math.abs(e.home || 0));
-function BenefitBreakdown({ periods, cur }) {
+// Hinweis zur Bilanzabweichung samt Wirkung auf den Vorteil: gerechnet wird mit Verbrauch − Netzbezug
+function gapNotice(p, cur) {
+  const u = p.unexplained_kwh, ct = p.kwh.self_used > 0.05 && p.costs?.pv_savings != null ? p.costs.pv_savings / p.kwh.self_used : null;
+  const max = ct > 0 ? `höchstens rund ${nf0.format(Math.abs(u) * ct)} ${cur}` : "";
+  const effect = u < 0
+    ? `Für die Wirtschaftlichkeit eher positiv: Der angezeigte Vorteil ist vorsichtig gerechnet. Tatsächlich ist er gleich hoch oder etwas höher${max ? ` (${max})` : ""}.`
+    : `Für die Wirtschaftlichkeit eher negativ: Der angezeigte Vorteil könnte zu hoch sein${max ? ` (${max})` : ""}. Fehlt dagegen nur PV-Erzeugung in den Daten, stimmt er.`;
+  return { key: `gap:${p.start}:${p.label}`.slice(0, 300), level: "warn", value: u, title: `Verbrauch passt nicht zur PV-Bilanz: ${p.label} (${u > 0 ? "+" : "−"}${nf0.format(Math.abs(u))} kWh)`, lead: effect,
+    text: `Verbrauch − Netzbezug ist ${u > 0 ? "größer" : "kleiner"} als PV-Erzeugung − Einspeisung ± Speicher. Der Vorteil rechnet mit Verbrauch − Netzbezug, wegen der Abweichung wird nichts abgezogen oder dazugezählt. `
+      + (u < 0 ? "Häufige Ursachen: Umwandlungsverluste in Wechselrichter und Speicher (dann stimmt der Vorteil genau), zu niedrig erfasster Verbrauch oder Werte aus verschiedenen Quellen."
+        : "Häufige Ursachen: fehlende PV- oder Speicherwerte, zu hoch erfasster Verbrauch, unvollständiger Netzbezug oder Werte aus verschiedenen Quellen.")
+      + " Unten unter „Daten ausgeben“ steht die Abweichung je Monat bzw. Tag." };
+}
+
+function BenefitBreakdown({ periods, cur, user }) {
   const ct = (eur, kwh) => kwh > 0.05 && eur != null ? `${nf2.format(100 * eur / kwh)} ct` : "–";
   const warn = periods.filter(p => unexplainedBig({ ...p.kwh, unexplained_kwh: p.unexplained_kwh }));
   return html`<h3>Zusammensetzung des Vorteils</h3><div class="scroll"><table class="cmp"><thead><tr><th></th>${periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
@@ -1283,8 +1337,7 @@ function BenefitBreakdown({ periods, cur }) {
     <tr><td class="muted small">zum Vergleich: Bezugskosten</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.import_cost, cur)}</td>`)}</tr>
     <tr><td class="muted small">Kosten ohne Anlage</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.without_pv, cur)}</td>`)}</tr>
   </tbody></table></div>
-  ${warn.length > 0 && html`<div class="alert warn"><strong><span aria-hidden="true">⚠</span> Verbrauch passt nicht zur PV-Bilanz: ${warn.map(p => `${p.label} (${p.unexplained_kwh > 0 ? "+" : ""}${nf0.format(p.unexplained_kwh)} kWh)`).join(", ")}</strong>
-    <div class="small">Verbrauch − Netzbezug ist größer (+) oder kleiner (−) als PV-Erzeugung − Einspeisung ± Speicher. Der Vorteil rechnet mit Verbrauch und Netzbezug, die Abweichung ändert ihn nicht – sie zeigt aber, dass die Werte nicht zusammenpassen. Häufige Ursache: Verbrauch, PV und Netzwerte kommen aus verschiedenen Quellen (z. B. PV und Verbrauch als Tageswerte aus Solar.web, Netzwerte vom Netzbetreiber) oder fehlen teilweise. Unten unter „Daten ausgeben“ steht die Abweichung je Monat bzw. Tag.</div></div>`}`;
+  <${Notices} user=${user} items=${warn.map(p => gapNotice(p, cur))} />`;
 }
 
 // Alle Werte je Abschnitt (Monat bzw. Tag) als Tabelle und CSV
@@ -1356,17 +1409,16 @@ function PlantTrend({ an }) {
     <p class="muted small">${view === "years" ? "Angefangene Jahre und Jahre mit Datenlücken haben niedrigere Summen – siehe „Tage mit Daten“ in der Tabelle." : "Monate ohne Daten bleiben leer."} Zeiger auf einen Abschnitt zeigt die Werte; ‹ › oder Pfeiltasten blättern.</p>`;
 }
 
-function PlantAnalysis({ an }) {
+function PlantAnalysis({ an, user }) {
   if (!an) return html`<div class="card"><h2>Analyse der Anlage</h2><p class="muted">Lade …</p></div>`;
   if (!an.years.length) return html`<div class="card"><h2>Analyse der Anlage</h2><p class="muted">Noch keine Energiedaten.</p></div>`;
   const byMonth = {};
   an.months.forEach(m => { byMonth[m.month] = m; });
   const maxPv = Math.max(...an.months.filter(m => m.complete).map(m => m.pv), 1);
   const pvc = color("pv");
-  const icon = { warn: "⚠", good: "✓", info: "ℹ" };
   return html`<div class="card"><h2>Analyse der Anlage</h2>
     <p class="muted small" style="margin-top:0">Automatisch aus allen Energiedaten seit ${fmtDate(an.first)} (gemessen und importiert).${an.kwp_known ? "" : " Mit den Modulflächen (kWp) unter Regelung → Prognose wird auch der Ertrag je kWp bewertet."}</p>
-    ${an.findings.map(f => html`<div class=${`alert ${f.level === "warn" ? "warn" : ""}`}><strong><span aria-hidden="true">${icon[f.level] || ""}</span> ${f.title}</strong><div class="small">${f.text}</div></div>`)}
+    <${Notices} user=${user} items=${an.findings.map(f => ({ key: `analysis:${f.level}:${f.title}`, level: f.level, title: f.title, text: f.text, sig: f.title === "Datenlücken" ? f.text : "" }))} />
     <${PlantTrend} an=${an} />
     <h3>Jahre</h3><div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">PV</th>${an.kwp_known ? html`<th class="r">kWh/kWp</th>` : ""}<th class="r">Verbrauch</th><th class="r">Netzbezug</th><th class="r">Einspeisung</th><th class="r">Eigenverbrauch</th><th class="r">Autarkie</th><th class="r">Eigenverbr.-Quote</th><th class="r">Tage mit Daten</th></tr></thead><tbody>
       ${[...an.years].reverse().map(y => html`<tr><td>${y.year}</td><td class="r">${nf0.format(y.pv)} kWh</td>${an.kwp_known ? html`<td class="r">${y.specific ?? "–"}</td>` : ""}<td class="r">${nf0.format(y.home)} kWh</td><td class="r">${nf0.format(y.grid_import)} kWh</td><td class="r">${nf0.format(y.grid_export)} kWh</td>
@@ -3816,7 +3868,7 @@ function Economy({ user }) {
       const tip = `Netzentgelte und Abgaben je kWh brutto laut Wirtschaftlichkeit → Netzentgelte: Netznutzung ${nf2.format(ip.use)} ct${ip.low ? " (Niedertarif)" : ""} + Netzverlust ${nf2.format(ip.loss)} ct + Abgaben ${nf2.format(ip.levies)} ct, inkl. ${nf0.format(ip.vat_pct)} % USt.`
         + (ip.mode === "auto" ? " Sie werden zum Tarifpreis addiert." : " Der Tarif gilt als Gesamtpreis, der Energiepreis ist der Rest.");
       return html`<strong>${nf2.format(t.import_now)} ct/kWh</strong> = Energiepreis ${nf2.format(ip.energy)} ct + <span title=${tip} style="text-decoration:underline dotted;cursor:help">Netzentgelte & Abgaben ${nf2.format(ip.grid)} ct</span> (Netznutzung ${nf2.format(ip.use)} · Netzverlust ${nf2.format(ip.loss)} · Abgaben ${nf2.format(ip.levies)}, brutto; ${t.import_source}${ip.mode === "assumed" ? ", Tarif als Gesamtpreis angenommen" : ""})`; })()} · Einspeisetarif ${nf2.format(e.tariffs.export_now)} ct/kWh (${e.tariffs.export_source})${e.communities?.length ? ` · ${e.communities.length} Energiegemeinschaft${e.communities.length > 1 ? "en" : ""}` : ""}</p>
-    ${e.hints.map(h => html`<div class="alert warn">${h}</div>`)}
+    <${Notices} user=${user} items=${e.hints.map(h => ({ key: `economy:${h.replace(/seit \d+ Tagen/, "seit … Tagen")}`.slice(0, 300), level: "warn", title: "Hinweis zur Wirtschaftlichkeit", text: h }))} />
     <div class="card"><h2>Amortisationsverlauf</h2><${LineChart} series=${chart} unit="€" height=${280} />
       <p class="muted small">Die Anlage ist amortisiert, wo der Rückfluss (Vorteil − laufende Kosten) die Investitionslinie kreuzt. Erweiterungen erhöhen die Investitionslinie zu ihrem Datum.</p></div>
     ${e.grid_fees?.length > 0 && (() => { const last = e.grid_fees.slice(-6), t = (k) => last.reduce((a, m) => a + (k(m) || 0), 0);
@@ -5106,7 +5158,7 @@ const PAGES = [
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["control-nak", "Netzanschluss (NAK)", "✓", ControlNak, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
-  ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
+  ["events", "Ereignisse", "☰", Events, false], ["notices", "Meldungsarchiv", "✓", NoticeArchive, false, "events"], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
   ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["setup", "Einrichtung", "✦", SetupWizard, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 

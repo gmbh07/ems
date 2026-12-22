@@ -92,6 +92,14 @@ class UserUpdate(BaseModel):
     role: Literal["admin", "viewer"] | None = None
 
 
+class NoticeIn(BaseModel):
+    key: str = Field(min_length=1, max_length=300)
+    title: str = Field(min_length=1, max_length=300)
+    text: str = Field("", max_length=4000)
+    sig: str = Field("", max_length=4000)          # ändert sich der Inhalt, erscheint die Meldung wieder
+    value: float | None = None                     # Zahlenwert, erst bei deutlicher Änderung erscheint sie wieder
+
+
 class ApiKeyIn(BaseModel):
     name: str = Field(max_length=200)
 
@@ -2340,6 +2348,25 @@ def create_app(ems: EmsApp) -> FastAPI:
     @app.get("/api/events", dependencies=[Depends(viewer)])
     def events(limit: int = Query(100, le=1000)):
         return db.query("SELECT * FROM events ORDER BY ts DESC LIMIT ?", (limit,))
+
+    # ------------------------------------------------------------------ Meldungsarchiv (gelesene Hinweise)
+    @app.get("/api/notices", dependencies=[Depends(viewer)])
+    def notices():
+        return db.query("SELECT * FROM notices ORDER BY ts DESC")
+
+    @app.put("/api/notices")
+    def notice_ack(body: NoticeIn, user=Depends(admin)):
+        """Hinweis als gelesen und bestätigt ins Meldungsarchiv legen."""
+        db.execute("INSERT OR REPLACE INTO notices(key, title, text, sig, value, ts, username) VALUES(?,?,?,?,?,?,?)",
+                   (body.key, body.title, body.text, body.sig, body.value, time.time(), user["username"]))
+        return {"ok": True}
+
+    @app.delete("/api/notices", dependencies=[Depends(admin)])
+    def notice_restore(key: str):
+        """Hinweis aus dem Archiv nehmen – er wird wieder angezeigt, solange er zutrifft."""
+        if not db.execute("DELETE FROM notices WHERE key=?", (key,)).rowcount:
+            raise HTTPException(404, "Meldung nicht gefunden")
+        return {"ok": True}
 
     @app.post("/api/notify/test", dependencies=[Depends(admin)])
     async def notify_test():
