@@ -57,6 +57,9 @@ def irr(flows: list[float]) -> float | None:
 MARKET_KEY = "export_market"         # Marktpreise je Quartal in der Tabelle prices (ts = Quartalsbeginn)
 
 
+MIN_MARKET_SHARE = 0.6          # Mindestvergütung der OeMAG: 60 % vom Quartals-Marktpreis
+
+
 def quarter_start(d: date) -> date:
     return date(d.year, (d.month - 1) // 3 * 3 + 1, 1)
 
@@ -100,37 +103,21 @@ def active_plan(plans, d: date):
 
 
 def oemag_estimator(data: dict, tz: ZoneInfo):
-    """Schätzung der OeMAG-Vergütung für Monate ohne Tarif und noch ohne Gutschrift (ab der ersten Gutschrift):
-    Marktpreis des Quartals × Anteil, den die OeMAG im selben Kalendermonat zuletzt bezahlt hat (im Sommer oft
-    60 %, im Winter der volle Marktpreis); ohne Vergleichsmonat 100 %. Liefert f(monatsbeginn) → (ct, anteil) | None."""
+    """Vergütung für Monate ohne Tarif und noch ohne Gutschrift (ab der ersten Gutschrift): immer die
+    Mindestvergütung, also 60 % vom Marktpreis des Quartals (sonst des letzten veröffentlichten). Höher wird erst
+    gerechnet, wenn eine Gutschrift oder ein Wert von Hand vorliegt. Liefert f(monatsbeginn) → (ct, anteil) | None."""
     oem = data.get("oemag") or {}
     mk = {datetime.fromtimestamp(t, tz).date(): c for t, c in data.get("market") or []}
     if not oem or not mk:
         return lambda mon: None
     first = date.fromisoformat(min(oem))
     qs = sorted(mk)
-    cache: dict[date, tuple[float, float] | None] = {}
-
-    def market(d: date):
-        i = bisect.bisect_right(qs, quarter_start(d)) - 1        # sonst letzter veröffentlichter Marktpreis
-        return mk[qs[i]] if i >= 0 else None
 
     def est(mon: date):
-        if mon in cache:
-            return cache[mon]
-        res = None
-        m = market(mon)
-        if mon >= first and m:
-            share = 1.0
-            for y in range(mon.year - 1, mon.year - 6, -1):
-                k = date(y, mon.month, 1)
-                o, mm = oem.get(k.isoformat()), mk.get(quarter_start(k))
-                if o and o.get("ct") is not None and not o.get("split") and mm:
-                    share = max(0.0, min(1.5, o["ct"] / mm))
-                    break
-            res = (round(m * share, 4), round(share, 3))
-        cache[mon] = res
-        return res
+        i = bisect.bisect_right(qs, quarter_start(mon)) - 1
+        if mon < first or i < 0:
+            return None
+        return round(mk[qs[i]] * MIN_MARKET_SHARE, 4), MIN_MARKET_SHARE
     return est
 
 
@@ -710,7 +697,7 @@ def export_months(cfg: EconomyConfig, data: dict, price, tz_name: str, first: da
             name, kind = "OeMAG-Gutschrift", "oemag"
         elif p is None and (est := oemag_est(m)) is not None:
             auto = est[0]
-            name, kind = f"OeMAG geschätzt (Marktpreis × {est[1] * 100:.0f} %)", "oemag_estimate"
+            name, kind = f"OeMAG vorläufig (Marktpreis × {est[1] * 100:.0f} %)", "oemag_estimate"
         meas = buckets.get(m.strftime("%Y-%m"), {}).get("grid_export")
         # Einspeisung an Energiegemeinschaften kauft nicht die OeMAG – für den Abgleich abziehen
         eg_kwh = sum(x.export_kwh for c in cfg.communities for x in c.months if x.month == m.strftime("%Y-%m"))

@@ -163,24 +163,26 @@ async def test_api_upload_list_delete(client, monkeypatch):
     assert (await client.delete("/api/economy/oemag/0000000101", headers=H)).status_code == 404
 
 
-def test_months_without_tariff_estimated_from_market_and_oemag_share(tmp_path):
-    """Kein Einspeisetarif, OeMAG-Vertrag: offene Monate = Marktpreis × Anteil desselben Monats laut Gutschrift."""
+def test_months_without_tariff_use_60_percent_of_market(tmp_path):
+    """Kein Einspeisetarif, OeMAG-Vertrag: offene Monate immer 60 % vom Marktpreis, bis Gutschrift oder Handwert kommt."""
     from ems.economy import MARKET_KEY
     db = Database(str(tmp_path / "e.db"))
     oemag.store(db, oemag.parse(MONTHLY))                            # 09/2025: 5,892 ct
     z = ZoneInfo(TZ)
-    for q, ct in ((date(2025, 7, 1), 9.82), (date(2026, 7, 1), 11.0)):
+    for q, ct in ((date(2025, 7, 1), 5.892), (date(2026, 7, 1), 11.0)):
         db.execute("INSERT INTO prices(key, ts, ct, source) VALUES(?,?,?,?)",
                    (MARKET_KEY, int(datetime(q.year, q.month, 1, tzinfo=z).timestamp()), ct, "e-control"))
     cfg = EconomyConfig(investments=[Investment(date="2025-08-01", label="PV", amount=10000)])
     data = load_data(db, cfg)
     fn = tariff_price(cfg, lambda k, t: 30.0, TZ, data)
     assert fn("grid_export", ts("2025-09-10")) == 5.892                       # Gutschrift
-    assert fn("grid_export", ts("2026-09-10")) == pytest.approx(11.0 * 0.6, abs=0.001)   # Sommer: 60 %
-    assert fn("grid_export", ts("2026-10-10")) == 11.0               # ohne Vergleichsmonat: voller Marktpreis
+    assert fn("grid_export", ts("2026-09-10")) == pytest.approx(11.0 * 0.6, abs=0.001)   # Vorjahr 100 % – trotzdem 60 %
+    assert fn("grid_export", ts("2026-10-10")) == pytest.approx(6.6)    # letzter bekannter Marktpreis
     assert fn("grid_export", ts("2025-08-10")) == 0.0                # vor der ersten Gutschrift: kein Vertrag
     assert "2025-08" in fn.missing and "2026-09" not in fn.missing
     rows = {m["month"]: m for m in export_months(cfg, data, fn, TZ, date(2025, 8, 1), date(2026, 10, 20))}
     assert rows["2025-09"]["plan"] == "OeMAG-Gutschrift"
-    assert rows["2026-09"]["plan"].startswith("OeMAG geschätzt") and "60 %" in rows["2026-09"]["plan"]
+    assert rows["2026-09"]["plan"].startswith("OeMAG vorläufig") and "60 %" in rows["2026-09"]["plan"]
     assert rows["2026-09"]["used_ct"] == pytest.approx(6.6, abs=0.001) and rows["2025-08"]["plan"] == ""
+    hand = cfg.model_copy(update={"export_actual": [TariffPeriod(date="2026-09-01", ct=10.5)]})
+    assert tariff_price(hand, lambda k, t: 30.0, TZ, data)("grid_export", ts("2026-09-10")) == 10.5

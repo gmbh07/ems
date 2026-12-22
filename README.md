@@ -521,7 +521,8 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
   Gerechnet wird mit dem Anteil des Tarifs (Standard 60 %, Mindestvergütung). Die Tabelle „Einspeisevergütung je
   Monat“ zeigt für jeden Monat den gültigen Tarif und den Rechenwert; der **tatsächlich ausbezahlte** Wert lässt sich
   je Monat eintragen (z. B. einmal im Jahr laut Abrechnung) und ersetzt den Rechenwert – die Rechnung läuft
-  rückwirkend neu. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
+  rückwirkend neu. Dasselbe gilt für eine eingelesene OeMAG-Gutschrift. Monate ohne eigenen Tarif und noch ohne
+  Gutschrift zählen ab der ersten Gutschrift immer mit 60 % vom Marktpreis. Ist für ein Quartal noch kein Marktpreis veröffentlicht, gilt der letzte bekannte.
 - **Netzentgelte:** Unter *Wirtschaftlichkeit → Netzentgelte* je Monat (letzte 12 Monate, ein Jahr oder alle) das
   Netzentgelt mit Anlage und ohne PV/Speicher als Diagramm und Tabelle, aufgeschlüsselt in Arbeitspreis, Leistung
   (Leistungspreis bzw. Pauschale), Netzverlust und Abgaben, Messentgelt und Reduktion für Bezug aus Energiegemeinschaften,
