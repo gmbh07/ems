@@ -298,5 +298,5 @@ a.tile.link:hover { border-color: var(--accent); }
 .as-c { display: flex; gap: 6px; align-items: center; min-height: 36px; }
 .as-ex { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; }
 .as-val { display: grid; text-align: right; }
-.as-bar { margin-bottom: 14px; }
+.as-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .as-head h2 { flex: 1; margin: 0; }
 @media (max-width: 760px) { .as-row { grid-template-columns: 1fr auto; } .as-fields { grid-column: 1 / -1; grid-row: 2; } }

@@ -2182,7 +2182,7 @@ function Smart1Mapping({ st, reload }) {
   const energy = (st.counters || []).filter(c => !c.type || c.type.toLowerCase() === "energy"), used = Object.values(map);
   const dirty = JSON.stringify(map) !== JSON.stringify(saved);
   const save = async () => { setBusy(true); try { await api("/api/integrations/smart1", { method: "PUT", body: { mapping: map } }); toast("Gespeichert"); setLocked(true); reload(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
-  return html`<div class="card"><h2>smart1-Portal: Zähler für die Energiestatistik</h2>
+  return html`<div class="card"><${BlockHead} title="smart1-Portal: Zähler für die Energiestatistik" locked=${locked} setLocked=${setLocked} dirty=${dirty} busy=${busy} onSave=${save} onDiscard=${() => { setMap(saved); setLocked(true); }} />
     <p class="muted small">Betrifft nur die aus dem Portal importierten vergangenen Tage, nicht die Live-Werte oben. Verbindung, Anlage und Import: <a href="#/api">API</a>.</p>
     <${LockBox} locked=${locked}><table><thead><tr><th>Zähler im Portal</th><th>Verwendung im EMS</th></tr></thead><tbody>
       ${energy.map(c => html`<tr key=${c.id}><td>${c.name}<div class="muted small">${c.id}${c.hardware ? ` · ${c.hardware}` : ""}</div></td>
@@ -2191,41 +2191,47 @@ function Smart1Mapping({ st, reload }) {
           ${map[c.id] === "home" && /eigenverbrauch/i.test(c.name) && html`<div class="small" style="color:var(--critical-text)">⚠ „Eigenverbrauch“ ist der selbst genutzte PV-Strom, nicht der Hausverbrauch</div>`}
           ${map[c.id] && used.filter(x => x === map[c.id]).length > 1 && html`<div class="small muted">wird mit den anderen „${st.roles?.[map[c.id]]}“-Zählern addiert</div>`}</td></tr>`)}
       ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table></${LockBox}>
-    <p class="muted small">Mehrere Zähler mit derselben Verwendung werden addiert – z. B. zwei PV-Anlagen (nur, wenn ein Gesamtzähler die zweite nicht schon enthält). Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet. Nach einer geänderten Zuordnung werden beim nächsten Import alle übernommenen Tage neu geholt.</p>
-    <div class="row">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
-      ${dirty ? html`<button class="ghost" onClick=${() => { setMap(saved); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}</div></div>`;
+    <p class="muted small">Mehrere Zähler mit derselben Verwendung werden addiert – z. B. zwei PV-Anlagen (nur, wenn ein Gesamtzähler die zweite nicht schon enthält). Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet. Nach einer geänderten Zuordnung werden beim nächsten Import alle übernommenen Tage neu geholt.</p></div>`;
 }
 
-function Assignments() {
-  const [data, reload] = usePoll(() => api("/api/assignments"), 5000);
+// Blocküberschrift mit den Knöpfen rechts: ✎ Ändern bzw. Speichern/Verwerfen – nur für diesen Block
+const BlockHead = ({ title, locked, setLocked, dirty, busy, onSave, onDiscard }) => html`<div class="as-head"><h2>${title}</h2>
+  ${locked ? html`<button class="small" aria-label=${`${title} ändern`} title="Diesen Bereich zum Bearbeiten freigeben" onClick=${() => setLocked(false)}>✎ Ändern</button>`
+    : dirty ? html`<button class="small ghost" disabled=${busy} onClick=${onDiscard}>Verwerfen</button><button class="small primary" disabled=${busy} onClick=${onSave}>Speichern</button>`
+      : html`<button class="small ghost" title="Eingaben wieder sperren" onClick=${() => setLocked(true)}>🔒 Sperren</button>`}</div>`;
+
+// Ein Block der Seite mit eigener Sperre und eigenen, noch nicht gespeicherten Änderungen
+function AssignBlock({ title, saved, reload, children }) {
   const [draft, setDraft] = useState({}), [locked, setLocked] = useLock(), [busy, setBusy] = useState(false);
   // Änderungen je Gerät sammeln: points, counts und sensors zusammenführen, alles andere ersetzen
   const change = (id, patch) => setDraft(all => { const n = { ...(all[id] || {}) };
     Object.entries(patch).forEach(([k, v]) => { n[k] = ["points", "counts", "sensors"].includes(k) ? { ...(n[k] || {}), ...v } : v; }); return { ...all, [id]: n }; });
-  if (!data) return html`<h1>Zuordnung</h1><p class="muted">Lade …</p>`;
-  const devices = data.devices.map(d => { const c = draft[d.id]; return c ? { ...d, ...c, points: { ...d.points, ...c.points }, counts: { ...d.counts, ...c.counts }, sensors: { ...d.sensors, ...c.sensors } } : d; });
-  const dirty = Object.keys(draft).length > 0, st = data.site || {};
+  const devices = saved.map(d => { const c = draft[d.id]; return c ? { ...d, ...c, points: { ...d.points, ...c.points }, counts: { ...d.counts, ...c.counts }, sensors: { ...d.sensors, ...c.sensors } } : d; });
   const save = async () => { setBusy(true);
-    try { await api("/api/assignments", { method: "PUT", body: { changes: Object.entries(draft).map(([id, c]) => ({ id, ...c })) } }); toast("Zuordnung gespeichert"); setDraft({}); setLocked(true); reload(); }
+    try { await api("/api/assignments", { method: "PUT", body: { changes: Object.entries(draft).map(([id, c]) => ({ id, ...c })) } }); toast(`${title} gespeichert`); await reload(); setDraft({}); setLocked(true); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); } };
-  const bar = html`<div class="row as-bar">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
-    ${dirty ? html`<button class="ghost" onClick=${() => { setDraft({}); setLocked(true); }}>Verwerfen</button><span class="small muted">${Object.keys(draft).length === 1 ? "1 Gerät" : `${Object.keys(draft).length} Geräte`} geändert, noch nicht gespeichert</span>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}</div>`;
+  return html`<div class="card"><${BlockHead} title=${title} locked=${locked} setLocked=${setLocked} dirty=${Object.keys(draft).length > 0} busy=${busy} onSave=${save} onDiscard=${() => { setDraft({}); setLocked(true); }} />
+    <${LockBox} locked=${locked}>${children(devices, change)}</${LockBox}></div>`;
+}
+
+function Assignments() {
+  const [data, reload] = usePoll(() => api("/api/assignments"), 5000);
+  if (!data) return html`<h1>Zuordnung</h1><p class="muted">Lade …</p>`;
+  const st = data.site || {};
   return html`<h1>Zuordnung</h1>
     <p class="muted">Welcher Datenpunkt gehört zu welcher Funktion? Das Häkchen bestimmt, ob das Gerät dafür in Energiefluss, Statistik und Regelung zählt. „Automatisch“ nimmt den Wert, den das Geräteprofil vorsieht.</p>
-    <div>${(data.warnings || []).map(w => html`<div class="alert warn" key=${w}>⚠ ${w}</div>`)}</div>
-    ${devices.length === 0 && html`<div class="alert">Noch keine Geräte eingerichtet. <a href="#/devices">Gerät hinzufügen</a></div>`}
-    ${bar}
-    <${LockBox} locked=${locked}>
-      ${ASSIGN_FN.map(fn => { const list = devices.filter(d => assignable(d, fn)).sort((a, b) => !!b.counts[fn.id] - !!a.counts[fn.id]);
-        return html`<div class="card" key=${fn.id}><h2>${fn.name}</h2><p class="muted small">${fn.text}</p>
-          ${list.map(d => html`<${AssignRow} key=${d.id} d=${d} fn=${fn} devices=${devices} change=${change} />`)}
-          ${list.length === 0 && html`<p class="muted small">Kein passendes Gerät eingerichtet.</p>`}
-          ${fn.id === "grid" && list.filter(d => d.counts.grid).length > 1 && html`<div class="alert warn small">Mehrere Geräte am Netzanschluss – ihre Leistungen werden addiert.</div>`}</div>`; })}
-      <div class="card" key="home"><h2>Hausverbrauch</h2><p class="muted small" style="margin-bottom:0">Wird berechnet: Netzleistung ${W(st.grid_power)} + AC-Leistung der Erzeuger ${W(st.inverter_ac_power)} = <strong>${W(st.load_power)}</strong> (gespeicherter Stand). Speicher sind in der AC-Leistung enthalten.</p></div>
-      <div class="card" key="sensors"><h2>Aufzeichnung und Übersicht</h2><p class="muted small">Weitere Datenpunkte für Verlauf, Alarme und als Kachel auf der Übersicht.</p><${AssignSensors} devices=${devices} change=${change} /></div>
-    </${LockBox}>
-    ${devices.length > 0 && !locked && bar}
-    ${data.smart1?.connected && html`<${Smart1Mapping} st=${data.smart1} reload=${reload} />`}`;
+    <div>${(data.warnings || []).map(w => html`<div class="alert warn" key=${w}>⚠ ${w}</div>`)}
+      ${data.devices.length === 0 && html`<div class="alert">Noch keine Geräte eingerichtet. <a href="#/devices">Gerät hinzufügen</a></div>`}</div>
+    ${ASSIGN_FN.map(fn => html`<${AssignBlock} key=${fn.id} title=${fn.name} saved=${data.devices} reload=${reload}>${(devices, change) => {
+      const was = (d) => !!data.devices.find(x => x.id === d.id)?.counts[fn.id];     // Reihenfolge erst nach dem Speichern ändern
+      const list = devices.filter(d => assignable(d, fn)).sort((a, b) => was(b) - was(a));
+      return html`<p class="muted small">${fn.text}</p>
+        ${list.map(d => html`<${AssignRow} key=${d.id} d=${d} fn=${fn} devices=${devices} change=${change} />`)}
+        ${list.length === 0 && html`<p class="muted small">Kein passendes Gerät eingerichtet.</p>`}
+        ${fn.id === "grid" && list.filter(d => d.counts.grid).length > 1 && html`<div class="alert warn small">Mehrere Geräte am Netzanschluss – ihre Leistungen werden addiert.</div>`}`; }}</${AssignBlock}>`)}
+    <div class="card" key="home"><h2>Hausverbrauch</h2><p class="muted small" style="margin-bottom:0">Wird berechnet: Netzleistung ${W(st.grid_power)} + AC-Leistung der Erzeuger ${W(st.inverter_ac_power)} = <strong>${W(st.load_power)}</strong>. Speicher sind in der AC-Leistung enthalten.</p></div>
+    <${AssignBlock} key="sensors" title="Aufzeichnung und Übersicht" saved=${data.devices} reload=${reload}>${(devices, change) => html`<p class="muted small">Weitere Datenpunkte für Verlauf, Alarme und als Kachel auf der Übersicht.</p><${AssignSensors} devices=${devices} change=${change} />`}</${AssignBlock}>
+    ${data.smart1?.connected && html`<${Smart1Mapping} key="smart1" st=${data.smart1} reload=${reload} />`}`;
 }
 
 // ---------------------------------------------------------------------- Schnittstellen (API)
