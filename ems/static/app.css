@@ -148,13 +148,37 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .u-legend .u-value { color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* Energiefluss */
-.flow svg { width: 100%; height: auto; max-height: 320px; }
-.flow .node circle { fill: var(--surface); stroke-width: 2.5; }
-.flow .node .v { fill: var(--text); font-weight: 600; font-size: 13px; }
-.flow .node .n { fill: var(--text-2); font-size: 11px; }
-.flow path { fill: none; stroke: var(--grid); stroke-width: 2; }
-.flow path.on { stroke-dasharray: 6 6; animation: dash 1.2s linear infinite; }
-@keyframes dash { to { stroke-dashoffset: -12; } }
+.flow svg[role=group] { width: 100%; height: auto; max-height: 460px; display: block; }
+.flow-nav { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.flow .node > circle { fill: var(--surface); stroke-width: 4; }
+.flow .node.mid > circle { fill: var(--surface-2); stroke-width: 5; }
+.flow .node text { paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+.flow .node > circle ~ text.in, .flow .node.mid text, .flow .node .cn { stroke: none; }
+.flow .node .v { fill: var(--text); font-weight: 650; font-size: 16px; }
+.flow .node .n { fill: var(--text-2); font-size: 13px; }
+.flow .node .cn { fill: #fff; font-size: 12px; font-weight: 700; }
+.flow .node.can { cursor: pointer; outline: none; }
+.flow .node.can:hover > circle, .flow .node.can:focus-visible > circle, .flow .node.sel > circle { fill: var(--surface-2); stroke-width: 6; }
+.flow .node.dim { opacity: .55; }
+.flow path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.flow .fi { stroke-width: 1.6; }
+.flow .soc { stroke-width: 6; stroke-linecap: butt; }
+.flow .fl { stroke: var(--grid); stroke-width: 2; }
+.flow .fl.on { stroke-dasharray: .1 14; animation: dash 1.4s linear infinite; }
+.flow .bar { display: block; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.flow .bar i { display: block; height: 100%; background: var(--good); border-radius: 3px; }
+.flow-share { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; font-size: .85rem; }
+.flow-share > div { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
+.flow-share .bar { grid-column: 1 / -1; }
+.flow-list { display: grid; gap: 6px; }
+.flow-row { display: flex; width: 100%; text-align: left; gap: 10px; padding: 8px 10px; opacity: 1; }
+.flow-row.sel { background: var(--surface-2); }
+.flow-row .fn { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.flow-detail { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
+.flow-vals { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px 14px; margin: 8px 0; }
+.flow-vals dt { color: var(--text-2); font-size: .78rem; } .flow-vals dd { margin: 0; font-weight: 600; }
+@keyframes dash { to { stroke-dashoffset: -14.1; } }
+@media (prefers-reduced-motion: reduce) { .flow .fl.on { animation: none; } }
 
 /* Login */
 .center { min-height: 100vh; display: grid; place-items: center; padding: 16px; }

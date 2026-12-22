@@ -255,27 +255,116 @@ function EnergyBars({ buckets, group, start, unit, height = 300 }) {
   </div>`;
 }
 
-// Energiefluss (live)
-function Flow({ site }) {
-  const g = site.grid_power, pv = site.pv_power, b = site.battery_power, home = site.load_power == null ? null : Math.max(0, site.load_power);
-  const ev = site.ev_power, heat = site.heater_power;     // null = kein solches Gerät → Knoten ausblenden
-  const node = (x, y, k, name, v, sub) => html`<g class="node" transform=${`translate(${x},${y})`}>
-    <circle r="40" stroke=${color(k)} /><text class="v" text-anchor="middle" y="2">${v}</text>
-    <text class="n" text-anchor="middle" y="18">${name}</text>${sub && html`<text class="n" text-anchor="middle" y="58">${sub}</text>`}</g>`;
-  const line = (d, active, rev) => html`<path d=${d} class=${active ? "on" : ""} style=${rev ? "animation-direction:reverse" : ""} />`;
-  return html`<div class="flow"><svg viewBox="0 0 520 300" role="img" aria-label="Energiefluss">
-    ${line("M120,70 L220,130", pv > 20)}
-    ${line("M120,230 L220,170", g != null && Math.abs(g) > 20, g < 0)}
-    ${b != null && line("M260,190 L260,240", Math.abs(b) > 20, b > 0)}
-    ${ev != null && line("M300,130 L400,70", ev > 20)}
-    ${heat != null && line("M300,170 L400,230", heat > 20)}
-    ${node(80, 60, "pv", "PV", W(pv))}
-    ${node(80, 240, "grid", g != null && g < 0 ? "Einspeisung" : "Netz", W(g == null ? null : Math.abs(g)))}
-    ${node(260, 150, "home", "Haus", W(home))}
-    ${b != null && node(260, 255, "battery", b > 0 ? "Speicher lädt" : "Speicher", W(Math.abs(b)), site.battery_soc != null ? pct(site.battery_soc) : null)}
-    ${ev != null && node(440, 60, "ev", "Wallboxen", W(ev))}
-    ${heat != null && node(440, 240, "heater", "Heizstäbe", W(heat))}
-  </svg></div>`;
+// Energiefluss (live): Sternansicht mit Gruppen. Klick auf eine Gruppe (PV, Speicher, Wallboxen …) zeigt ihre Geräte
+// einzeln, Klick auf ein Gerät seine Messwerte; Klick auf die Mitte bzw. „Haus“ führt zurück.
+const FLOW_ICON = {        // eigene Strichzeichnungen, 24 × 24
+  home: "M3.5 11.5 12 4l8.5 7.5M6 10v9.5h12V10M10 19.5V14h4v5.5",
+  pv: "M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6M12 2.5v2.3M12 19.2v2.3M2.5 12h2.3M19.2 12h2.3M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6",
+  grid: "M9 3h6l3.5 18M9 3 5.5 21M4 8h16M4.5 8v2M19.5 8v2M8 8l8.3 5.5M16 8l-8.3 5.5M7.2 13.5h9.6M7 13.5l11.5 7.5M17 13.5 5.5 21",
+  battery: "M7 5.5h10a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1M10 3h4v2.5h-4zM12.8 9l-3 4.5h4.4l-3 4.5",
+  ev: "M4 16.5v-4l2-5h9l3 4.5 2.5 1v3.5h-2M4 16.5h1.5M9.5 16.5h5M7.5 14.7a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6M16.5 14.7a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6M6 11.5h11",
+  heater: "M9.5 14.2V5.5a2.5 2.5 0 0 1 5 0v8.7a4.3 4.3 0 1 1-5 0M12 9v8.5",
+  load: "M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4",
+  inverter: "M4.5 4.5h15v15h-15zM4.5 19.5l15-15M7 8.5h4M13.5 16c.8-1.6 1.6-1.6 2.2 0s1.4 1.6 2.2 0",
+  meter: "M5 3.5h14v17H5zM8 7h8v4H8zM9 15h1M14 15h1",
+  rest: "M6 12h.01M12 12h.01M18 12h.01",
+};
+const devIcon = (d) => ({ wallbox: "ev", heater: "heater", heatpump: "heater", switch: "load", meter: "meter" })[d.kind] || "inverter";
+const sumBy = (l, f) => l.reduce((a, x) => a + (f(x) || 0), 0);
+
+// Gruppen aus Anlagenwerten und Geräten. value > 0: Strom fließt zum Haus (in), sonst vom Haus weg
+function flowGroups(site, devices) {
+  const flow = devices.filter(d => d.function !== "monitor"), monitor = devices.filter(d => d.function === "monitor");
+  const item = (d, v, extra) => ({ id: d.id, dev: d, name: d.name, icon: devIcon(d), v: d.online ? v : null, offline: !d.online, ...extra });
+  const pvOf = (d) => d.values.pv_power ?? (d.kind === "inverter" ? d.values.ac_power : null);
+  const batOf = (d) => d.values.battery_power;
+  const socOf = (d) => d.online && d.values.battery_soc != null ? { soc: d.values.battery_soc } : {};
+  // Fremd-EMS liefert eine Summe: die darin enthaltenen, nur gelesenen Geräte statt der Summe einzeln zeigen
+  const split = (list, of, extra = () => ({}), within = () => true) => list.flatMap(d => {
+    if (d.kind !== "ems" || !d.online) return [item(d, of(d), extra(d))];
+    const inc = monitor.filter(m => ["inverter", "hybrid"].includes(m.kind) && m.online && of(m) != null && within(d, m));
+    const total = of(d) ?? 0, part = sumBy(inc, of), rest = total - part, tol = Math.max(100, 0.1 * Math.abs(total));
+    if (!inc.length || Math.abs(part) > Math.abs(total) + tol) return [item(d, total, extra(d))];
+    return [...inc.map(m => item(m, of(m), { ...extra(m), note: `in ${d.name} enthalten` })),
+      ...(Math.abs(rest) > tol ? [item(d, rest, { id: `${d.id}:rest`, name: `${d.name} (übrige)`, icon: "rest" })] : [])];
+  });
+  const out = [];
+  if (site.pv_power != null) out.push({ id: "pv", name: "PV", color: "pv", icon: "pv", v: site.pv_power, dir: 1,
+    items: split(flow.filter(d => ["inverter", "hybrid", "ems"].includes(d.kind) && d.flow_pv !== false && (!d.online || pvOf(d) != null)), pvOf, undefined, (e, m) => !(e.pv_excludes || []).includes(m.id)) });
+  const g = site.grid_power;
+  out.push({ id: "grid", name: g != null && g < 0 ? "Einspeisung" : "Netzbezug", color: g != null && g < 0 ? "grid_export" : "grid", icon: "grid", v: g, dir: 1,
+    items: flow.filter(d => d.grid_meter).map(d => item(d, d.values.power ?? d.values.grid_power)) });
+  if (site.battery_power != null) out.push({ id: "battery", name: site.battery_power > 20 ? "Speicher lädt" : site.battery_power < -20 ? "Speicher entlädt" : "Speicher", color: "battery", icon: "battery", v: site.battery_power, dir: -1, soc: site.battery_soc,
+    items: split(flow.filter(d => d.kind !== "meter" && d.flow_battery !== false && d.values.battery_power != null), batOf, socOf) });
+  const kinds = (k) => flow.filter(d => k.includes(d.kind));
+  if (site.ev_power != null) out.push({ id: "ev", name: "Wallboxen", color: "ev", icon: "ev", v: site.ev_power, dir: -1, items: kinds(["wallbox"]).map(d => item(d, d.load_power, d.values.vehicle_soc != null ? { soc: d.values.vehicle_soc } : {})) });
+  if (site.heater_power != null) out.push({ id: "heater", name: "Heizung", color: "heater", icon: "heater", v: site.heater_power, dir: -1, items: kinds(["heater", "heatpump"]).map(d => item(d, d.load_power)) });
+  // Verbraucher: alles, was nicht Wallbox oder Heizung ist. Unterzähler zählen ohne das, was dahinter schon einzeln gemessen wird
+  if (site.load_power != null) {
+    const v = Math.max(0, site.load_power - (site.ev_power || 0) - (site.heater_power || 0));
+    const meters = flow.filter(d => d.kind === "meter" && ["sub", "consumer"].includes(d.role)), pw = (d) => d.online ? d.load_power ?? d.values.power ?? 0 : 0;
+    const counted = [...kinds(["switch", "wallbox", "heater", "heatpump"]), ...meters];
+    const items = [...kinds(["switch"]).map(d => item(d, d.load_power)), ...meters.map(d => {
+      const behind = counted.filter(x => x.id !== d.id && x.parent_meter === d.id);
+      return item(d, Math.max(0, pw(d) - sumBy(behind, pw)), behind.length ? { note: `ohne ${behind.map(x => x.name).join(", ")}` } : {}); })];
+    const rest = v - sumBy(items, x => x.v);
+    out.push({ id: "load", name: "Verbraucher", color: "home", icon: "load", v, dir: -1,
+      items: items.length ? [...items, { id: "rest", name: "Übriger Verbrauch", icon: "rest", v: Math.max(0, rest) }] : [] });
+  }
+  return out;
+}
+
+function Flow({ site, devices = [] }) {
+  const [path, setPath] = useState([]);                 // [] Haus · [Gruppe] · [Gruppe, Gerät]
+  const groups = flowGroups(site, devices), home = site.load_power == null ? null : Math.max(0, site.load_power);
+  const grp = groups.find(g => g.id === path[0]), sel = grp?.items.find(x => x.id === path[1] && x.dev);
+  const nodes = grp ? grp.items.map(x => ({ ...x, color: grp.color, dir: grp.dir })) : groups;
+  const mid = grp ? { name: grp.name, v: grp.v == null ? null : Math.abs(grp.v), icon: grp.icon, color: grp.color, soc: grp.soc } : { name: "Haus", v: home, icon: "home", color: "home" };
+  const CX = 320, CY = 215, R = 160, r = 38, RM = 56, many = nodes.length > 6;
+  const max = Math.max(500, ...nodes.map(n => Math.abs(n.v || 0)));
+  const click = (fn) => ({ role: "button", tabindex: "0", onClick: fn, onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } });
+  const open = (n) => setPath(grp ? (n.dev ? [grp.id, sel?.id === n.id ? undefined : n.id].filter(Boolean) : [grp.id]) : [n.id]);
+  const can = (n) => grp ? !!n.dev : n.items.length > 0;
+  const arc = (rad, a0, a1) => { const p = (a) => `${rad * Math.sin(a * 2 * Math.PI)},${-rad * Math.cos(a * 2 * Math.PI)}`; const e = Math.min(a1, a0 + 0.9999); return `M${p(a0)} A${rad},${rad} 0 ${e - a0 > 0.5 ? 1 : 0} 1 ${p(e)}`; };
+  const icon = (k, x, y, size, col) => html`<path class="fi" d=${FLOW_ICON[k]} transform=${`translate(${x - size / 2},${y - size / 2}) scale(${size / 24})`} style=${`stroke:${col}`} />`;
+  const cut = (t, n = 20) => t.length > n ? `${t.slice(0, n - 1)}…` : t;
+  // Herkunft des Hausverbrauchs als Ring um die Mitte
+  const src = grp || !(home > 0) ? [] : (() => {
+    const bat = Math.max(0, -(site.battery_power || 0)), imp = Math.max(0, site.grid_power || 0), pv = Math.max(0, home - bat - imp), t = bat + imp + pv; let a = 0;
+    return t > 0 ? [["pv", pv], ["battery", bat], ["grid", imp]].filter(([, x]) => x / t > 0.005).map(([k, x]) => { const s0 = a; a += x / t; return [k, s0, a]; }) : [];
+  })();
+  const imp = Math.max(0, site.grid_power || 0), exp = Math.max(0, -(site.grid_power || 0));
+  const share = [home > 50 && site.grid_power != null && ["Autarkie jetzt", Math.max(0, 100 - 100 * imp / home)], site.pv_power > 50 && site.grid_power != null && ["Eigenverbrauch jetzt", Math.max(0, 100 - 100 * exp / site.pv_power)]].filter(Boolean);
+  const detail = sel && Object.entries(sel.dev.values).filter(([k, v]) => v != null && METRIC[k]);
+  return html`<div class="flow">
+    <div class="flow-nav" role="navigation" aria-label="Energiefluss-Ebene">${grp ? html`<button class="ghost small" onClick=${() => setPath([])}>‹ Haus</button><strong>${grp.name}</strong><span class="muted small">${W(mid.v)}${mid.soc != null ? ` · ${pct(mid.soc)}` : ""}</span>`
+      : html`<span class="muted small">Auf einen Kreis klicken zeigt die einzelnen Geräte.</span>`}</div>
+    ${!many && html`<svg viewBox="55 0 530 455" role="group" aria-label=${`Energiefluss ${mid.name}`}>
+      ${nodes.map((n, i) => { const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY - 12 + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
+        const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0;
+        const w = 2.5 + 5 * Math.sqrt(Math.abs(n.v || 0) / max), p1 = [CX + ux * (RM + 7), CY + uy * (RM + 7)], rn = uy < -0.7 ? r + 42 : r + 7, p2 = [x - ux * rn, y - uy * rn], d = inward ? `M${p2} L${p1}` : `M${p1} L${p2}`;
+        const c = color(n.color), dim = n.offline || n.v == null;
+        return html`<g key=${n.id}><path class="fl" d=${d} />${on && html`<path class="fl on" d=${d} style=${`stroke:${c};stroke-width:${w.toFixed(1)};animation-duration:${(2.2 - 1.4 * Math.abs(n.v) / max).toFixed(2)}s`} />`}
+          <g class=${`node${can(n) ? " can" : ""}${dim ? " dim" : ""}${sel?.id === n.id ? " sel" : ""}`} transform=${`translate(${x},${y})`} ...${can(n) ? click(() => open(n)) : {}} aria-label=${`${n.name} ${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}`}>
+            <title>${n.name}${n.note ? ` – ${n.note}` : ""}</title><circle r=${r} style=${`stroke:${on ? c : "var(--grid)"}`} />
+            ${n.soc != null && html`<path class="soc" d=${arc(r, 0, Math.max(0.001, n.soc / 100))} style=${`stroke:${c}`} />`}
+            ${icon(n.icon, 0, n.soc != null ? -5 : 0, 34, dim ? "var(--text-2)" : c)}${n.soc != null && html`<text class="n in" text-anchor="middle" y="24">${pct(n.soc)}</text>`}
+            ${!grp && n.items.length > 1 && html`<g transform="translate(28,-28)"><circle class="cnt" r="11" style=${`fill:${c}`} /><text class="cn" text-anchor="middle" y="4">${n.items.length}</text></g>`}
+            <text class="v" text-anchor="middle" y=${r + 19}>${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}</text><text class="n" text-anchor="middle" y=${r + 34}>${cut(n.name)}</text></g></g>`; })}
+      <g class=${`node mid${grp ? " can" : ""}`} transform=${`translate(${CX},${CY})`} ...${grp ? click(() => setPath([])) : {}} aria-label=${grp ? "Zurück zum Haus" : `Haus ${W(home)}`}>
+        <circle r=${RM} style=${`stroke:${grp ? color(mid.color) : "var(--grid)"}`} />${src.map(([k, a0, a1]) => html`<path class="soc" d=${arc(RM, a0, a1)} style=${`stroke:${color(k)}`} />`)}
+        ${icon(mid.icon, 0, -18, 36, color(mid.color))}<text class="v" text-anchor="middle" y="18">${W(mid.v)}</text><text class="n" text-anchor="middle" y="34">${cut(mid.name, 16)}</text></g>
+    </svg>`}
+    ${many && html`<div class="flow-list">${nodes.map(n => html`<button key=${n.id} class=${`flow-row${sel?.id === n.id ? " sel" : ""}`} disabled=${!can(n)} onClick=${() => open(n)}>
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : color(n.color))}</svg>
+      <span class="fn">${n.name}${n.note ? html`<span class="muted small"> ${n.note}</span>` : ""}<span class="bar"><i style=${`width:${100 * Math.abs(n.v || 0) / max}%;background:${color(n.color)}`}></i></span></span>
+      <b>${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}</b></button>`)}</div>`}
+    ${sel && html`<div class="flow-detail"><div class="row" style="justify-content:space-between"><strong>${sel.dev.name}</strong><span class="badge"><i class=${`dot ${sel.dev.online ? "good" : "bad"}`}></i>${KIND[sel.dev.kind] || sel.dev.kind}</span></div>
+      <div class="muted small">${[sel.dev.model?.startsWith(sel.dev.vendor) ? sel.dev.model : `${sel.dev.vendor || ""} ${sel.dev.model || ""}`.trim(), sel.note, sel.dev.flex?.note].filter(Boolean).join(" · ")}</div>
+      ${detail.length ? html`<dl class="flow-vals">${detail.map(([k, v]) => html`<div><dt>${METRIC[k]}</dt><dd>${fmtMetric(k, v, undefined, sel.dev.kind)}</dd></div>`)}</dl>` : html`<p class="muted small">${sel.dev.error || "Keine Messwerte"}</p>`}
+      <a class="small" href="#/devices">Zum Gerät</a></div>`}
+    ${!grp && share.length > 0 && html`<div class="flow-share">${share.map(([n, v]) => html`<div><span>${n}</span><b>${pct(v)}</b><span class="bar"><i style=${`width:${v}%`}></i></span></div>`)}</div>`}
+  </div>`;
 }
 
 // ====================================================================== Formulare
@@ -755,7 +844,7 @@ function Overview({ user }) {
         <div class="sub">PV ${kWh(today.site.pv)} · Bezug ${kWh(today.site.grid_import)}</div></div>`}
     </div>
     <div class="grid g2">
-      <div class="card"><h2>Energiefluss</h2><${Flow} site=${s} /></div>
+      <div class="card"><h2>Energiefluss</h2><${Flow} site=${s} devices=${devs} /></div>
       <div class="card"><h2>Leistung heute</h2><${LineChart} series=${series} height=${250} range=${[+startOf(new Date(), "day"), +addUnit(startOf(new Date(), "day"), "day", 1)]} /></div>
     </div>
     ${loads.length > 0 && html`<h2 style="margin-top:8px">Steuerbare Verbraucher</h2><div class="grid g3" style="margin-bottom:16px">${loads.map(d => html`<${LoadCard} key=${d.id} d=${d} admin=${admin} />`)}</div>`}

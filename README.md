@@ -453,6 +453,16 @@ Energiefluss und wird nicht geregelt – so lassen sich Werte und Verbindung in 
 Beim Ersetzen fehlen die Werte des alten Geräts im Energiefluss, bis das neue aufgenommen ist (z. B. Netzzähler).
 Bestehende Geräte, die Demo-Geräte und Geräte aus einer `config.yaml` beim ersten Start behalten ihre Einstellung.
 
+**Energiefluss in der Übersicht:** Sternansicht mit dem Haus in der Mitte und den Gruppen PV, Netz, Speicher,
+Wallboxen, Heizung und Verbraucher rundherum. Die Punkte laufen in Flussrichtung, die Linie wird mit der Leistung
+dicker, der Ring um das Haus zeigt die Herkunft des Stroms.
+- **Klick auf eine Gruppe** zeigt ihre Geräte einzeln mit Leistung (z. B. jeden Wechselrichter), **Klick auf ein
+  Gerät** alle Messwerte. „‹ Haus“ oder ein Klick auf die Mitte führt zurück. Ab sieben Geräten erscheint eine Liste.
+- Liefert ein anderer Energiemanager nur eine Summe, werden die darin enthaltenen Wechselrichter mit „Nur Monitoring“
+  einzeln gezeigt, der Rest als „(übrige)“. Passen die Einzelwerte nicht zur Summe, bleibt es bei der Summe.
+- Zähler mit der Rolle „Unterverteilung“ oder „Einzelverbraucher“ erscheinen unter Verbraucher, abzüglich der Geräte,
+  die dahinter schon einzeln gemessen werden. Was übrig bleibt, steht als „Übriger Verbrauch“.
+
 **Funktion im EMS – Energiefluss oder nur Monitoring:** Jedes Gerät hat eine Funktion (Geräte → Karte bzw.
 Bearbeiten → „Funktion im EMS“):
 - **Energiefluss**: Die Werte zählen in den Anlagenwerten – Übersicht, Energiestatistik,
