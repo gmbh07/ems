@@ -102,6 +102,8 @@ class EmsApp:
         from .logic import LogicEngine
         from .modbus_server import ModbusRelay
         self.modbus_server = ModbusRelay(self)
+        from .loxone import LoxoneBridge
+        self.loxone = LoxoneBridge(self)
         self.logic = LogicEngine(self)
         self.ctrl.logic = self.logic
         from .ocpp import SERVER as OCPP
@@ -266,6 +268,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.smart1.run(), name="smart1"))
         self._tasks.append(asyncio.create_task(self.forecast.run(), name="forecast"))
         self._tasks.append(asyncio.create_task(self.modbus_server.run(), name="modbus_server"))
+        self._tasks.append(asyncio.create_task(self.loxone.run(), name="loxone"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:

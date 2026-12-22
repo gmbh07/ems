@@ -1038,7 +1038,7 @@ Beispiel-Automation (Speicher nachts aus dem Netz laden, Ende über die Taste/Au
 
 ## API & Schnittstellen (Menüpunkt „API“)
 
-Die Seite **API** zeigt alle Anbindungen auf einen Blick (smart1, EG-Austria, eg.info, EMS-REST-API, MQTT) und
+Die Seite **API** zeigt alle Anbindungen auf einen Blick (smart1, EG-Austria, eg.info, EMS-REST-API, Loxone, MQTT) und
 enthält die Einrichtung des smart1-Portals.
 
 ### smart1-Portal
@@ -1088,6 +1088,29 @@ gesammelt an einer Stelle.
 
 Adressen sind 0-basiert wie im Modbus-Telegramm (manche Programme zählen ab 1). Damit das EMS ohne Root-Rechte
 Port 502 öffnen darf, enthält die systemd-Einheit `AmbientCapabilities=CAP_NET_BIND_SERVICE` (kommt mit dem Update).
+
+## Loxone (API → Loxone)
+
+Verbindet das EMS mit einem Loxone Miniserver, in beide Richtungen:
+
+| Funktion | In Loxone Config |
+|---|---|
+| **Werte abfragen**: Anlage, Energie, Geräte, Betriebsarten, Preise, PV-Prognose, Logik, Alarme | Virtueller HTTP Eingang, Vorlage `VI_EMS_Werte.xml` |
+| **Werte per UDP**: Änderungen im eingestellten Takt, alles einmal je Minute | Virtueller UDP Eingang, Vorlage `VIU_EMS_Werte.xml` |
+| **Einzelne Werte direkt schreiben** | virtueller Eingang (Name oder UUID) oder API-Connector: `Texteingang!Baustein;Eingang` sendet `SET(Baustein;Eingang;Wert)` |
+| **EMS steuern**: externe Vorgaben, Betriebsarten der Anlage und der Verbraucher, Handwerte und Handschalter der Logik | Virtueller Ausgang, Vorlage `VO_EMS_Befehle.xml` |
+| **Loxone-Bausteine als EMS-Geräte**: Zähler, Schalter, Heizstab, Wallbox, SG-Ready | Geräte → Gerät hinzufügen, Hersteller „Loxone“ |
+| **Modbus TCP** | Vorlage unter API → Modbus-Server |
+
+- **Zugang:** Loxone meldet sich mit einem eigenen API-Key an (in der Vorlage als Passwort in der Adresse). Befehle müssen
+  unter „Werte und Befehle“ freigegeben sein. Einstellungen, Freigaben und Netzbetreiber-Vorgaben sind nicht änderbar.
+- **Externe Vorgaben** verfallen wie bei REST und MQTT und müssen regelmäßig gesendet werden; auf Wunsch gelten sie, bis
+  Loxone sie ändert.
+- **Betriebsarten** sind Zahlen, die Bedeutung steht in der Bezeichnung (z. B. 0 Aus, 1 PV, 2 Min+PV, 3 Sofort).
+- **Gerät offline:** Seine Werte fehlen in der Antwort, Loxone behält den letzten Stand. Zur Kontrolle dient „online“.
+- **Einheiten:** Antworten mit kW/kWh rechnet das EMS um. Ohne Einheit gelten Leistungen als kW (je Gerät abschaltbar) und
+  Zählerstände als kWh.
+- **Anmeldung am Miniserver:** Nach einer Ablehnung wartet das EMS 5 Minuten, damit der Miniserver es nicht sperrt.
 
 ## Externe Vorgaben (Direktvermarkter, Node-RED, eigene Skripte …)
 

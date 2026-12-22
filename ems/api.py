@@ -8,6 +8,7 @@ Schreibende Anfragen mit Cookie brauchen zusätzlich den Header X-Requested-With
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -33,6 +34,7 @@ from . import __version__
 from .app import EmsApp
 from .drivers import catalog
 from .drivers.base import CANONICAL
+from .drivers.loxone import number
 from .notify import SITE_METRICS
 from .ocpp import SERVER as OCPP
 from .recorder import energy_report, history
@@ -123,6 +125,12 @@ class DeviceIn(BaseModel):
     device_id: str | None = None        # Kompatibilitätsprüfung: vorhandenes Gerät
 
 
+class LoxoneTemplateIn(BaseModel):
+    kind: Literal["vi", "viu", "vo"]
+    base: str
+    key: str = ""
+
+
 class ModeIn(BaseModel):
     mode: str
 
@@ -161,15 +169,21 @@ def create_app(ems: EmsApp) -> FastAPI:
     db, auth = ems.db, ems.auth
 
     # ------------------------------------------------------------------ Berechtigungen
+    def key_principal(key: str) -> dict | None:
+        k = auth.key_for(key)
+        if k:
+            return {"username": k["name"], "role": "api", "via": "key"}
+        fixed = ems.boot.api.api_key                         # fester Schlüssel aus der config.yaml
+        if fixed and secrets.compare_digest(key.encode(), fixed.encode()):
+            return {"username": "config.yaml", "role": "api", "via": "key"}
+        return None
+
     def principal(request: Request) -> dict | None:
         key = request.headers.get("x-api-key")
         if key:
-            k = auth.key_for(key)
-            if k:
-                return {"username": k["name"], "role": "api", "via": "key"}
-            fixed = ems.boot.api.api_key                     # fester Schlüssel aus der config.yaml
-            if fixed and secrets.compare_digest(key.encode(), fixed.encode()):
-                return {"username": "config.yaml", "role": "api", "via": "key"}
+            p = key_principal(key)
+            if p:
+                return p
             raise HTTPException(401, "Ungültiger API-Key")
         user = auth.user_for_token(request.cookies.get(COOKIE))
         if user:
@@ -195,6 +209,21 @@ def create_app(ems: EmsApp) -> FastAPI:
         p = viewer(request)
         if p["role"] not in ("admin", "api"):
             raise HTTPException(403, "Keine Berechtigung")
+        return p
+
+    def loxone_key(request: Request) -> dict:
+        """Nur API-Key, im Header X-API-Key oder als Passwort (Basic): Loxone kann in Vorlagen nur die Adresse mitgeben.
+        Browser-Anmeldungen gelten hier bewusst nicht, weil die Befehle per GET kommen."""
+        key = request.headers.get("x-api-key") or ""
+        scheme, _, data = (request.headers.get("authorization") or "").partition(" ")
+        if not key and scheme.lower() == "basic":
+            try:
+                key = base64.b64decode(data).decode("utf-8").partition(":")[2]
+            except ValueError:
+                key = ""
+        p = key_principal(key) if key else None
+        if not p:
+            raise HTTPException(401, "API-Key fehlt oder ist ungültig", headers={"WWW-Authenticate": 'Basic realm="EMS"'})
         return p
 
     def set_cookie(resp: Response, token: str, request: Request) -> None:
@@ -692,6 +721,72 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(400, str(exc))
         return Response(content=content.encode("utf-8"), media_type=media,
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # ------------------------------------------------------------------ Loxone
+    def _loxone_view() -> dict:
+        lox = ems.loxone
+        snap = lox.snapshot()
+        return {"config": lox.view(), "status": lox.status(), "commands": lox.commands(),
+                "sources": [{**s, "value": snap.get(s["source"])} for s in lox.sources()],
+                "timeout_s": ems.cfg.external.timeout_s}
+
+    @app.get("/api/loxone", dependencies=[Depends(admin)])
+    def loxone_get():
+        return _loxone_view()
+
+    @app.put("/api/loxone", dependencies=[Depends(admin)])
+    async def loxone_put(body: dict):
+        try:
+            ems.loxone.save(body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return _loxone_view()
+
+    @app.post("/api/loxone/template", dependencies=[Depends(admin)])
+    async def loxone_template(body: LoxoneTemplateIn):
+        """Vorlage für Loxone Config; der API-Key wird nur eingesetzt, nicht gespeichert."""
+        try:
+            content, name = ems.loxone.template(body.kind, body.base, body.key)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return Response(content=content.encode("utf-8"), media_type="application/xml",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    @app.post("/api/loxone/miniserver", dependencies=[Depends(admin)])
+    async def loxone_miniserver():
+        """Verbindung prüfen und Bausteine der Visualisierung auflisten (nur lesend)."""
+        from .drivers.loxone import LoxoneError
+        try:
+            ms = ems.loxone.miniserver()
+        except LoxoneError as exc:
+            raise HTTPException(400, str(exc))
+        try:
+            return {**await ms.info(), "controls": await ms.controls()}
+        except LoxoneError as exc:
+            raise HTTPException(400, str(exc))
+        finally:
+            await ms.close()
+
+    @app.get("/api/loxone/values", dependencies=[Depends(loxone_key)])
+    def loxone_values(request: Request):
+        """Werte für den virtuellen HTTP-Eingang von Loxone."""
+        if not ems.loxone.config()["enabled"]:
+            raise HTTPException(403, "Werte für Loxone sind nicht eingeschaltet (API → Loxone)")
+        ems.loxone.last_poll = {"ts": time.time(), "peer": request.client.host if request.client else ""}
+        body = ",\n".join(f'"{k}":{number(v)}' for k, v in ems.loxone.values().items())
+        return Response(content="{" + body + "}", media_type="application/json", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/loxone/cmd/{cmd}/{value}", dependencies=[Depends(loxone_key)])
+    async def loxone_cmd(cmd: str, value: str, request: Request):
+        """Befehl von einem virtuellen Ausgang (Loxone sendet GET)."""
+        try:
+            return await ems.loxone.command(cmd, value, request.client.host if request.client else "")
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except KeyError:
+            raise HTTPException(404, "Unbekannter Befehl")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
 
     # ------------------------------------------------------------------ Fahrzeuge, Ladekarten, Ladevorgänge
     def _wallbox_view() -> list[dict]:
@@ -1316,7 +1411,7 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def integrations():
         return {"smart1": ems.smart1.info(), "eg_austria": ems.egaustria.info(), "eg_info": ems.eginfo.info(),
                 "mqtt": ems.cfg.mqtt.enabled, "mqtt_prefix": ems.cfg.mqtt.topic_prefix, "api_keys": len(auth.list_keys()) + bool(ems.boot.api.api_key),
-                "modbus_server": ems.modbus_server.status()}
+                "modbus_server": ems.modbus_server.status(), "loxone": ems.loxone.status()}
 
     @app.post("/api/integrations/smart1/connect", dependencies=[Depends(admin)])
     async def smart1_connect(body: dict):

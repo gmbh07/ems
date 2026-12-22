@@ -5,11 +5,13 @@ from ..config import DeviceConfig
 from ..modbus import ConnectionPool
 from .base import Driver
 from .http_drivers import HTTP_DRIVERS
+from .loxone import LOXONE_DRIVERS
 from .mqtt_drivers import GoeMqtt
 from .profile_driver import ProfileDriver, find_profile, list_profiles, load_profile
 from .sunspec import SunSpecDriver
 
 HTTP_DRIVERS["goe_mqtt"]["cls"] = GoeMqtt
+HTTP_DRIVERS.update(LOXONE_DRIVERS)
 
 # Anzeigenamen der Verbindungsarten
 PROTOCOL_LABELS = {

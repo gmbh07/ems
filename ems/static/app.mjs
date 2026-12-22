@@ -2393,6 +2393,99 @@ function ModbusServer() {
     ${pick && html`<${MbSourcePicker} onClose=${() => setPick(null)} onAdd=${(src) => { setPick(null); auto("append", src); }} />`}`;
 }
 
+// ====================================================================== Loxone
+// Ein Bereich mit eigener Sperre; gespeichert werden nur seine Felder
+function LoxBlock({ title, keys, d, setD, children }) {
+  const pick = (c) => Object.fromEntries(keys.map(k => [k, c[k]]));
+  const [draft, setDraft] = useState(null), [locked, setLocked] = useLock(), [busy, setBusy] = useState(false);
+  const cfg = draft ? { ...d.config, ...draft } : d.config;
+  const change = (k, v) => setDraft(x => ({ ...pick(d.config), ...x, [k]: v }));
+  const save = async () => { setBusy(true);
+    try { setD(await api("/api/loxone", { method: "PUT", body: draft })); setDraft(null); setLocked(true); toast(`${title} gespeichert`); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  return html`<div class="card"><${BlockHead} title=${title} locked=${locked} setLocked=${setLocked} dirty=${!!draft} busy=${busy} onSave=${save} onDiscard=${() => { setDraft(null); setLocked(true); }} />
+    <${LockBox} locked=${locked}>${children(cfg, change)}</${LockBox}></div>`;
+}
+
+function Loxone() {
+  const [polled, load] = usePoll(() => api("/api/loxone"), 5000);
+  const [saved, setSaved] = useState(null);
+  useEffect(() => setSaved(null), [polled]);
+  const d = saved || polled;
+  const [base, setBase] = useState(location.origin), [key, setKey] = useState(""), [busy, setBusy] = useState(false);
+  const [ms, setMs] = useState(null), [q, setQ] = useState(""), [vq, setVq] = useState("");
+  if (!d) return html`<h1>Loxone</h1><p class="muted">Lade …</p>`;
+  const st = d.status, c = d.config, setD = (x) => { setSaved(x); load(); };
+  const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const newKey = () => run(async () => { const r = await api("/api/system/api_keys", { method: "POST", body: { name: `Loxone ${new Date().toLocaleString("de-DE", { dateStyle: "short", timeStyle: "medium" })}` } }); setKey(r.key); toast("Zugang erzeugt – jetzt die Vorlagen herunterladen"); });
+  const tpl = (kind) => run(async () => {
+    const r = await fetch("/api/loxone/template", { method: "POST", headers: { "X-Requested-With": "ems", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ kind, base, key }) });
+    if (!r.ok) throw new Error((await r.json()).detail || `Fehler ${r.status}`);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "EMS.xml"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); });
+  const val = (v, u) => v == null ? "–" : `${Number(v).toLocaleString("de-DE", { maximumFractionDigits: 2 })} ${u || ""}`;
+  const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast("In die Zwischenablage kopiert"); } catch { prompt("Zum Kopieren markieren:", t); } };
+  const hit = (q, ...t) => !q || t.join(" ").toLowerCase().includes(q.toLowerCase());
+  const groups = (list) => { const g = {}; list.forEach(x => (g[x.group] = g[x.group] || []).push(x)); return Object.entries(g); };
+  return html`<h1>Loxone</h1>
+    <p class="muted">Verbindet das EMS mit einem Loxone Miniserver: Werte anzeigen, das EMS aus Loxone steuern und Zähler oder Verbraucher aus Loxone im EMS verwenden.</p>
+    <${LoxBlock} key="access" title="Werte und Befehle" keys=${["enabled", "write", "expire"]} d=${d} setD=${setD}>${(cfg, change) => html`
+      <${Fields} data=${cfg} onChange=${change} fields=${[
+        ["enabled", "Werte für Loxone bereitstellen", "bool", { help: "Der Miniserver holt sie mit einem „Virtuellen HTTP Eingang“ ab" }],
+        ["write", "Befehle von Loxone annehmen", "bool", { help: "Vorgaben, Betriebsarten und Handwerte der Logik über einen „Virtuellen Ausgang“" }],
+        ["expire", "Externe Vorgaben verfallen lassen", "bool", { help: `an: Loxone muss sie regelmäßig neu senden (Ablauf nach ${d.timeout_s} s, sicherer). Aus: Sie gelten, bis Loxone sie ändert oder löscht – auch wenn der Miniserver ausfällt`, show: x => x.write }]]} />`}</${LoxBlock}>
+    <div class="card" key="state"><h2>Status</h2><table class="small"><tbody>
+      <tr><td>Letzte Abfrage der Werte</td><td>${st.last_poll ? `${fmtTs(st.last_poll.ts)} von ${st.last_poll.peer}` : "noch keine"}</td></tr>
+      <tr><td>Letzter Befehl</td><td>${st.last_cmd ? `${st.last_cmd.label} = ${val(st.last_cmd.value, st.last_cmd.unit)}, ${fmtTs(st.last_cmd.ts)} von ${st.last_cmd.peer}` : "noch keiner"}</td></tr>
+      <tr><td>UDP</td><td>${st.udp.error ? html`⚠ ${st.udp.error}` : st.udp.last ? `${st.udp.packets.toLocaleString("de-DE")} Pakete, zuletzt ${fmtTs(st.udp.last)}` : c.udp_enabled ? "noch nichts gesendet" : "aus"}</td></tr>
+      <tr><td>Virtuelle Eingänge direkt</td><td>${st.http.error ? html`⚠ ${st.http.error}` : st.http.last ? `${st.http.writes.toLocaleString("de-DE")} Werte, zuletzt ${fmtTs(st.http.last)}` : c.links_enabled ? "noch nichts gesendet" : "aus"}</td></tr></tbody></table></div>
+    <div class="card" key="tpl"><h2>Vorlagen für Loxone Config</h2>
+      <p class="muted small">Die Vorlagen legen alle Ein- und Ausgänge mit Bezeichnung und Einheit an. Der Zugangsschlüssel steht in der Vorlage und wird hier nur einmal angezeigt.</p>
+      <div class="fields"><label class="f" for="lox-base"><span>Adresse des EMS</span><input id="lox-base" value=${base} onInput=${e => setBase(e.target.value)} /><span class="help">so, wie der Miniserver das EMS erreicht, am besten mit fester IP-Adresse</span></label>
+        <label class="f" for="lox-key"><span>Zugangsschlüssel (API-Key)</span><input id="lox-key" value=${key} autocomplete="off" placeholder="erzeugen oder vorhandenen einfügen" onInput=${e => setKey(e.target.value.trim())} /><span class="help">verwalten und löschen unter <a href="#/api">API → API-Keys</a></span></label></div>
+      <div class="row" style="flex-wrap:wrap;margin-top:8px"><button disabled=${busy} onClick=${newKey}>Neuen Schlüssel erzeugen</button>
+        <button class="primary" disabled=${busy || !key} onClick=${() => tpl("vi")}>Werte (HTTP)</button><button class="primary" disabled=${busy || !key} onClick=${() => tpl("vo")}>Befehle</button><button disabled=${busy} onClick=${() => tpl("viu")}>Werte (UDP)</button></div>
+      <details style="margin-top:10px"><summary class="muted small">So geht der Import</summary><ol class="small">
+        <li>In Loxone Config „Virtuelle Eingänge“ bzw. „Virtuelle Ausgänge“ markieren und bei den Vorlagen den Import wählen (Dateien VI_…, VIU_…, VO_…).</li>
+        <li>Nicht benötigte Zeilen löschen, die übrigen auf die Seite ziehen und ins Programm übertragen.</li>
+        <li>Kommen neue Geräte dazu, die Vorlage neu herunterladen und die fehlenden Zeilen ergänzen.</li>
+        <li>Betriebsarten sind Zahlen; die Bedeutung steht in der Bezeichnung.</li></ol></details>
+      <p class="muted small" style="margin-bottom:0">Alternativ gibt es unter <a href="#/modbusserver">Modbus-Server</a> eine Loxone-Vorlage für Modbus TCP.</p></div>
+    <${LoxBlock} key="ms" title="Miniserver" keys=${["host", "port", "https", "verify_tls", "user", "password"]} d=${d} setD=${x => { setMs(null); setD(x); }}>${(cfg, change) => html`
+      <p class="muted small">Nötig für UDP, das direkte Schreiben und die Bausteinliste. Bitte einen eigenen Loxone-Benutzer mit wenigen Rechten verwenden, keinen Administrator.</p>
+      <${Fields} data=${cfg} onChange=${change} fields=${[
+        ["host", "Adresse", "text", { placeholder: "z. B. 192.0.2.20" }], ["port", "Port", "num", { digits: 0, nullable: false, help: "Standard 80; bei HTTPS gilt 443, wenn hier 80 steht" }],
+        ["user", "Benutzer", "text"], ["password", "Passwort", "pw", { placeholder: c.password_set ? "gespeichert – leer lassen" : "" }],
+        ["https", "HTTPS verwenden", "bool", { help: "ohne HTTPS geht das Passwort unverschlüsselt durchs Heimnetz" }], ["verify_tls", "Zertifikat prüfen", "bool", { help: "beim Zugriff über die IP-Adresse passt das Zertifikat meist nicht zum Namen", show: x => x.https }]]} />`}</${LoxBlock}>
+    <div class="card" key="list"><h2>Bausteine im Miniserver</h2>
+      <p class="muted small">Prüft die Verbindung und listet alles, was der Benutzer in der Visualisierung sehen darf. Die UUID lässt sich in ein Gerät übernehmen: <a href="#/devices">Geräte → Gerät hinzufügen</a>, Hersteller „Loxone“ (Zähler, Schalter, Heizstab, Wallbox, SG-Ready).</p>
+      <div class="row"><button disabled=${busy || !c.host} onClick=${() => run(async () => { setMs(null); setMs(await api("/api/loxone/miniserver", { method: "POST" })); })}>${busy ? "Bitte warten …" : "Verbindung prüfen und auflisten"}</button>
+        ${ms && html`<span class="badge"><i class="dot good"></i>verbunden${ms.version ? `, Version ${ms.version}` : ""}</span>`}</div>
+      <div>${ms && html`<input type="search" aria-label="Bausteine filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:240px;margin:10px 0" />
+        <div class="scroll" style="max-height:360px"><table class="small"><thead><tr><th>Raum</th><th>Name</th><th>Typ</th><th>Kategorie</th><th></th></tr></thead><tbody>
+        ${ms.controls.filter(x => hit(q, x.room, x.name, x.type, x.category)).map(x => html`<tr key=${x.uuid}><td>${x.room}</td><td>${x.name}</td><td class="muted">${x.type}</td><td class="muted">${x.category}</td><td><button class="small ghost" aria-label=${`UUID von ${x.name} kopieren`} onClick=${() => copy(x.uuid)}>UUID kopieren</button></td></tr>`)}</tbody></table></div>`}</div></div>
+    <${LoxBlock} key="udp" title="Werte per UDP senden" keys=${["udp_enabled", "udp_port", "udp_interval_s"]} d=${d} setD=${setD}>${(cfg, change) => html`
+      <p class="muted small">Schneller als die Abfrage: Änderungen gehen sofort im gewählten Takt hinaus, einmal je Minute alles. Dazu die Vorlage „Werte (UDP)“ importieren. UDP ist unverschlüsselt.</p>
+      <${Fields} data=${cfg} onChange=${change} fields=${[["udp_enabled", "UDP senden", "bool"], ["udp_port", "UDP-Port am Miniserver", "num", { digits: 0, nullable: false }], ["udp_interval_s", "Takt", "num", { unit: "s", digits: 0, nullable: false }]]} />`}</${LoxBlock}>
+    <${LoxBlock} key="links" title="Virtuelle Eingänge direkt schreiben" keys=${["links_enabled", "links_interval_s", "links"]} d=${d} setD=${setD}>${(cfg, change) => html`
+      <p class="muted small">Für einzelne Werte ohne Vorlage. Ziel ist Name oder UUID eines virtuellen Eingangs – oder über den API-Connector direkt der Eingang eines Bausteins: <code>Texteingang!Baustein;Eingang</code>.</p>
+      <${Fields} data=${cfg} onChange=${change} fields=${[["links_enabled", "Direkt schreiben", "bool"], ["links_interval_s", "Takt", "num", { unit: "s", digits: 0, nullable: false, help: "gesendet wird nur bei Änderung, sonst alle 5 Minuten" }]]} />
+      <div style="overflow-x:auto"><table class="small"><tbody>${cfg.links.map((l, i) => { const upd = (k, v) => change("links", cfg.links.map((x, j) => j === i ? { ...x, [k]: v } : x)); return html`<tr key=${i}>
+        <td><select aria-label=${`Wert ${i + 1}`} value=${l.source} onChange=${e => upd("source", e.target.value)} style="max-width:340px"><option value="">– Wert wählen –</option>${groups(d.sources).map(([g, items]) => html`<optgroup label=${g}>${items.map(s => html`<option value=${s.source}>${s.label}</option>`)}</optgroup>`)}</select></td>
+        <td style="width:20px">→</td><td><input aria-label=${`Virtueller Eingang ${i + 1}`} value=${l.item} placeholder="Name oder UUID" onInput=${e => upd("item", e.target.value)} /></td>
+        <td><button class="ghost small" aria-label=${`Zeile ${i + 1} entfernen`} onClick=${() => change("links", cfg.links.filter((_, j) => j !== i))}>✕</button></td></tr>`; })}</tbody></table></div>
+      <button class="small" onClick=${() => change("links", [...cfg.links, { source: "", item: "" }])}>+ Wert</button>`}</${LoxBlock}>
+    <${LoxBlock} key="values" title="Werte auswählen" keys=${["values"]} d=${d} setD=${setD}>${(cfg, change) => { const all = d.sources.map(s => s.source), on = (s) => cfg.values == null || cfg.values.includes(s);
+      const set = (list, v) => change("values", v ? [...new Set([...(cfg.values ?? all), ...list])] : (cfg.values ?? all).filter(x => !list.includes(x)));
+      return html`<p class="muted small">Gilt für HTTP, UDP und die Vorlagen. ${cfg.values == null ? "Derzeit alle Werte, auch die künftiger Geräte." : `${d.sources.filter(s => on(s.source)).length} von ${all.length} gewählt.`}</p>
+      <div class="row"><button class="small" onClick=${() => change("values", null)}>Alle</button><button class="small" onClick=${() => change("values", [])}>Keine</button>
+        <input type="search" class="free" aria-label="Werte filtern" placeholder="Filtern …" value=${vq} onInput=${e => setVq(e.target.value)} style="max-width:240px" /></div>
+      <div class="scroll" style="max-height:420px;margin-top:8px">${groups(d.sources.filter(s => hit(vq, s.label, s.group))).map(([g, items]) => html`<div key=${g}><h4 style="margin:12px 0 4px">${g} <button class="ghost small" aria-label=${`${g} an- oder abwählen`} onClick=${() => set(items.map(s => s.source), !items.every(s => on(s.source)))}>an/ab</button></h4>
+        <table class="small"><tbody>${items.map(s => html`<tr key=${s.source}><td style="width:28px"><input type="checkbox" aria-label=${s.label} checked=${on(s.source)} onChange=${e => set([s.source], e.target.checked)} /></td><td>${s.label}</td><td class="r">${val(s.value, s.unit)}</td></tr>`)}</tbody></table></div>`)}</div>`; }}</${LoxBlock}>
+    <div class="card" key="cmds"><h2>Mögliche Befehle</h2>
+      <p class="muted small">Aufruf: <code>${"/api/loxone/cmd/<Befehl>/<Wert>"}</code>. Externe Vorgaben wirken nur in der Betriebsart „Externe Vorgabe“, Verbraucher nur mit freigegebener Regelung. Vorgaben des Netzbetreibers haben immer Vorrang.</p>
+      <div class="scroll" style="max-height:420px">${groups(d.commands).map(([g, items]) => html`<div key=${g}><h4 style="margin:12px 0 4px">${g}</h4><table class="small"><tbody>${items.map(x => html`<tr key=${x.id}><td>${x.label}</td><td class="muted">${x.kind === "digital" ? "Ein/Aus" : x.unit || "Zahl"}</td><td><code>${x.id}</code></td></tr>`)}</tbody></table></div>`)}</div></div>`;
+}
+
 function MbSourcePicker({ onClose, onAdd }) {
   const [src, setSrc] = useState(null), [sel, setSel] = useState({}), [q, setQ] = useState("");
   useEffect(() => { api("/api/modbus-server/sources").then(setSrc).catch(e => toast(e.message, true)); }, []);
@@ -2460,6 +2553,7 @@ function Integrations() {
       <tr><td><strong>eg.info</strong><div class="muted small">Energiegemeinschaften – unter <a href="#/economy-communities">Wirtschaftlichkeit → Energiegemeinschaften</a></div></td><td>${st(d.eg_info)}</td></tr>
       <tr><td><strong>EMS-API (REST)</strong><div class="muted small">für Direktvermarkter, Node-RED, eigene Skripte</div></td><td>${d.api_keys ? html`<span class="badge"><i class="dot good"></i>${d.api_keys === 1 ? "1 API-Key" : `${d.api_keys} API-Keys`}</span>` : html`<span class="badge">kein API-Key</span>`}</td></tr>
       <tr><td><strong>Modbus-Server (Relay)</strong><div class="muted small">Werte für Loxone, ioBroker, Home Assistant, SPS – unter <a href="#/modbusserver">Modbus-Server</a></div></td><td>${d.modbus_server?.running ? html`<span class="badge"><i class="dot good"></i>aktiv, Port ${d.modbus_server.port}</span>` : d.modbus_server?.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge">aus</span>`}</td></tr>
+      <tr><td><strong>Loxone</strong><div class="muted small">Werte, Befehle und Vorlagen für den Miniserver – unter <a href="#/loxone">Loxone</a></div></td><td>${d.loxone?.active ? html`<span class="badge"><i class="dot good"></i>aktiv</span>` : html`<span class="badge">aus</span>`}</td></tr>
       <tr><td><strong>MQTT / Home Assistant</strong><div class="muted small">unter <a href="#/system">System</a></div></td><td>${d.mqtt ? html`<span class="badge"><i class="dot good"></i>aktiv</span>` : html`<span class="badge">aus</span>`}</td></tr>
     </tbody></table></div>
     <${ApiKeysCard} onChange=${reload} />
@@ -5422,7 +5516,7 @@ const PAGES = [
   ["devices", "Geräte", "⚙", Devices, false], ["assign", "Zuordnung", "⇄", Assignments, true, "devices"], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["control-nak", "Netzanschluss (NAK)", "✓", ControlNak, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
-  ["events", "Ereignisse", "☰", Events, false], ["notices", "Meldungsarchiv", "✓", NoticeArchive, false, "events"], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
+  ["events", "Ereignisse", "☰", Events, false], ["notices", "Meldungsarchiv", "✓", NoticeArchive, false, "events"], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["loxone", "Loxone", "▣", Loxone, true, "api"], ["system", "System", "⛭", System, true],
   ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["setup", "Einrichtung", "✦", SetupWizard, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 
