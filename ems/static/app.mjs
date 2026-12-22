@@ -1792,8 +1792,12 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
     : pe ? { ...kindDefaults(pe.kind), enabled: true, driver: pe.id, host: preset.host || "", port: preset.port && preset.port !== pe.port ? preset.port : null,
       unit_id: preset.unit_id ?? null, name: preset.name || pe.name, options: paramDefaults(pe) } : { enabled: true });
   const [test, setTest] = useState(null);
+  const [compat, setCompat] = useState(null);
   const [busy, setBusy] = useState(false);
   const entry = catalog.find(c => c.id === cfg.driver);
+  // Ergebnisse gelten nur für die geprüften Verbindungsdaten
+  useEffect(() => setCompat(null), [cfg.driver, cfg.host, cfg.port, cfg.unit_id]);
+  const doCompat = async () => { setBusy(true); try { setCompat(await api("/api/devices/compat", { method: "POST", body: { config: cfg, device_id: editing ? dev.id : null } })); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
   const choose = (e, extra = {}) => { setKind(e.kind); setCfg({ ...kindDefaults(e.kind), ...cfg, driver: e.id, port: extra.port ?? null, unit_id: extra.unit_id ?? null, host: extra.host ?? cfg.host ?? "", name: cfg.name || extra.name || e.name, options: { ...paramDefaults(e), ...(cfg.driver === e.id ? cfg.options : {}) }, ...extra.cfg }); setTest(null); setStep(2); };
   // Verbindungsart wechseln: Name und Regelung bleiben, Port/Unit-ID/Optionen kommen vom neuen Eintrag
   const switchVariant = (id) => { const e = catalog.find(c => c.id === id); if (!e) return;
@@ -1820,7 +1824,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
   const raw = dev?.live?.raw || {};
   const rawMeta = dev?.live?.raw_meta || {};
   return html`<${Dialog} title=${title} onClose=${onClose} footer=${step === 2 && html`
-      <button onClick=${doTest} disabled=${busy || !cfg.host}>Verbindung testen</button><span style="flex:1"></span>
+      <button onClick=${doTest} disabled=${busy || !cfg.host}>Verbindung testen</button><button onClick=${doCompat} disabled=${busy || !cfg.host} title="Liest Modell, Software und Funktionen aus – es wird nichts geschrieben">${busy ? "Prüfe …" : "Kompatibilität prüfen"}</button><span style="flex:1"></span>
       ${!editing && html`<button onClick=${() => setStep(mode === "replace" ? 1 : 0)}>Zurück</button>`}
       <button class="primary" onClick=${save} disabled=${busy || !cfg.host || !cfg.driver}>${editing ? "Speichern" : mode === "replace" ? "Ersetzen" : "Hinzufügen"}</button>`}>
     ${!editing && html`<div class="steps"><span class=${step === 0 ? "on" : ""}>1 · Netze & Suche</span><span class=${step === 1 ? "on" : ""}>2 · Modell wählen</span><span class=${step === 2 ? "on" : ""}>3 · Einstellungen</span></div>`}
@@ -1841,6 +1845,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
       ${editing && html`<div class="alert small">Funktion im Energiefluss, Einbauort und Datenpunkte: <a href="#/assign" onClick=${onClose}>Geräte → Zuordnung</a></div>`}
       ${fields.specific.length > 0 && html`<h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />`}
       <details><summary class="muted">Erweitert</summary><div style="margin-top:12px"><${Fields} fields=${fields.extra} data=${cfg} onChange=${onField} /></div></details>
+      <div>${compat && html`<${CompatResult} res=${compat} catalog=${catalog} onSwitch=${(id) => { const { port, unit_id } = cfg; switchVariant(id); setCfg(c => ({ ...c, port, unit_id })); }} />`}</div>
       ${test && html`<div class=${`alert ${test.ok ? "" : "err"}`} style="margin-top:12px">${test.ok ? html`<strong>✓ Verbindung erfolgreich</strong> – ${test.vendor} ${test.model}` : html`<strong>Keine Verbindung:</strong> ${test.error}`}</div>`}
       ${Object.keys(values).length > 0 && html`<h3>Messwerte</h3><p class="muted small">Aufzeichnung und Übersicht je Datenpunkt: Geräte → Zuordnung.</p>
         <table><thead><tr><th>Wert</th><th class="r">Aktuell</th></tr></thead><tbody>
@@ -1849,6 +1854,14 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
         </tbody></table>`}`}
   </${Dialog}>`;
 }
+
+// Ergebnis der Kompatibilitätsprüfung; schlägt sie ein anderes Profil vor, lässt es sich direkt übernehmen
+const COMPAT_ICON = { ok: ["✓", "Passt"], info: ["ℹ", "Hinweis"], warn: ["⚠", "Einschränkung"], fail: ["✕", "Problem"] };
+const CompatResult = ({ res, catalog, onSwitch }) => html`<div class=${`alert ${res.result === "ok" ? "" : res.result === "fail" ? "err" : "warn"}`} style="margin-top:12px" role="status">
+  <strong>${res.title}</strong> – ${res.model.startsWith(res.vendor) ? res.model : `${res.vendor} ${res.model}`}
+  <table class="small" style="margin-top:8px"><tbody>${res.items.map(i => { const e = i.suggest && catalog.find(c => c.id === i.suggest); return html`<tr key=${i.label}>
+    <td><span role="img" aria-label=${COMPAT_ICON[i.state][1]} title=${COMPAT_ICON[i.state][1]}>${COMPAT_ICON[i.state][0]}</span></td><td><strong>${i.label}</strong></td>
+    <td>${i.text}${e && html` <button class="small" onClick=${() => onSwitch(e.id)}>Profil „${e.name}“ übernehmen</button>`}</td></tr>`; })}</tbody></table></div>`;
 
 // smart1 Local API: Übernahme-Assistent – Geräteinfo, Zuordnung PV/Netz/Speicher, Auswahl der aufzuzeichnenden Werte
 const S1_MAP = [["item_pv", "PV-Leistung", "W"], ["item_import", "Netzbezug", "W"], ["item_export", "Einspeisung", "W"],

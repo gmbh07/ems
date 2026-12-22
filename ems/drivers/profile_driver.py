@@ -12,7 +12,8 @@ Profilformat (siehe ems/profiles/*.yaml):
     coil: {label: "Relais-Coil", default: 0, type: int}
   points:                       # Rohregister
     <name>: {addr: 30775, type: i32|u16|...|f32|f64|str, count: 5 (str), fc: holding|input|coil|discrete, scale: 1,
-             label: "Anzeigename", uom: "°C", optional: true}   # unit = abweichende Modbus-Unit-ID
+             label: "Anzeigename", uom: "°C", optional: true,
+             every_s: 60}       # nur alle 60 s lesen (selten geänderte Werte)   # unit = abweichende Modbus-Unit-ID
   values:                       # kanonische Werte: Punktname, Zahl oder Ausdruck
   controls:
     <pv_limit|battery_power|charge|power|switch>:
@@ -20,7 +21,8 @@ Profilformat (siehe ems/profiles/*.yaml):
       release: [...]
       refresh_s: 0              # zyklisch neu schreiben (Watchdog mancher Geräte)
       # In Ausdrücken steht zusätzlich "unixtime" (Sekunden seit 1970) zur Verfügung.
-  phase_switch: true            # Wallbox kann 1-/3-phasig umschalten
+  phase_switch: true            # Wallbox kann 1-/3-phasig umschalten (oder Ausdruck mit gelesenen Werten)
+  compat: [...]                 # Prüfpunkte der Kompatibilitätsprüfung, siehe ems/compat.py
   discovery:                    # Erkennung bei der automatischen Suche
     - {port: 502, unit_ids: [1], read: {addr: .., type: .., fc: ..}, match: "<Ausdruck mit value>"}
 
@@ -82,6 +84,11 @@ def load_profile(path: Path) -> dict:
             expr.validate(str(step["value"]))
             if "when" in step:
                 expr.validate(str(step["when"]))
+    if isinstance(prof.get("phase_switch"), str):
+        expr.validate(prof["phase_switch"])
+    for c in prof.get("compat") or []:
+        for e in [*(c.get("vars") or {}).values(), *(case["when"] for case in c["cases"])]:
+            expr.validate(str(e))
     _cache[key] = prof
     return prof
 
@@ -160,7 +167,11 @@ class ProfileDriver(Driver):
         self.controls: dict = profile.get("controls") or {}
         self.blocks = _build_blocks(self.points, max_len=int(d.get("max_block", 100)))
         self.capabilities = set(self.controls)
-        self.supports_phase_switch = bool(profile.get("phase_switch", False))
+        # Ausdruck: hängt vom gelesenen Gerät ab und steht erst nach dem ersten Lesen fest
+        ps = profile.get("phase_switch", False)
+        self._phase_expr = ps if isinstance(ps, str) else None
+        self.supports_phase_switch = False if self._phase_expr else bool(ps)
+        self._slow_until: dict = {}
         self.battery_modes = tuple(int(m) for m in (self.controls.get("battery_mode") or {}).get("modes", (1, 2, 3)))
 
     def _env(self, extra: dict | None = None) -> dict:
@@ -175,11 +186,16 @@ class ProfileDriver(Driver):
     async def read(self) -> dict:
         raw: dict = {}
         now = time.monotonic()
+        slow: dict = {}
         skip = getattr(self, "_optional_skip", None)
         if skip is None:
             skip = self._optional_skip = {}
         for fc, start, count, names, unit in self.blocks:
             optional = all(self.points[n].get("optional") for n in names)
+            every = min(float(self.points[n].get("every_s") or 0) for n in names)
+            if every and self._slow_until.get((fc, start, unit), 0) > now:
+                raw.update({n: self.last.get(n) for n in names})
+                continue
             if optional and skip.get((fc, start, unit), 0) > now:
                 raw.update({n: None for n in names})
                 continue
@@ -206,6 +222,8 @@ class ProfileDriver(Driver):
                 continue
             for n in names:
                 raw[n] = self._decode_point(self.points[n], regs, self.points[n]["addr"] - start)
+            if every:
+                slow[(fc, start, unit)] = now + every
         env = {**self.consts, **self.params, **raw}
         out: dict = {}
         for key, src in self.values.items():
@@ -222,6 +240,9 @@ class ProfileDriver(Driver):
         if out.get("battery_capacity_kwh") is not None and "battery_capacity_wh" not in out:
             out["battery_capacity_wh"] = out["battery_capacity_kwh"] * 1000
         self.last = {**raw, **out}
+        self._slow_until.update(slow)      # erst nach vollständigem Lesen, sonst fehlt der Wert in self.last
+        if self._phase_expr:
+            self.supports_phase_switch = bool(expr.evaluate(self._phase_expr, self._env()))
         return {k: out.get(k) for k in CANONICAL if k in out}
 
     def _decode_point(self, p: dict, regs: list, offset: int):

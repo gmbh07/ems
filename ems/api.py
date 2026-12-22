@@ -120,6 +120,7 @@ class PasswordIn(BaseModel):
 class DeviceIn(BaseModel):
     config: dict
     replace_id: str | None = None
+    device_id: str | None = None        # Kompatibilitätsprüfung: vorhandenes Gerät
 
 
 class ModeIn(BaseModel):
@@ -611,6 +612,34 @@ def create_app(ems: EmsApp) -> FastAPI:
             return {"ok": dev.state.online, "error": dev.state.error, "values": dev.state.values,
                     "vendor": dev.driver.vendor, "model": dev.driver.model, "kind": dev.kind,
                     "capabilities": sorted(dev.driver.capabilities)}
+        except (ValueError, ValidationError, FileNotFoundError) as exc:
+            raise _err(exc)
+        finally:
+            await pool.close_all()
+
+    @app.post("/api/devices/compat", dependencies=[Depends(admin)])
+    async def device_compat(body: DeviceIn):
+        """Kompatibilitätsprüfung: nur lesend, ohne das Gerät anzulegen."""
+        from . import compat
+        from .device import Device
+        from .drivers import catalog, create_driver
+        from .modbus import ConnectionPool
+        pool = ConnectionPool()
+        try:
+            dc = ems.validate_device(body.config, "test")
+            hint = next((e["hint"] for e in catalog(ems.profile_dirs) if e["id"] == dc.driver), "")
+            # Läuft das Gerät mit denselben Verbindungsdaten schon, dessen Werte nehmen: manche Geräte lassen
+            # nur eine Modbus-Verbindung zu
+            live = next((d for d in ems.devices if d.id == body.device_id), None)
+            same = ("driver", "host", "port", "unit_id", "options")
+            if live and live.state.online and all(getattr(live.cfg, k) == getattr(dc, k) for k in same):
+                return compat.report(live, hint)
+            dev = Device(dc, create_driver(dc, pool, ems.profile_dirs))
+            await dev.poll()
+            if not dev.state.online:
+                await dev.poll()
+            await dev.close()
+            return compat.report(dev, hint)
         except (ValueError, ValidationError, FileNotFoundError) as exc:
             raise _err(exc)
         finally:

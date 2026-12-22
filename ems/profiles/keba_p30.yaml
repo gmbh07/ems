@@ -1,13 +1,13 @@
-# KEBA KeContact P30 c-/x-series und P40 (Modbus TCP, Unit 255)
-name: KEBA KeContact P30/P40 (Modbus TCP)
+# KEBA KeContact P30 c-/x-series (Modbus TCP, Unit 255); P40: eigenes Profil keba_p40
+name: KEBA KeContact P30 (Modbus TCP)
 vendor: KEBA
 kind: wallbox
 verified: false
 source: "KEBA KeContact P30 Modbus TCP Programmierhandbuch"
-hint: "Modbus TCP in der Wallbox aktivieren (DIP-Schalter bzw. Web-Oberfläche). P40: Energie-Faktor prüfen."
-defaults: {unit_id: 255, port: 502, word_order: big}
+hint: "Modbus TCP in der Wallbox aktivieren (DIP-Schalter DSW1.3 bzw. Web-Oberfläche), c-series ab Firmware 3.10.16, x-series ab 1.11. Für die P40 das eigene Profil verwenden."
+defaults: {unit_id: 255, port: 502, word_order: big, max_block: 2}   # nur einzelne Register lesbar
 params:
-  energy_scale: {label: "Energie-Faktor (P30: 0.1, P40: 1)", default: 0.1, type: float}
+  energy_scale: {label: "Energie-Faktor (laut Handbuch 0.1)", default: 0.1, type: float}
 points:
   charging: {addr: 1000, type: u32}
   cable:    {addr: 1004, type: u32}
@@ -20,6 +20,7 @@ points:
   u2:       {addr: 1042, type: u32}
   u3:       {addr: 1044, type: u32}
   amps_ma:  {addr: 1100, type: u32, separate: true}
+  product:  {addr: 1016, type: u32, optional: true, every_s: 600, label: "Produktcode"}
 values:
   status: "0 if not bit(cable, 2) else (2 if charging == 3 else 1)"
   power: "p_mw / 1000"
@@ -38,5 +39,12 @@ controls:
       - {addr: 5014, type: u16, value: "1 if enabled else 0", fc: 6}
     release:
       - {addr: 5014, type: u16, value: 1, fc: 6}
+compat:
+  - label: Modell
+    cases:
+      - {when: "product // 1000000 == 4", state: fail, text: "Das ist eine KEBA P40 – bitte das Profil „KEBA KeContact P40“ verwenden. Das P30-Profil würde sie beim Pausieren außer Betrieb setzen.", suggest: keba_p40}
+      - {when: "product // 100000 == 3 and product // 10 % 10 == 0", state: warn, text: "KEBA P30 ohne eingebauten Zähler – Leistung und Energie fehlen."}
+      - {when: "product // 100000 == 3", state: ok, text: "KEBA P30 erkannt"}
+      - {when: "product >= 0", state: warn, text: "Unbekannter Produktcode ({product})"}
 discovery:
-  - {port: 502, unit_ids: [255], read: {addr: 1004, type: u32}, match: "value <= 7"}
+  - {port: 502, unit_ids: [255], read: {addr: 1016, type: u32}, match: "value // 100000 == 3"}

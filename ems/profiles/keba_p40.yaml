@@ -1,0 +1,95 @@
+# KEBA KeContact P40 / P40 Pro (Modbus TCP, Unit 255)
+# Unterschiede zur P30: Pausieren über Register 5004 = 0 (5014 = 0 setzt die Station auf „Unavailable“),
+# Phasenumschaltung über 5050/5052, anderer Aufbau von Produktcode (1016) und Softwarestand (1018).
+name: KEBA KeContact P40 / P40 Pro (Modbus TCP)
+vendor: KEBA
+kind: wallbox
+verified: false
+source: "KEBA KeContact P40 Modbus TCP Programmers Guide V1.04"
+hint: "Modbus TCP ist ab Werk aus: in der KEBA eMobility App (oder über OCPP) einschalten, Port 502, Unit-ID 255. Kein externer Zähler für das Lastmanagement direkt an der Wallbox, wenn das EMS regelt – die Vorgaben widersprechen sich sonst. Vorgaben über Modbus haben Vorrang vor OCPP."
+defaults: {unit_id: 255, port: 502, word_order: big, write_fc: 6, max_block: 2}   # nur einzelne Register lesbar
+phase_switch: "product // 1000 % 10 == 3 and ph_state > 0"      # nur Geräte mit eingebauter 3/1-Umschaltung
+points:
+  charging: {addr: 1000, type: u32}
+  cable:    {addr: 1004, type: u32}
+  i1:       {addr: 1008, type: u32, scale: 0.001}
+  i2:       {addr: 1010, type: u32, scale: 0.001}
+  i3:       {addr: 1012, type: u32, scale: 0.001}
+  p_mw:     {addr: 1020, type: u32}
+  e_raw:    {addr: 1036, type: u32}
+  u1:       {addr: 1040, type: u32}
+  u2:       {addr: 1042, type: u32}
+  u3:       {addr: 1044, type: u32}
+  amps_ma:  {addr: 1100, type: u32}
+  e_ses:    {addr: 1502, type: u32, optional: true}
+  err:      {addr: 1006, type: u32, optional: true, every_s: 30, label: "Fehlercode"}
+  fast:     {addr: 1200, type: u32, optional: true, every_s: 30, label: "Schnellladen aktiv"}
+  ph_src:   {addr: 1550, type: u32, optional: true, every_s: 30, label: "Quelle der Phasenumschaltung"}
+  ph_state: {addr: 1552, type: u32, optional: true, every_s: 10, label: "Nutzbare Phasen"}
+  product:  {addr: 1016, type: u32, optional: true, every_s: 600, label: "Produktcode"}
+  fw:       {addr: 1018, type: u32, optional: true, every_s: 600, label: "Softwarestand"}
+  hw_ma:    {addr: 1110, type: u32, optional: true, every_s: 60, label: "Höchststrom laut Installation (mA)"}
+  fs_s:     {addr: 1602, type: u32, optional: true, every_s: 60, label: "Ausfallsicherung: Zeit (s)"}
+  fs_ma:    {addr: 1600, type: u32, optional: true, every_s: 60, label: "Ausfallsicherung: Strom (mA)"}
+values:
+  status: "3 if charging == 4 else (0 if not bit(cable, 2) else (2 if charging == 3 else 1))"
+  power: "p_mw / 1000"
+  current_l1: i1
+  current_l2: i2
+  current_l3: i3
+  voltage_l1: u1
+  voltage_l2: u2
+  voltage_l3: u3
+  energy_total_wh: "e_raw * (0.1 if nz(fw, 10201) >= 10201 else 1)"      # vor 1.2.1 meldet die P40 Wh statt 0,1 Wh
+  session_energy_wh: "e_ses * (0.1 if nz(fw, 10201) >= 10201 else 1)"
+  max_current: "amps_ma / 1000"
+  phases: ph_state
+controls:
+  charge:
+    write:
+      - {addr: 5050, type: u16, value: 3, when: "phases > 0 and product // 1000 % 10 == 3 and nz(ph_src) != 3"}
+      - {addr: 5052, type: u16, value: "0 if phases == 1 else 1", when: "phases > 0 and product // 1000 % 10 == 3 and nz(ph_state) != phases"}   # unterbricht das Laden kurz
+      - {addr: 5004, type: u16, value: "clamp(amps * 1000, 6000, 32000) if enabled else 0"}
+    release:
+      - {addr: 5004, type: u16, value: "32000 if nz(product) // 100000 % 10 == 2 else 16000"}
+compat:
+  - label: Modell
+    vars: {amps: "32 if product // 100000 % 10 == 2 else 16"}
+    cases:
+      - {when: "product // 1000000 == 4", state: ok, text: "KEBA P40 erkannt, {amps}-A-Gerät"}
+      - {when: "product // 100000 == 3", state: fail, text: "Das ist eine KEBA P30 – bitte das Profil „KEBA KeContact P30“ verwenden.", suggest: keba_p30}
+      - {when: "product >= 0", state: fail, text: "Kein KEBA-P40-Produktcode ({product})"}
+  - label: Softwarestand
+    vars: {a: "fw // 10000", b: "fw // 100 % 100", c: "fw % 100"}
+    cases:
+      - {when: "fw >= 10201", state: ok, text: "{a}.{b}.{c}"}
+      - {when: "fw >= 0", state: warn, text: "{a}.{b}.{c} – vor 1.2.1 meldet die Wallbox die Energie in falscher Einheit. Das EMS rechnet um, ein Update ist trotzdem empfohlen."}
+  - label: Energiezähler
+    cases:
+      - {when: "product // 100 % 10 == 0", state: warn, text: "Kein eingebauter Zähler – Leistung und Energie fehlen, PV-Überschussladen ist ungenau."}
+      - {when: "product // 100 % 10 >= 2", state: ok, text: "Geeichter Zähler (MID bzw. Eichrecht)"}
+      - {when: "product // 100 % 10 == 1", state: ok, text: "Eingebaut, nicht geeicht"}
+  - label: Phasenumschaltung 1/3
+    cases:
+      - {when: "product // 1000 % 10 == 3 and nz(ph_state) > 0", state: ok, text: "Vorhanden, derzeit {ph_state}-phasig"}
+      - {when: "product // 1000 % 10 == 3", state: warn, text: "Eingebaut, die Software stellt sie aber noch nicht über Modbus bereit – Wallbox aktualisieren."}
+      - {when: "product // 1000 % 10 == 1", state: info, text: "Einphasiges Gerät – beim Laden 1 Phase einstellen."}
+      - {when: "product >= 0", state: info, text: "Nicht eingebaut – PV-Überschussladen beginnt dreiphasig erst bei rund 4,2 kW."}
+  - label: Höchststrom
+    vars: {a: "hw_ma / 1000"}
+    cases:
+      - {when: "hw_ma >= 6000", state: ok, text: "{a} A (Installation, Kabel und Temperatur)"}
+      - {when: "hw_ma >= 0", state: info, text: "{a} A – ohne Kabel bzw. Fahrzeug kann dieser Wert niedriger sein."}
+  - label: Schnellladen
+    cases:
+      - {when: "fast == 1", state: warn, text: "Aktiv – der Ladestrom ist für diesen Ladevorgang nicht regelbar."}
+  - label: Fehler
+    cases:
+      - {when: "charging == 4", state: warn, text: "Die Wallbox meldet einen Fehler (Code {err})."}
+  - label: Ausfallsicherung
+    vars: {a: "fs_ma / 1000"}
+    cases:
+      - {when: "fs_s > 0", state: ok, text: "Ohne EMS nach {fs_s} s Rückfall auf {a} A"}
+      - {when: "fs_s == 0", state: info, text: "Aus – fällt das EMS aus, lädt die Wallbox mit dem zuletzt gesetzten Strom weiter."}
+discovery:
+  - {port: 502, unit_ids: [255], read: {addr: 1016, type: u32}, match: "value // 1000000 == 4"}

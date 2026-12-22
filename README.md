@@ -64,10 +64,14 @@ Modbus-TCP-Server (Relay mit Vorlagen für Loxone, ioBroker, Home Assistant), Pr
 | Weitere Wechselrichter und Speicher (72 Registerkarten) | A-Tronix, Ads-tec, Afore, Alpha ESS, Ampere, Anker, Atmoce, Axitec, Bosswerk, CHINT, Deye, EcoFlow, FENECON, Ferroamp, FoxESS, Ginlong/Solis, GoodWe, Growatt, Hager, Huawei, IBC Solar, INTILION, KACO, M-TEC, Marstek, OpenEMS, Plexlog, Powerdog, Qcells, Roche Energy, SAJ, SAX, Senergy, Sermatec, Siemens Junelight, Sigenergy, SMA, SofarSolar, Solakon, SolarEdge, Solarlog, SolarMax, Solax, Solinteg, Solplanet, Strong Energy, SunEnergyBox, Sungrow, Sunsynk, Sunways, Tepto, VARTA, Victron, Wattsonic, ZCS Azzurro – dazu SunSpec-Voreinstellungen für Fronius Argeno/Verto Plus, Kostal Plenticore, SolarEdge und Enphase |
 | Mikrowechselrichter | **OpenDTU** (Hoymiles/TSUN): Modbus TCP/SunSpec (Unit 125, Summe aller WR) oder Web-API |
 | Zähler | Siemens SENTRON PAC2200, Janitza UMG, Eastron SDM630/SDM120, Carlo Gavazzi EM300/EM100, CHINT DTSU666/DDSU666, KDK 2PUCT, B+G e-tech DRT428M, B-control EM300, Hager ECR380D, Phoenix Contact EEM-MA, Fronius Smart Meter (über den Wechselrichter, Unit 200 bzw. 240, Unterzähler ab 201 bzw. 241), SunSpec-Zähler, Shelly Pro 3EM/EM, SHRDZM Smartmeter-Modul (Kundenschnittstelle des Smart Meters, REST) |
-| Wallboxen | Alfen Eve, KEBA P30, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-Wallbox (1.6J und 2.0.1)** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
+| Wallboxen | Alfen Eve, KEBA P30, **KEBA P40 / P40 Pro**, Mennekes AMTRON, Webasto/Vestel, **Webasto Next / Ampure Unite**, **Spelsberg Smart Pro**, Phoenix Contact EM-CP, Heidelberg (über Gateway), **go-eCharger (HTTP, MQTT, Modbus TCP, OCPP)**, **jede OCPP-Wallbox (1.6J und 2.0.1)** (ABB, ABL, Compleo, EVBox, Hardy Barth, Schneider, Wallbox u. a.) |
 | Heizstäbe | Fronius Ohmpilot (Modbus TCP), my-PV AC•THOR/ELWA, **Askoma AHIR/ASHP**, Relais-Heizstab mit Stufen; Ohmpilot-Anzeige über Solar API |
 | Wärmepumpen | SG-Ready über zwei Modbus-Relais (Coils) oder Shelly (zwei Kanäle) |
 | Schalter | Modbus-Relais (Coil), Shelly Gen1/Gen2 |
+
+**Kompatibilitätsprüfung:** Beim Anlegen oder Bearbeiten eines Geräts liest „Kompatibilität prüfen“ Modell, Softwarestand
+und Funktionen aus und zeigt, was das EMS damit kann (bei KEBA z. B. Zähler, Phasenumschaltung, Ausfallsicherung). Es wird
+nur gelesen; die Steuerung selbst wird dabei nicht ausprobiert.
 
 **Speicherdaten der Hybrid-Wechselrichter:** Neben SOC und Leistung werden, soweit das Gerät sie per Modbus liefert,
 Batteriespannung, -strom, Temperatur, Gesundheitszustand (SOH), Kapazität, Zellspannungen und die Energiezähler
