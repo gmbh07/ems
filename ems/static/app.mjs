@@ -314,6 +314,33 @@ function flowGroups(site, devices) {
   return out;
 }
 
+// Linie mit laufenden Punkten. Die Bewegung läuft unabhängig von den Abfragen durch: neue Werte ändern nur das Ziel für
+// Tempo und Richtung, die Punkte beschleunigen, bremsen oder kehren weich um. speed > 0: von 1 nach 2 (Einheiten/s), 0: Ruhe
+const FLOW_DOTS = 4;
+function FlowLine({ x1, y1, x2, y2, speed, color: c }) {
+  const box = useRef(null), st = useRef({ pos: 0, v: 0, a: 0, target: 0 });
+  st.current.target = speed;
+  useEffect(() => {
+    const still = matchMedia("(prefers-reduced-motion: reduce)"), len = Math.hypot(x2 - x1, y2 - y1);
+    let raf, last = null;
+    const step = (now) => {
+      const s = st.current, dt = last == null ? 0 : Math.min(0.1, (now - last) / 1000), k = 1 - Math.exp(-dt / 0.6); last = now;
+      s.v += (s.target - s.v) * k; s.a += ((s.target ? 1 : 0) - s.a) * k;
+      if (!still.matches) s.pos = (((s.pos + s.v * dt / len) % 1) + 1) % 1;
+      [...(box.current?.children || [])].forEach((el, i) => {
+        const f = (s.pos + i / FLOW_DOTS) % 1, edge = Math.min(1, Math.min(f, 1 - f) / 0.12);     // an beiden Enden ein- und ausblenden
+        el.setAttribute("transform", `translate(${(x1 + (x2 - x1) * f).toFixed(2)},${(y1 + (y2 - y1) * f).toFixed(2)})`);
+        el.style.opacity = (edge * s.a).toFixed(3);
+      });
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [x1, y1, x2, y2]);
+  return html`<g><path class=${`fl${speed ? " on" : ""}`} d=${`M${x1},${y1} L${x2},${y2}`} style=${speed ? `stroke:${c}` : ""} />
+    <g ref=${box} style=${`fill:${c}`} class="pts">${Array.from({ length: FLOW_DOTS }, (_, i) => html`<circle key=${i} r="4.5" style="opacity:0" />`)}</g></g>`;
+}
+
 function Flow({ site, devices = [] }) {
   const [path, setPath] = useState([]);                 // [] Haus · [Gruppe] · [Gruppe, Gerät]
   const groups = flowGroups(site, devices), home = site.load_power == null ? null : Math.max(0, site.load_power);
@@ -338,9 +365,9 @@ function Flow({ site, devices = [] }) {
     ${!many && html`<svg viewBox=${`55 ${-T} 530 ${H + T}`} role="group" aria-label=${`Energiefluss ${mid.name}`}>
       ${nodes.map((n, i) => { const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
         const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0, up = uy < 0.2, c = ring(n), dim = n.offline || n.v == null, stack = !grp && n.items.length > 1;
-        const p1 = `${CX},${CY}`, p2 = `${x - ux * r},${y - uy * r}`, val = n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v)), name = cut(n.name), soc = n.soc != null;
-        return html`<g key=${n.id}><path class="fl" d=${`M${p1} L${p2}`} />
-          ${on && html`<circle class="pt" key=${inward} r="5" style=${`fill:${c}`}><animateMotion dur=${`${(3 - 1.8 * Math.abs(n.v) / max).toFixed(1)}s`} repeatCount="indefinite" path=${inward ? `M${p2} L${p1}` : `M${p1} L${p2}`} /></circle>`}
+        const val = n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v)), name = cut(n.name), soc = n.soc != null;
+        return html`<g key=${n.id}><${FlowLine} x1=${CX + ux * 7} y1=${CY + uy * 7} x2=${x - ux * r} y2=${y - uy * r} color=${c}
+            speed=${on ? (inward ? -1 : 1) * (22 + 48 * Math.sqrt(Math.abs(n.v) / max)) : 0} />
           <g class=${`node${can(n) ? " can" : ""}${dim ? " dim" : ""}${sel?.id === n.id ? " sel" : ""}`} transform=${`translate(${x},${y})`} ...${can(n) ? click(() => open(n)) : {}} aria-label=${`${n.name} ${val}${soc ? `, ${pct(n.soc)}` : ""}${stack ? `, ${n.items.length} Geräte` : ""}`}>
             <title>${n.name}${n.note ? ` – ${n.note}` : ""}${stack ? ` – ${n.items.length} Einträge` : ""}</title>${stack && html`<circle class="back" cx="8" r=${r - 2} />`}<circle r=${r} style=${`stroke:${c}`} />
             ${icon(n.icon, 0, 0, 38, "var(--text)")}

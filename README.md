@@ -454,7 +454,7 @@ Beim Ersetzen fehlen die Werte des alten Geräts im Energiefluss, bis das neue a
 Bestehende Geräte, die Demo-Geräte und Geräte aus einer `config.yaml` beim ersten Start behalten ihre Einstellung.
 
 **Energiefluss in der Übersicht:** Sternansicht mit den Gruppen PV, Netz, Speicher, Wallboxen, Heizung und
-Verbraucher. Der Punkt auf der Linie läuft in Flussrichtung, bei mehr Leistung schneller. Grüner Ring: Erzeugung,
+Verbraucher. Die Punkte auf der Linie laufen in Flussrichtung, bei mehr Leistung schneller. Grüner Ring: Erzeugung,
 Einspeisung, Laden; oranger Ring: Verbrauch, Netzbezug, Entladen; grau: Ruhe. Ein doppelter Kreis steht für mehrere Geräte.
 - **Klick auf eine Gruppe** zeigt ihre Geräte einzeln mit Leistung (z. B. jeden Wechselrichter), **Klick auf ein
   Gerät** alle Messwerte. „‹ Zurück“ führt zur Gesamtansicht. Ab sieben Geräten erscheint eine Liste.
