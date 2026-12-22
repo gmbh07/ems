@@ -319,7 +319,9 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
 
 **Eingaben sind gesperrt:** Gespeicherte Einstellungen, Tarife, Investitionen, Gemeinschaften usw. stehen schreibgeschützt
 da, damit nichts versehentlich verändert wird. „✎ Ändern“ gibt die Karte frei; nach „Speichern“ oder „Verwerfen“ ist sie
-wieder gesperrt („🔒 Sperren“ sperrt ohne Änderung). Leere Listen sind gleich bearbeitbar. Reine Aktionen wie „jetzt
+wieder gesperrt („🔒 Sperren“ sperrt ohne Änderung). Listen (Investitionen, Tarife, Energiegemeinschaften) sperren je
+Zeile: neue Einträge gehen jederzeit, ✎ gibt eine einzelne gespeicherte Zeile frei, geänderte Zeilen bleiben bis zum
+Speichern offen. Reine Aktionen wie „jetzt
 abrufen“ bleiben auch gesperrt bedienbar, ebenso Schalter für den laufenden Betrieb (Lademodus, Betriebsart).
 
 1. **Erst nur lesen**: Regelung bleibt aus (**Regelung → PV-Begrenzung / Speicher: Betriebsart „Aus“**). In der Geräteübersicht prüfen, ob alle

@@ -1,5 +1,5 @@
 // EMS-Weboberfläche (Preact + htm, ohne Build-Schritt)
-import { html, render, useState, useEffect, useRef, useMemo, useCallback } from "./vendor/preact-htm.mjs";
+import { html, render, useState, useEffect, useRef, useMemo, useCallback, createContext, useContext } from "./vendor/preact-htm.mjs";
 import uPlot from "./vendor/uplot.mjs";
 
 // ====================================================================== Hilfen
@@ -455,29 +455,61 @@ function useLock(start = true) {
 }
 const lockTarget = (t) => t?.closest && t.closest("input, select, textarea, button, label") && !t.closest(".free");
 const lockBlock = (e) => { if (lockTarget(e.target)) { e.preventDefault(); e.stopPropagation(); } };
-const LockBox = ({ locked, children }) => locked
-  ? html`<div class="lock locked" title="Gesperrt – zum Bearbeiten „Ändern“ drücken" onClickCapture=${lockBlock} onMouseDownCapture=${lockBlock}
-      onKeyDownCapture=${e => e.key !== "Tab" && lockBlock(e)} onBeforeInputCapture=${lockBlock} onPasteCapture=${lockBlock} onDropCapture=${lockBlock}
-      onChangeCapture=${lockBlock} onInputCapture=${lockBlock}>${children}</div>`
-  : html`<div class="lock">${children}</div>`;
+// Sperr-Attribute für ein beliebiges Element (div, tr …)
+const lockAttrs = (locked, extra = "") => locked
+  ? { class: `lock locked ${extra}`.trim(), title: "Gesperrt – zum Bearbeiten ✎ drücken", onClickCapture: lockBlock, onMouseDownCapture: lockBlock,
+      onKeyDownCapture: e => e.key !== "Tab" && lockBlock(e), onBeforeInputCapture: lockBlock, onPasteCapture: lockBlock, onDropCapture: lockBlock,
+      onChangeCapture: lockBlock, onInputCapture: lockBlock }
+  : { class: `lock ${extra}`.trim() };
+const LockBox = ({ locked, children }) => html`<div ...${lockAttrs(locked)}>${children}</div>`;
+// Sperre je Zeile in Listen (Investitionen, Tarife, Gemeinschaften): gespeicherte Zeilen sind gesperrt, „✎“ gibt eine
+// Zeile frei; neue und geänderte Zeilen sind offen. Ohne SettingsCard im Zeilenmodus (z. B. im Einrichtungsassistenten)
+// ist nichts gesperrt.
+const RowLockCtx = createContext(null);
+function useRowLock(savedList) {
+  const ctx = useContext(RowLockCtx);
+  const [open, setOpen] = useState(() => new Set());
+  useEffect(() => setOpen(new Set()), [ctx?.epoch]);
+  const saved = useMemo(() => new Set((savedList || []).map(x => JSON.stringify(x))), [savedList]);
+  return {
+    locked: (row, i) => !!ctx && saved.has(JSON.stringify(row)) && !open.has(i),
+    canLock: (row, i) => !!ctx && saved.has(JSON.stringify(row)) && open.has(i),
+    unlock: (i) => setOpen(o => new Set(o).add(i)),
+    lock: (i) => setOpen(o => { const n = new Set(o); n.delete(i); return n; }),
+    reset: () => setOpen(new Set()),
+  };
+}
+// ✎ / 🔒 für eine Zeile (✎ bleibt in der gesperrten Zeile bedienbar)
+const RowLockBtn = ({ rl, row, i }) => rl.locked(row, i)
+  ? html`<button class="ghost small free" title="Zeile bearbeiten" aria-label="Zeile bearbeiten" onClick=${() => rl.unlock(i)}>✎</button>`
+  : rl.canLock(row, i) ? html`<button class="ghost small" title="Zeile wieder sperren" aria-label="Zeile sperren" onClick=${() => rl.lock(i)}>🔒</button>` : null;
 const UnlockBtn = ({ onClick, label = "Ändern" }) => html`<button class="primary" onClick=${onClick} title="Eingaben zum Bearbeiten freigeben">✎ ${label}</button>`;
 const LockBtn = ({ onClick }) => html`<button class="ghost" onClick=${onClick} title="Eingaben wieder sperren">🔒 Sperren</button>`;
 
-function SettingsCard({ section, data, onSaved, children, extra, top, confirmSave, afterSave, title, fields, empty }) {
+function SettingsCard({ section, data, onSaved, children, extra, top, confirmSave, afterSave, title, fields, empty, rows }) {
+  // rows: Listen in top/extra sperren je Zeile (Hinzufügen jederzeit), die übrigen Felder der Karte gemeinsam
   const [d, setD] = useState(data);
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useLock(!empty);     // empty: noch nichts eingetragen → gleich bearbeitbar
+  const [epoch, setEpoch] = useState(0);
   useEffect(() => setD(data), [data]);
   const dirty = JSON.stringify(d) !== JSON.stringify(data);
   const save = async () => {
     const warn = confirmSave ? confirmSave(data, d) : [];
     if (warn.length && !confirm(`Folgende Tarife werden geändert bzw. gelöscht:\n\n• ${warn.join("\n• ")}\n\nDie Wirtschaftlichkeit wird damit rückwirkend neu berechnet. Wirklich speichern?`)) return;
     setBusy(true);
-    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); setLocked(true); afterSave && afterSave(data, d); onSaved && onSaved(section, r); }
+    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); setLocked(true); setEpoch(x => x + 1); afterSave && afterSave(data, d); onSaved && onSaved(section, r); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  const discard = () => { if (!confirmSave || !confirmSave(data, d).length || confirm("Alle ungespeicherten Änderungen verwerfen?")) { setD(data); setLocked(true); } };
+  const discard = () => { if (!confirmSave || !confirmSave(data, d).length || confirm("Alle ungespeicherten Änderungen verwerfen?")) { setD(data); setLocked(true); setEpoch(x => x + 1); } };
   const f = fields || SETTINGS[section].fields;
+  if (rows) return html`<div class="card"><h2>${title || SETTINGS[section].title}</h2><${RowLockCtx.Provider} value=${{ epoch }}>
+    ${top && top(d, setD)}
+    ${f.length > 0 && html`<${LockBox} locked=${locked}><${Fields} fields=${f} data=${d} onChange=${(p, v) => setD(set(d, p, v))} /></${LockBox}>
+      ${locked ? html`<div class="row" style="margin-bottom:8px"><button class="small" onClick=${() => setLocked(false)}>✎ Felder ändern</button></div>` : ""}`}
+    ${extra && extra(d, setD)}</${RowLockCtx.Provider}>
+    <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
+      ${dirty && html`<button class="ghost" onClick=${discard}>Verwerfen</button>`}${children}</div></div>`;
   return html`<div class=${`card${locked ? " is-locked" : ""}`}><h2>${title || SETTINGS[section].title}</h2>
     <${LockBox} locked=${locked}>
     ${top && top(d, setD)}
@@ -2562,20 +2594,21 @@ const INVEST_CAT = { pv: "PV-Anlage", battery: "Speicher", ems: "EMS / Steuerung
 const fmtDate = (d) => d ? new Date(d + "T00:00").toLocaleDateString("de-DE") : "–";
 const eur0 = (v, cur = "€") => v == null ? "–" : `${nf0.format(v)} ${cur}`;
 
-function InvestEditor({ list, onChange }) {
+function InvestEditor({ list, onChange, saved }) {
+  const rl = useRowLock(saved);
   const upd = (i, k, v) => onChange(list.map((x, j) => j === i ? { ...x, [k]: v } : x));
   const add = () => onChange([...list, { date: new Date().toISOString().slice(0, 10), label: "", category: list.length ? "other" : "pv", amount: 0, subsidy: 0 }]);
   const sum = list.reduce((a, x) => a + (Number(x.amount) || 0) - (Number(x.subsidy) || 0), 0);
   return html`<h3 class="small" style="margin-top:12px">Investitionen</h3>
     <p class="muted small">Erstanlage und jede spätere Erweiterung als eigene Zeile mit Datum (Inbetriebnahme bzw. Kauf). Ein Datum in der Zukunft gilt als geplante Investition.</p>
     <div class="scroll"><table><thead><tr><th>Datum</th><th>Bezeichnung</th><th>Art</th><th class="r">Kosten</th><th class="r">Förderung</th><th></th></tr></thead><tbody>
-      ${list.map((x, i) => html`<tr>
+      ${list.map((x, i) => html`<tr ...${lockAttrs(rl.locked(x, i))}>
         <td><input type="date" aria-label="Datum" value=${x.date} onInput=${e => upd(i, "date", e.target.value)} /></td>
         <td><input aria-label="Bezeichnung" value=${x.label} placeholder="z. B. PV 10 kWp" onInput=${e => upd(i, "label", e.target.value)} /></td>
         <td><select aria-label="Art" value=${x.category} onChange=${e => upd(i, "category", e.target.value)}>${Object.entries(INVEST_CAT).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
         <td class="r"><${DecimalInput} aria-label="Kosten" style="width:8em;text-align:right" value=${x.amount} nullable=${false} onValue=${v => upd(i, "amount", Math.max(0, v))} /></td>
         <td class="r"><${DecimalInput} aria-label="Förderung" style="width:7em;text-align:right" value=${x.subsidy} nullable=${false} onValue=${v => upd(i, "subsidy", Math.max(0, v))} /></td>
-        <td class="r"><button class="ghost small" title="Zeile löschen" onClick=${() => onChange(list.filter((_, j) => j !== i))}>✕</button></td></tr>`)}
+        <td class="r" style="white-space:nowrap"><${RowLockBtn} rl=${rl} row=${x} i=${i} /><button class="ghost small" title="Zeile löschen" onClick=${() => { rl.reset(); onChange(list.filter((_, j) => j !== i)); }}>✕</button></td></tr>`)}
       ${list.length > 0 && html`<tr><td colspan="3"><strong>Summe nach Förderung</strong></td><td class="r" colspan="2"><strong>${money(sum)}</strong></td><td></td></tr>`}
     </tbody></table></div>
     <div class="row" style="margin:8px 0"><button onClick=${add}>+ Investition / Erweiterung</button></div>`;
@@ -2630,6 +2663,7 @@ function tariffChanges(before, after) {
 // Reihenfolge nach Datum erst nach dem Speichern bzw. Laden (saved = gespeicherte Liste): beim Eintippen eines
 // Datums bleibt die Zeile an ihrem Platz, neue Tarife stehen bis zum Speichern unten
 function PlanEditor({ dir, list, onChange, saved }) {
+  const rl = useRowLock(saved);
   const ord = useRef({ key: null, len: 0, order: [] });
   // neueste zuerst; je Jahr (Beginn des Zeitraums) eine aufklappbare Gruppe, ungespeicherte neue Tarife oben
   const byDate = () => list.map((p, i) => [p, i]).sort((a, b) => (b[0].from_date || "").localeCompare(a[0].from_date || "")).map(x => x[1]);
@@ -2668,13 +2702,13 @@ function PlanEditor({ dir, list, onChange, saved }) {
     onValue=${v => upd(i, { [k]: v })} />`;
   return html`${!list.length && html`<p class="muted small">${dir === "export" ? "Noch kein Einspeisetarif – ohne Tarif wird die Einspeisung mit 0 ct bewertet." : "Kein eigener Tarif – es gelten die Preise unter Regelung → Strompreise."}</p>`}
     ${list.length > 3 && html`<div class="row" style="margin:8px 0"><button onClick=${add}>+ Tarif mit Zeitraum</button></div>`}
-    ${groups.map(([gk, title, rows, open]) => html`<details key=${gk} class="plan-year" open=${open}><summary>${title}</summary>${rows.map(([p, i]) => html`<div class="card" style="padding:10px;margin:8px 0">
+    ${groups.map(([gk, title, rows, open]) => html`<details key=${gk} class="plan-year" open=${open}><summary>${title}</summary>${rows.map(([p, i]) => html`<div ...${lockAttrs(rl.locked(p, i), "card")} style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
         ${cell("von", html`<input type="date" aria-label="von" value=${p.from_date} onInput=${e => upd(i, { from_date: e.target.value })} />`)}
         ${cell("bis (leer = unbefristet)", html`<input type="date" aria-label="bis" value=${p.to_date || ""} onInput=${e => upd(i, { to_date: e.target.value || null })} />`)}
         ${cell("Tarif / Portal", html`<select aria-label="Tarif" value=${providerOf(dir, p)} onChange=${e => choose(i, e.target.value)}>${PROVIDERS[dir].map(([k, name]) => html`<option value=${k}>${name}</option>`)}</select>`)}
         ${cell("Bezeichnung", html`<input aria-label="Bezeichnung" placeholder="z. B. OeMAG" value=${p.label} onInput=${e => upd(i, { label: e.target.value })} />`)}
-        <button class="ghost small" title="Tarif löschen" onClick=${() => confirm(`Tarif ${planText(p)} wirklich löschen?\n\nDie Wirtschaftlichkeit wird danach für diesen Zeitraum neu berechnet. Wirksam erst nach „Speichern“.`) && onChange(list.filter((_, j) => j !== i))}>✕</button>
+        <${RowLockBtn} rl=${rl} row=${p} i=${i} /><button class="ghost small" title="Tarif löschen" onClick=${() => { if (confirm(`Tarif ${planText(p)} wirklich löschen?\n\nDie Wirtschaftlichkeit wird danach für diesen Zeitraum neu berechnet. Wirksam erst nach „Speichern“.`)) { rl.reset(); onChange(list.filter((_, j) => j !== i)); } }}>✕</button>
       </div>
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
         ${p.kind === "fixed" && cell("Preis ct/kWh", n(i, "ct", { "aria-label": "Preis" }))}
@@ -2775,7 +2809,8 @@ const egMonths = (c, today) => {
 };
 const normName = (s) => (s || "").toLowerCase().replace(/[^a-z0-9äöüß]+/g, " ").trim();
 
-function CommunityEditor({ list, onChange }) {
+function CommunityEditor({ list, onChange, saved }) {
+  const rl = useRowLock(saved);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState({});
   const [log, setLog] = useState([]);
@@ -2832,13 +2867,13 @@ function CommunityEditor({ list, onChange }) {
       <button onClick=${add}>+ Energiegemeinschaft</button>
       <span class="muted small">Erkannt werden Monatsabrechnungen (z. B. EG-Austria) und Sammelabrechnungen mit Zeilen je Monat (z. B. Quartalsabrechnung). Übernommen werden nur Monat, kWh, Preise und Beträge. Danach Speichern. Die PDFs landen im Belegarchiv unter <a href="#/economy-documents">Belege</a>.</span></div>
     ${log.length > 0 && html`<div class="small" style="margin:6px 0">${log.map(x => html`<div style=${x.startsWith("✕") ? "color:var(--critical-text)" : ""}>${x}</div>`)}</div>`}
-    ${list.map((c, i) => html`<div class="card" style="padding:10px;margin:8px 0">
+    ${list.map((c, i) => html`<div ...${lockAttrs(rl.locked(c, i), "card")} style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Name<input aria-label="Name der Gemeinschaft" value=${c.name} placeholder="z. B. EEG Ort" onInput=${e => upd(i, { name: e.target.value })} /></label>
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Art<select value=${c.kind} onChange=${e => upd(i, { kind: e.target.value })}>${Object.entries(EG_KIND).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></label>
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Mitglied seit<input type="date" value=${c.from_date} onInput=${e => upd(i, { from_date: e.target.value })} /></label>
         <label class="small" style="display:flex;flex-direction:column;gap:2px">bis<input type="date" value=${c.to_date || ""} onInput=${e => upd(i, { to_date: e.target.value || null })} /></label>
-        <button class="ghost small" title="Gemeinschaft löschen" onClick=${() => confirm(`„${c.name || "Gemeinschaft"}“ samt Monatswerten löschen?`) && onChange(list.filter((_, j) => j !== i))}>✕</button>
+        <${RowLockBtn} rl=${rl} row=${c} i=${i} /><button class="ghost small" title="Gemeinschaft löschen" onClick=${() => { if (confirm(`„${c.name || "Gemeinschaft"}“ samt Monatswerten löschen?`)) { rl.reset(); onChange(list.filter((_, j) => j !== i)); } }}>✕</button>
       </div>
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
         ${[["export_ct", "Einspeisung ct/kWh"], ["export_fee_ct", "Gebühr Einspeisung ct/kWh"], ["export_vat_pct", "USt. auf Vergütung %"], ["import_ct", "Bezug ct/kWh"], ["import_fee_ct", "Gebühr Bezug ct/kWh"], ["vat_pct", "USt. Bezug/Gebühren %"],
@@ -3102,14 +3137,14 @@ function Economy({ user }) {
 function EconomyInvest({ user }) {
   const { admin, s, onSaved } = useEconomy(user, false);
   return html`<h1>Investitionen</h1><${EcoTabs} active="economy-invest" admin=${admin} />
-    <${EcoSettings} s=${s} onSaved=${onSaved} empty=${!s?.economy?.investments?.length} top=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
+    <${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} top=${(d, setD) => html`<${InvestEditor} list=${d.investments} saved=${s?.economy?.investments} onChange=${l => setD({ ...d, investments: l })} />
       <h3 style="margin-top:16px">Laufende Kosten und Annahmen</h3>`} />`;
 }
 
 function EconomyTariffs({ user }) {
   const { admin, s, onSaved } = useEconomy(user, false);
   return html`<h1>Tarife</h1><${EcoTabs} active="economy-tariffs" admin=${admin} />
-    <${EcoSettings} s=${s} onSaved=${onSaved} empty=${!s?.economy?.import_tariffs?.length && !s?.economy?.export_tariffs?.length} title="Einspeise- und Stromtarife" fields=${[]} extra=${(d, setD) => html`
+    <${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} title="Einspeise- und Stromtarife" fields=${[]} extra=${(d, setD) => html`
       <h3>Einspeisetarife</h3>
       <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen. Mehrere Tarife mit Zeitraum lassen sich mischen, z. B. 4 Monate OeMAG, 2 Monate Börse, 1 Monat Fixpreis. Die Werte je Monat, OeMAG-Gutschriften und tatsächlich ausbezahlte Beträge stehen unter <a href="#/economy-feedin">Einspeisevergütung</a>.</p>
       <${PlanEditor} dir="export" saved=${s?.economy?.export_tariffs} list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
@@ -3165,8 +3200,8 @@ function EconomyCommunities({ user }) {
   const { admin, e, s, cur, onSaved } = useEconomy(user);
   return html`<h1>Energiegemeinschaften</h1><${EcoTabs} active="economy-communities" admin=${admin} />
     ${e && html`<${SplitTable} e=${e} />`}
-    ${admin && html`<${EcoSettings} s=${s} onSaved=${onSaved} empty=${!s?.economy?.communities?.length} title="Gemeinschaften, Preise und Monatswerte" fields=${[]}
-      extra=${(d, setD) => html`<${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
+    ${admin && html`<${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} title="Gemeinschaften, Preise und Monatswerte" fields=${[]}
+      extra=${(d, setD) => html`<${CommunityEditor} list=${d.communities || []} saved=${s?.economy?.communities} onChange=${l => setD({ ...d, communities: l })} />`} />`}
     ${admin && s && e && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
     <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
     ${!admin && e && !(e.communities || []).length && html`<div class="card"><p class="muted">Keine Energiegemeinschaft eingetragen.</p></div>`}`;
