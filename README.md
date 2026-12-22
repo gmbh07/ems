@@ -703,6 +703,23 @@ mit Daten sind markiert.
 - **Dateigröße**: bis 200 MB. Große Dateien brauchen beim Einlesen etwa das 13-Fache an Arbeitsspeicher (65 MB ≈ 0,9 GB); bei wenig RAM den Zeitraum in mehrere Dateien teilen.
 - Ein direkter Abruf aus Solar.web ist nicht eingebaut: Die offizielle Schnittstelle (Solar.web Query API) braucht einen eigenen, kostenpflichtigen Zugangsschlüssel von Fronius, und der Weg über den Schlüssel aus der Fronius-App ist nicht freigegeben.
 
+### Historische Daten aus InfluxDB 2.x (z. B. ioBroker)
+
+Unter Energie → „Historische Daten aus InfluxDB 2.x übernehmen“ fragt das EMS eine InfluxDB im Heimnetz direkt ab
+(Flux-API, Token mit Leserecht auf den Bucket; der Token wird nie angezeigt). ioBroker speichert je Datenpunkt eine
+Measurement mit der Objekt-ID, z. B. `fronius.0.powerflow.P_Grid`.
+
+- **Zuordnen:** Leistungen (Netz, PV, Speicher, Verbrauch in W/kW), Ladestand (%) und Zählerstände (Bezug,
+  Einspeisung, PV, Verbrauch, Speicher in kWh/Wh). „Vorschläge“ erkennt übliche Namen (Fronius powerflow, SOC).
+  Vorzeichen wie im EMS (Netz + Bezug, Speicher + laden), sonst „umkehren“ – bei Fronius `P_Akku` und `P_Load`.
+  Mehrere Datenpunkte derselben Rolle werden addiert.
+- **Verlauf:** 5-Minuten-Mittelwerte; da ioBroker meist nur Änderungen speichert, gilt ein Wert bis zum nächsten,
+  höchstens eine Stunde. Daraus auch die Viertelstunden-Leistung für die Netzentgelte.
+- **Energie:** Stundenwerte aus Zählerständen (genauer, Vorrang) bzw. aus den Leistungen; ohne Verbrauch aus der Bilanz.
+- Abgefragt wird monatsweise im Hintergrund mit Fortschrittsanzeige. Wie beim Dateiimport bleiben Stunden mit eigenen
+  EMS-Werten unverändert (außer „überschreiben“); der Import steht unter „Bisherige Importe“ und lässt sich rückgängig
+  machen.
+
 ### PV-Prognose (Regelung → Prognose)
 
 Aus der **Adresse** (Suche über OpenStreetMap/Nominatim, gespeichert werden nur die Koordinaten) und den

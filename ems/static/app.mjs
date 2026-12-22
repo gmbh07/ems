@@ -727,6 +727,82 @@ function HistoryImport({ onDone }) {
   </details>`;
 }
 
+// InfluxDB 2.x (z. B. ioBroker-Adapter „influxdb“): Datenpunkte zuordnen und Verlauf/Energie rückwirkend übernehmen
+const INFLUX_GUESS = [   // [Muster im Datenpunkt, Rolle, Einheit, umkehren] – Fronius powerflow: P_Akku + = entladen, P_Load − = Verbrauch
+  [/p_grid|grid.?power|netz.?leistung/i, "grid", "W", false], [/p_pv|pv.?power|pv.?leistung/i, "pv", "W", false],
+  [/p_akku|battery.?power|batterie.?leistung|speicher.?leistung/i, "battery", "W", true], [/p_load|load.?power|verbrauch.?leistung/i, "home", "W", true],
+  [/\bsoc\b|state.?of.?charge|ladestand/i, "soc", "%", false],
+  [/e_total|energy.?total|pv.?ertrag/i, "pv_total", "Wh", false]];
+function InfluxImport({ onDone }) {
+  const [st, setSt] = useState(null);
+  const [form, setForm] = useState(null);
+  const [meas, setMeas] = useState([]);
+  const [info, setInfo] = useState({});
+  const [range, setRange] = useState({ start: "", end: isoToday(), replace: false });
+  const [busy, setBusy] = useState("");
+  const load = async () => { try { const r = await api("/api/history/influx"); setSt(r); return r; } catch (err) { toast(err.message, true); } };
+  useEffect(() => { load().then(r => r && setForm({ url: r.config.url, org: r.config.org, bucket: r.config.bucket, token: "", mapping: r.config.mapping })); }, []);
+  const running = st?.job?.running;
+  useEffect(() => { if (!running) return; const t = setInterval(async () => { const r = await load(); if (r && !r.job.running) { clearInterval(t);
+    r.job.error ? toast(r.job.error, true) : (toast(`InfluxDB importiert: ${r.job.result.energy} Stundenwerte, ${nf0.format(r.job.result.series)} Verlaufswerte`), onDone && onDone()); } }, 1500);
+    return () => clearInterval(t); }, [running]);
+  if (!st || !form) return null;
+  const roles = st.roles, cfg = st.config;
+  const connect = async () => { setBusy("verbinden");
+    try { const r = await api("/api/history/influx", { method: "PUT", body: { url: form.url, org: form.org, bucket: form.bucket, token: form.token } });
+      setSt(r); setForm({ ...form, token: "" }); setMeas(await api("/api/history/influx/measurements"));
+      toast(`Verbunden – ${r.config.measurements} Datenpunkte im Bucket`); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const loadMeas = async () => { setBusy("liste"); try { setMeas(await api("/api/history/influx/measurements")); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const saveMap = async () => { setBusy("zuordnen"); try { const r = await api("/api/history/influx", { method: "PUT", body: { mapping: form.mapping } });
+    setSt(r); setForm({ ...form, mapping: r.config.mapping }); toast("Zuordnung gespeichert"); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const setRow = (i, patch) => setForm({ ...form, mapping: form.mapping.map((x, j) => j === i ? { ...x, ...patch } : x) });
+  const probe = async (m) => { if (!m) return; try { const r = await api(`/api/history/influx/info?measurement=${encodeURIComponent(m)}`); setInfo(o => ({ ...o, [m]: r }));
+    if (r.first && !range.start) setRange(x => ({ ...x, start: new Date(r.first * 1000 - new Date(r.first * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 10) })); } catch (err) { toast(err.message, true); } };
+  const suggest = () => { const have = new Set(form.mapping.map(x => x.measurement)), add = [];
+    for (const m of meas) { if (have.has(m)) continue; const g = INFLUX_GUESS.find(([re]) => re.test(m));
+      if (g && !form.mapping.some(x => x.role === g[1]) && !add.some(x => x.role === g[1])) add.push({ measurement: m, role: g[1], unit: g[2], invert: g[3] }); }
+    if (!add.length) toast("Keine passenden Datenpunkte erkannt – bitte von Hand zuordnen", true);
+    setForm({ ...form, mapping: [...form.mapping, ...add] }); add.forEach(x => probe(x.measurement)); };
+  const run = async () => { setBusy("start"); try { setSt(await api("/api/history/influx/run", { method: "POST", body: range })); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
+  const dirtyMap = JSON.stringify(form.mapping) !== JSON.stringify(cfg.mapping);
+  const fmt = (t) => t ? new Date(t * 1000).toLocaleDateString("de-DE") : "–";
+  const job = st.job || {};
+  return html`<details class="card"><summary>Historische Daten aus InfluxDB 2.x übernehmen (z. B. ioBroker)</summary>
+    <p class="small">Das EMS fragt Ihre InfluxDB direkt im Heimnetz ab. Benötigt wird ein <strong>Token mit Leserecht</strong> auf den Bucket (InfluxDB-Oberfläche → Load Data → API Tokens → Read). ioBroker legt je Datenpunkt eine Measurement mit der Objekt-ID an, z. B. <code>fronius.0.powerflow.P_Grid</code>.</p>
+    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Adresse<input aria-label="InfluxDB-Adresse" style="min-width:16em" placeholder="http://192.0.2.10:8086" value=${form.url} onInput=${e => setForm({ ...form, url: e.target.value })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Organisation<input aria-label="Organisation" value=${form.org} onInput=${e => setForm({ ...form, org: e.target.value })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Bucket<input aria-label="Bucket" placeholder="iobroker" value=${form.bucket} onInput=${e => setForm({ ...form, bucket: e.target.value })} /></label>
+      <label class="small" style="display:flex;flex-direction:column;gap:2px">Token<input aria-label="Token" type="password" autocomplete="off" placeholder=${cfg.token_set ? "gespeichert – leer lassen" : ""} value=${form.token} onInput=${e => setForm({ ...form, token: e.target.value })} /></label>
+      <button class="primary" disabled=${!!busy || !form.url || !form.org || !form.bucket || (!form.token && !cfg.token_set)} onClick=${connect}>${busy === "verbinden" ? "Verbinde …" : "Verbinden und speichern"}</button>
+    </div>
+    ${cfg.token_set && html`<h3 style="margin-top:14px">Datenpunkte zuordnen</h3>
+      <p class="muted small" style="margin-top:0">Leistungen werden als 5-Minuten-Mittel für den Verlauf übernommen und zu Stundenenergie summiert; Zählerstände (kWh) sind für die Energie genauer und haben Vorrang. Vorzeichen wie im EMS: Netz + Bezug, Speicher + laden – sonst „umkehren“. Mehrere Datenpunkte mit derselben Rolle (z. B. zwei Wechselrichter) werden addiert. Ohne Verbrauch wird er aus Netz + PV − Speicher berechnet.</p>
+      <div class="row" style="gap:8px;margin-bottom:6px"><button class="small" disabled=${!!busy} onClick=${loadMeas}>${busy === "liste" ? "Lade …" : meas.length ? `${meas.length} Datenpunkte geladen` : "Datenpunkte laden"}</button>
+        ${meas.length > 0 && html`<button class="small" onClick=${suggest}>Vorschläge (Fronius, SOC …)</button>`}</div>
+      <datalist id="influx-meas">${meas.map(m => html`<option value=${m} />`)}</datalist>
+      <div class="scroll"><table><thead><tr><th>Datenpunkt (Measurement)</th><th>Rolle</th><th>Einheit</th><th>umkehren</th><th>Daten</th><th></th></tr></thead><tbody>
+        ${form.mapping.map((m, i) => { const inf = info[m.measurement]; return html`<tr>
+          <td><input aria-label="Datenpunkt" list="influx-meas" style="min-width:18em" value=${m.measurement} onInput=${e => setRow(i, { measurement: e.target.value })} onChange=${e => probe(e.target.value)} /></td>
+          <td><select aria-label="Rolle" value=${m.role} onChange=${e => setRow(i, { role: e.target.value, unit: roles[e.target.value].units[0] })}>${Object.entries(roles).map(([k, r]) => html`<option value=${k}>${r.name}</option>`)}</select></td>
+          <td><select aria-label="Einheit" value=${m.unit} onChange=${e => setRow(i, { unit: e.target.value })}>${roles[m.role].units.map(u => html`<option value=${u}>${u}</option>`)}</select></td>
+          <td><input type="checkbox" aria-label="Vorzeichen umkehren" checked=${!!m.invert} disabled=${roles[m.role].kind !== "power"} onChange=${e => setRow(i, { invert: e.target.checked })} /></td>
+          <td class="small muted">${inf ? html`${fmt(inf.first)} – ${fmt(inf.last)}${inf.last_value != null ? ` · zuletzt ${inf.last_value}` : ""}` : html`<button class="ghost small" onClick=${() => probe(m.measurement)}>prüfen</button>`}</td>
+          <td><button class="ghost small" title="Zeile löschen" onClick=${() => setForm({ ...form, mapping: form.mapping.filter((_, j) => j !== i) })}>✕</button></td></tr>`; })}
+      </tbody></table></div>
+      <div class="row" style="gap:8px;margin:6px 0"><button class="small" onClick=${() => setForm({ ...form, mapping: [...form.mapping, { measurement: "", role: "grid", unit: "W", invert: false }] })}>+ Datenpunkt</button>
+        <button class="primary small" disabled=${!dirtyMap || !!busy} onClick=${saveMap}>Zuordnung speichern</button></div>
+      ${cfg.mapping.length > 0 && html`<h3 style="margin-top:14px">Importieren</h3><div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">von<input type="date" aria-label="Import von" value=${range.start} onInput=${e => setRange({ ...range, start: e.target.value })} /></label>
+        <label class="small" style="display:flex;flex-direction:column;gap:2px">bis<input type="date" aria-label="Import bis" value=${range.end} onInput=${e => setRange({ ...range, end: e.target.value })} /></label>
+        <button class="primary" disabled=${!range.start || !range.end || running || dirtyMap || !!busy} onClick=${run}>${running ? "Importiere …" : "Aus InfluxDB importieren"}</button></div>
+        <label class="check"><input type="checkbox" checked=${range.replace} onChange=${e => setRange({ ...range, replace: e.target.checked })} /><span>Auch Stunden überschreiben, die schon Werte haben <span class="muted small">– sonst nur Lücken füllen (eigene EMS-Messungen bleiben)</span></span></label>
+        ${running && html`<div class="small" style="margin-top:6px">Abfrage ${job.done} von ${job.total || "…"}${job.current ? ` · ${job.current}` : ""}<progress style="width:100%" max=${job.total || 1} value=${job.done}></progress></div>`}
+        ${!running && job.error && html`<div class="alert warn">${job.error}</div>`}
+        ${!running && job.result && html`<p class="small">Letzter Import: ${job.result.energy} Stundenwerte${job.result.skipped ? `, ${job.result.skipped} schon vorhanden und beibehalten` : ""}, ${nf0.format(job.result.series)} Verlaufswerte (${impKeys(job.result.keys)} kWh). Rückgängig unter „Historische Daten importieren“ → Bisherige Importe.</p>`}`}`}
+  </details>`;
+}
+
 const IMP_KEYS = { pv: "PV", home: "Verbrauch", grid_import: "Bezug", grid_export: "Einspeisung", battery_charge: "Speicher +", battery_discharge: "Speicher −" };
 const impKeys = (m) => Object.entries(m || {}).filter(([, n]) => n).map(([k, n]) => `${IMP_KEYS[k] || k} ${nf0.format(n)}`).join(", ");
 
@@ -774,6 +850,7 @@ function Energy({ user }) {
       ${(data?.buckets || []).map(b => html`<tr><td>${b.t.replace("T", " ")}</td>${["pv", "grid_import", "grid_export", "battery_charge", "battery_discharge", "home"].map(k => html`<td class="r">${kWh(b[k] || 0)}</td>`)}</tr>`)}
     </tbody></table></div></details>
     ${user?.role === "admin" && html`<${HistoryImport} onDone=${() => setStart(new Date(start))} />`}
+    ${user?.role === "admin" && html`<${InfluxImport} onDone=${() => setStart(new Date(start))} />`}
     </div>`;
 }
 

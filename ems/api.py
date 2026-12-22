@@ -1669,6 +1669,106 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(404, "Import nicht gefunden")
         return {"ok": True, "rows": n}
 
+    # ------------------------------------------------------------------ InfluxDB 2.x (z. B. ioBroker) importieren
+    def _influx_state():
+        from . import influx_import as ix
+        job = getattr(ems, "_influx_job", None) or {}
+        return {"config": ix.public_cfg(ix.load_cfg(db)), "roles": {k: {"name": v[0], "kind": v[1], "units": v[2]}
+                for k, v in ix.ROLES.items()}, "job": {k: v for k, v in job.items() if k != "task"}}
+
+    @app.get("/api/history/influx", dependencies=[Depends(admin)])
+    def influx_get():
+        return _influx_state()
+
+    @app.put("/api/history/influx", dependencies=[Depends(admin)])
+    async def influx_put(body: dict):
+        """Verbindung (Token wird nie zurückgegeben; leer = behalten) und Zuordnung speichern; Verbindung wird geprüft."""
+        from . import influx_import as ix
+        cfg = ix.load_cfg(db)
+        for k in ("url", "org", "bucket"):
+            if k in body:
+                cfg[k] = str(body.get(k) or "").strip()[:300]
+        if body.get("token"):
+            cfg["token"] = str(body["token"]).strip()[:500]
+        if "mapping" in body:
+            cfg["mapping"] = ix.clean_mapping(body.get("mapping"))
+        if any(k in body for k in ("url", "org", "bucket", "token")):
+            try:
+                n = len(await ix.InfluxClient(cfg).measurements())
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            cfg["measurements"] = n
+        db.set_meta(ix.META_KEY, json.dumps(cfg))
+        return _influx_state()
+
+    @app.get("/api/history/influx/measurements", dependencies=[Depends(admin)])
+    async def influx_measurements():
+        from . import influx_import as ix
+        try:
+            return await ix.InfluxClient(ix.load_cfg(db)).measurements()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/api/history/influx/info", dependencies=[Depends(admin)])
+    async def influx_info(measurement: str):
+        from . import influx_import as ix
+        try:
+            return await ix.InfluxClient(ix.load_cfg(db)).info(measurement)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/api/history/influx/run", dependencies=[Depends(admin)])
+    async def influx_run(body: dict):
+        """Import im Hintergrund starten; Fortschritt über GET /api/history/influx (job)."""
+        import asyncio
+        from . import history_import as hi
+        from . import influx_import as ix
+        job = getattr(ems, "_influx_job", None)
+        if job and job.get("running"):
+            raise HTTPException(409, "Ein InfluxDB-Import läuft bereits")
+        cfg = ix.load_cfg(db)
+        if not cfg["mapping"]:
+            raise HTTPException(400, "Zuerst Datenpunkte zuordnen und speichern")
+        tz = ZoneInfo(ems.cfg.site.timezone)
+        try:
+            a = datetime.fromisoformat(str(body.get("start"))[:10]).replace(tzinfo=tz).timestamp()
+            b = datetime.fromisoformat(str(body.get("end"))[:10]).replace(tzinfo=tz).timestamp() + 86400
+        except ValueError:
+            raise HTTPException(400, "Zeitraum im Format JJJJ-MM-TT angeben")
+        b = min(b, time.time())
+        if b <= a:
+            raise HTTPException(400, "„bis“ muss nach „von“ liegen")
+        client = ix.InfluxClient(cfg)
+        replace = bool(body.get("replace"))
+        job = ems._influx_job = {"running": True, "done": 0, "total": 0, "current": "", "started": time.time(),
+                                 "result": None, "error": None}
+
+        def progress(done, total, cur):
+            job.update(done=done, total=total, current=cur)
+
+        async def work():
+            try:
+                hours, fine = await ix.collect(client, cfg["mapping"], a, b, progress)
+                if not hours and not fine:
+                    raise ValueError("Im gewählten Zeitraum keine Werte gefunden")
+                name = f"InfluxDB {cfg['bucket']}"
+                meta = {"start": datetime.fromtimestamp(a, tz).isoformat(timespec="minutes")[:16],
+                        "end": datetime.fromtimestamp(b, tz).isoformat(timespec="minutes")[:16], "interval_s": ix.SLOT,
+                        "source": "influx"}
+                res = await db.run(hi.write_import, db, hours, fine, name, meta, replace)
+                job["result"] = {k: res[k] for k in ("id", "energy", "skipped", "series", "keys", "skipped_keys")}
+                ems.alerts.event("info", "Historische Daten aus InfluxDB importiert",
+                                 f"{res['energy']} Stundenwerte, {res['series']} Verlaufswerte", notify=False)
+            except ValueError as exc:
+                job["error"] = str(exc)
+            except Exception as exc:                       # noqa: BLE001
+                job["error"] = f"Import fehlgeschlagen: {exc}"
+            finally:
+                job["running"] = False
+
+        job["task"] = asyncio.create_task(work())
+        return _influx_state()
+
     @app.get("/api/history/daily", dependencies=[Depends(viewer)])
     def history_daily(key: str, days: int = Query(31, ge=1, le=800)):
         """Minimum und Maximum je Tag (Ortszeit der Anlage), neueste zuerst."""

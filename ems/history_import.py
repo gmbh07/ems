@@ -898,15 +898,23 @@ def ensure_schema(db) -> None:
 def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, replace: bool = False,
           end_stamp: bool = False, now: float | None = None) -> dict:
     """Import schreiben; Stunden mit eigenen EMS-Werten bleiben unverändert (außer replace)."""
-    ensure_schema(db)
     tz = ZoneInfo(tz_name)
-    now = time.time() if now is None else now
-    limit = int(now // 3600 * 3600) - 3600                 # laufende Stunde gehört dem EMS
     records = to_records(info, mapping, end_stamp, tz)
     hours = hourly(records, tz)
     fine = fine_series(records, tz)
     if not hours:
         raise ValueError("Keine Spalte zugeordnet")
+    return write_import(db, hours, fine, name, {"start": info["start"], "end": info["end"],
+                                                "interval_s": info["interval_s"]}, replace, now)
+
+
+def write_import(db, hours: dict[str, dict[int, float]], fine: dict[str, dict[int, float]], name: str, meta0: dict,
+                 replace: bool = False, now: float | None = None) -> dict:
+    """Stundenenergie (site:<schlüssel>) und Verlaufswerte schreiben, jede Änderung für „Rückgängig“ protokollieren.
+    Stunden mit eigenen EMS-Werten bzw. früheren Importen bleiben unverändert (außer replace)."""
+    ensure_schema(db)
+    now = time.time() if now is None else now
+    limit = int(now // 3600 * 3600) - 3600                 # laufende Stunde gehört dem EMS
     cur = db.execute("INSERT INTO imports(ts, name, info) VALUES(?,?,?)", (now, name, "{}"))
     iid = cur.lastrowid
     stats = {"energy": 0, "skipped": 0, "series": 0, "keys": {}, "written": {}, "skipped_keys": {}}
@@ -944,7 +952,7 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
             log += [(iid, "series", key, r[1], None) for r in rows]
         stats["series"] += len(rows)
     db.executemany("INSERT INTO import_rows(import_id, tbl, key, ts, old) VALUES(?,?,?,?,?)", log)
-    meta = {"start": info["start"], "end": info["end"], "interval_s": info["interval_s"], "replace": replace, **stats}
+    meta = {**meta0, "replace": replace, **stats}
     db.execute("UPDATE imports SET info=? WHERE id=?", (json.dumps(meta), iid))
     return {"id": iid, **meta}
 
