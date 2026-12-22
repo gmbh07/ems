@@ -7,6 +7,7 @@ Schreibende Anfragen mit Cookie brauchen zusätzlich den Header X-Requested-With
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -157,9 +158,32 @@ def create_app(ems: EmsApp) -> FastAPI:
                         secure=request.url.scheme == "https")
 
     # ------------------------------------------------------------------ Oberfläche
+    def _asset_version() -> str:
+        """Kennung der aktuellen Oberflächendateien: ändert sich mit jedem Update (Cache-Busting im Browser)."""
+        h = hashlib.sha1()
+        for f in ("app.mjs", "app.css"):
+            try:
+                st_ = (STATIC / f).stat()
+                h.update(f"{f}:{st_.st_mtime_ns}:{st_.st_size}".encode())
+            except OSError:
+                pass
+        return h.hexdigest()[:10]
+
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+        # Versionskennung an app.mjs/app.css: nach einem Update lädt jeder Browser (auch Safari auf dem iPhone,
+        # der Dateien ohne Cache-Vorgabe lange zwischenspeichert) sofort die neue Oberfläche
+        v = _asset_version()
+        page = (STATIC / "index.html").read_text(encoding="utf-8")
+        page = page.replace("/static/app.mjs", f"/static/app.mjs?v={v}").replace("/static/app.css", f"/static/app.css?v={v}")
+        return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+    @app.middleware("http")
+    async def _static_revalidate(request: Request, call_next):
+        resp = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            resp.headers.setdefault("Cache-Control", "no-cache")    # immer kurz nachfragen (304 bei unverändert)
+        return resp
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

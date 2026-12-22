@@ -478,3 +478,11 @@ async def test_fresh_install_records_nothing_without_devices(tmp_path):
         assert not app.recorder._acc and not app.recorder._fine_acc
     finally:
         await app.stop()
+
+
+async def test_ui_assets_versioned_after_update(client):
+    r = await client.get("/")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert "/static/app.mjs?v=" in r.text and "/static/app.css?v=" in r.text
+    s = await client.get("/static/app.mjs")
+    assert s.status_code == 200 and s.headers["cache-control"] == "no-cache"
