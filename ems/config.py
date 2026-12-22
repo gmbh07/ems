@@ -151,6 +151,8 @@ class SiteConfig(BaseModel):
     name: str = "Meine Anlage"
     control_interval_s: float = 2.0
     max_export_w: float | None = None   # Einspeisegrenze am Netzanschluss (0 = Nulleinspeisung)
+    export_limit_va: bool = False       # Einspeisegrenze als Scheinleistung (VA): P ≤ √(S² − Q²)
+    export_pf_min: float = Field(0.9, ge=0.5, le=1.0)  # cos φ für die Umrechnung, wenn Q nicht gemessen wird
     max_import_w: float | None = None   # Bezugsgrenze (Peak Shaving durch Batterie)
     timezone: str = "Europe/Berlin"
     priority_soc: float = 0.0           # bis zu diesem SOC lädt der Hausspeicher allen Überschuss (Phase 1)
@@ -172,6 +174,8 @@ class PvControlConfig(BaseModel):
     failsafe_limit_w: float | None = None  # Grenze bei Ausfall des Netzzählers (None = max_export_w)
     deadband_w: float = 50.0
     refresh_s: float = 30.0              # Vorgabe spätestens nach dieser Zeit erneut schreiben
+    # Beim Beenden des EMS: Wechselrichter freigeben oder auf die sichere Grenze setzen (Einspeisebegrenzung)
+    stop_action: Literal["release", "failsafe"] = "release"
 
 
 class BatteryControlConfig(BaseModel):
@@ -317,6 +321,34 @@ class GridOperatorConfig(BaseModel):
                 raise ValueError("Netzbetreibervorgaben: mindestens eine Stufe anlegen")
         if self.fallback == "stage" and self.fallback_stage >= max(1, len(self.stages)):
             raise ValueError("Netzbetreibervorgaben: Ersatzstufe gibt es nicht")
+        return self
+
+
+NAK_DOCS = ("schema", "completion", "nak_signed", "install_doc", "inverter_params")
+NAK_CURVES = ("qu_ua", "qu_ub", "qu_uc", "qu_ud", "qu_q", "pu_ua", "pu_ub", "lfsm_f", "lfsm_droop", "lfsm_t")
+
+
+class NakConfig(BaseModel):
+    """Vorgaben aus dem Netzanschlusskonzept (NAK) des Netzbetreibers – Grundlage der NAK-Prüfung."""
+    enabled: bool = False
+    valid_until: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    max_capacity_kva: float | None = Field(None, ge=0, le=100000)  # Maximalkapazität (Summe der WR)
+    contract_kva: float | None = Field(None, ge=0, le=100000)      # netzwirksame Leistung / Vertragsleistung
+    contract_unit: Literal["kVA", "kW"] = "kVA"
+    inverter_limit: bool = False            # Einspeisebegrenzung zusätzlich im Wechselrichter eingestellt
+    relay_required: bool = True             # NAK verlangt Abschaltung über einen Kontakt (Smart-Meter-Relais)
+    curves: dict[str, float] = Field(default_factory=dict)          # Kennlinienwerte laut NAK (zur Dokumentation)
+    qu_ok: bool = False                     # Q(U) im Wechselrichter eingestellt und belegt
+    pu_ok: bool = False                     # P(U)
+    lfsm_ok: bool = False                   # LFSM-O
+    protection_ok: bool = False             # Schutzeinstellungen (Spannung/Frequenz)
+    docs: dict[str, bool] = Field(default_factory=dict)
+    notes: str = Field("", max_length=2000)
+
+    @model_validator(mode="after")
+    def _check(self):
+        self.curves = {k: float(v) for k, v in self.curves.items() if k in NAK_CURVES and v is not None}
+        self.docs = {k: bool(v) for k, v in self.docs.items() if k in NAK_DOCS}
         return self
 
 
@@ -746,6 +778,7 @@ class Config(BaseModel):
     forecast: ForecastConfig = Field(default_factory=ForecastConfig)
     grid_fees: GridFeeConfig = Field(default_factory=GridFeeConfig)
     grid_operator: GridOperatorConfig = Field(default_factory=GridOperatorConfig)
+    nak: NakConfig = Field(default_factory=NakConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -765,7 +798,7 @@ SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
     "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
-    "grid_operator": GridOperatorConfig,
+    "grid_operator": GridOperatorConfig, "nak": NakConfig,
 }
 
 

@@ -312,6 +312,7 @@ function Field({ f, value, onChange }) {
     nullable=${o.nullable !== false} onValue=${v => onChange(path, v)} />`;
   else if (type === "list") input = html`<input id=${id} value=${(value || []).join(", ")} placeholder=${o.placeholder || ""}
     onChange=${e => onChange(path, e.target.value.split(/[;, ]+/).filter(Boolean).map(Number).filter(n => !isNaN(n)))} />`;
+  else if (type === "date") input = html`<input id=${id} type="date" value=${value ?? ""} onChange=${e => onChange(path, e.target.value || (o.nullable ? null : ""))} />`;
   else input = html`<input id=${id} type=${type === "pw" ? "password" : "text"} value=${value ?? ""} autocomplete="off" placeholder=${o.placeholder || ""}
     onInput=${e => onChange(path, e.target.value === "" && o.nullable ? null : e.target.value)} />`;
   return html`<label class="f" for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
@@ -324,6 +325,8 @@ const SETTINGS = {
     ["name", "Name der Anlage", "text"],
     ["timezone", "Zeitzone", "text", { help: "z. B. Europe/Berlin oder Europe/Vienna – für Tages- und Monatswerte" }],
     ["max_export_w", "Einspeisegrenze", "num", { unit: "W", help: "leer = keine Grenze, 0 = Nulleinspeisung" }],
+    ["export_limit_va", "Einspeisegrenze als Scheinleistung (VA)", "bool", { help: "wenn das Netzanschlusskonzept kVA nennt: Wirkleistung = √(Grenze² − Blindleistung²) mit der Blindleistung des Netzzählers", show: d => d.max_export_w != null && d.max_export_w > 0 }],
+    ["export_pf_min", "cos φ, wenn keine Blindleistung gemessen wird", "num", { digits: 2, nullable: false, help: "sichere Annahme ohne Messung; 0,9 entspricht der maximalen Blindleistung nach Q(U) (0,436 · S)", show: d => d.export_limit_va && d.max_export_w > 0 }],
     ["max_import_w", "Bezugsgrenze (Peak Shaving)", "num", { unit: "W", help: "leer = keine Grenze; der Speicher entlädt, Verbraucher werden gedrosselt. Mehr unter Regelung → Netzentgelte" }],
     ["peak_quarter", "Bezugsgrenze als 15-Minuten-Mittelwert", "bool", { help: "wie der Netzbetreiber ab 2027 abrechnet: kurze Spitzen sind erlaubt, solange der Viertelstunden-Mittelwert unter der Grenze bleibt", show: d => d.max_import_w != null }],
     ["peak_auto_raise", "Grenze auf bisherige Monatsspitze anheben", "bool", { help: "ist die höchste Viertelstunde des Monats schon höher, spart Drosseln darunter nichts mehr", show: d => d.max_import_w != null }],
@@ -338,6 +341,7 @@ const SETTINGS = {
     ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung (Netzanschluss)"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
     ["fixed_limit_w", "Feste Gesamtgrenze", "num", { unit: "W", help: "für die Betriebsart „Feste Grenze“ und als Rückfallwert" }],
     ["failsafe_limit_w", "Grenze bei Ausfall des Netzzählers", "num", { unit: "W", help: "leer = Einspeisegrenze" }],
+    ["stop_action", "Beim Beenden des EMS", "sel", { options: [["release", "Wechselrichter freigeben"], ["failsafe", "sichere Grenze setzen (Einspeisegrenze als Erzeugungsgrenze)"]], help: "bei einer Einspeisebegrenzung laut Netzanschlusskonzept: sichere Grenze – zusammen mit Rückfallzeit 0 im Gerät bleibt sie auch ohne EMS bestehen", show: d => d.mode === "export_limit" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
     ["ramp_up_w", "Max. Anstieg je Zyklus für Speicher", "num", { unit: "W" }],
     ["deadband_w", "Totband", "num", { unit: "W" }],
@@ -351,6 +355,15 @@ const SETTINGS = {
     ["release_delay_s", "Lockerung erst nach", "num", { unit: "s", help: "strengere Stufen gelten sofort, Lockerungen erst nach dieser Zeit" }],
     ["fallback", "Wenn ein Eingang nicht lesbar ist", "sel", { options: [["hold", "letzte Stufe halten"], ["stage", "Ersatzstufe aktivieren"], ["release", "freigeben (keine Einschränkung)"]] }],
     ["check_s", "Melden, wenn Grenze überschritten länger als", "num", { unit: "s" }],
+  ] },
+  nak: { title: "Netzanschlusskonzept", fields: [
+    ["enabled", "NAK-Prüfung aktiv", "bool", { help: "zeigt das Ergebnis auch in der Regelungs-Übersicht" }],
+    ["valid_until", "Gültig bis", "date", { nullable: true }],
+    ["max_capacity_kva", "Maximalkapazität", "num", { unit: "kVA", help: "Summe der Nennleistungen aller Wechselrichter laut NAK" }],
+    ["contract_kva", "Netzwirksame Leistung (Einspeisung)", "num", { unit: "kVA / kW" }],
+    ["contract_unit", "Einheit im NAK", "sel", { options: [["kVA", "kVA (Scheinleistung)"], ["kW", "kW (Wirkleistung)"]] }],
+    ["relay_required", "NAK verlangt Abschaltung über einen Kontakt (z. B. Relais 1 des Smart Meters)", "bool", { help: "üblich bei Netzanschlusskonzepten ab Mitte 2024: Kontakt geschlossen = 0 %" }],
+    ["inverter_limit", "Einspeisebegrenzung ist zusätzlich im Wechselrichter eingestellt", "bool", { help: "mit dem Zähler des Wechselrichters (z. B. dynamische Leistungsreduzierung) – gilt auch, wenn das EMS ausfällt" }],
   ] },
   battery_control: { title: "Speicher-Regelung", fields: [
     ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
@@ -2129,7 +2142,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 
 // ---------------------------------------------------------------- Regelung: Unterseiten
 const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
-  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"], ["control-gridop", "Netzbetreiber"]];
+  ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-prices", "Strompreise"], ["control-gridfees", "Netzentgelte"], ["control-gridop", "Netzbetreiber"], ["control-nak", "Netzanschluss (NAK)"]];
 function SubTabs({ tabs, active, label }) {
   return html`<nav class="ctabs" aria-label=${label}>${tabs.map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
 }
@@ -2142,8 +2155,10 @@ const FLEX_MODE = { off: "aus", pv: "PV-Überschuss", minpv: "Min + PV", now: "S
 function Control() {
   const [s, reload] = useSettings();
   const [st] = usePoll(() => api("/api/status"), 3000);
+  const [nk] = usePoll(() => api("/api/nak"), 30000);
   if (!s) return html`<p class="muted">Lade …</p>`;
   const f = st?.flex || {}, t = st?.targets || {}, m = st?.modes || {};
+  const nkc = nk?.check, nkBad = nkc ? nkc.items.filter(i => i.state === "err" || i.state === "warn").length : 0;
   const flexDevs = (st?.devices || []).filter(d => FLEX_KIND.includes(d.kind));
   const lg = st?.logic;
   const tile = (href, label, value, sub) => html`<a class="tile link" href=${href}><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></a>`;
@@ -2155,6 +2170,7 @@ function Control() {
       ${tile("#/control-wallbox", "Wallboxen", W(flexDevs.filter(d => d.kind === "wallbox").reduce((a, d) => a + (d.values?.power || 0), 0)), `${flexDevs.filter(d => d.kind === "wallbox" && d.values?.status === 2).length} von ${flexDevs.filter(d => d.kind === "wallbox").length} laden`)}
       ${tile("#/control-loads", "Verbraucher", `${flexDevs.filter(d => d.flex?.mode && d.flex.mode !== "off").length} / ${flexDevs.length}`, "aktiv geregelt")}
       ${tile("#/control-logic", "Logik & Regeln", lg ? `${lg.blocks} Bausteine` : "–", lg ? (lg.enabled ? `${Object.keys(lg.controlled).length} Gerät(e) gesteuert` : "ausgeschaltet") : "")}
+      ${nkc?.enabled && tile("#/control-nak", "Netzanschluss (NAK)", nkBad ? `${nkBad} Punkt${nkBad > 1 ? "e" : ""} prüfen` : nkc.state === "todo" ? "Checkliste offen" : "erfüllt", "Prüfung gegen das Netzanschlusskonzept")}
       ${st?.grid_operator && tile("#/control-gridop", "Netzbetreiber", st.grid_operator.active && !st.grid_operator.active.free ? st.grid_operator.active.label : "frei", st.grid_operator.active?.limit_w != null ? `Grenze ${W(st.grid_operator.active.limit_w)}` : st.grid_operator.note || "keine Einschränkung")}
     </div>
     <div class="grid g2">${["site", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>`;
@@ -2605,8 +2621,11 @@ const GO_TEMPLATE = (n) => ({
     { label: "30 %", when: ["any", "any", "on", "any"], power_pct: 30, power_w: null, import_w: null, block_loads: false },
     { label: "60 %", when: ["any", "on", "any", "any"], power_pct: 60, power_w: null, import_w: null, block_loads: false },
     { label: "100 %", when: ["on", "any", "any", "any"], power_pct: null, power_w: null, import_w: null, block_loads: false }]
+    : n === 0 ? [{ label: "0 % (Netzbetreiber)", when: ["on"], power_pct: 0, power_w: null, import_w: null, block_loads: false }]
     : [{ label: "Begrenzung", when: ["on"], power_pct: 60, power_w: null, import_w: null, block_loads: false }],
 });
+// Smart-Meter-Relais: ein Schließer, geschlossen = Einspeisung 0 % (Wirkleistungsvorgabe 100/0)
+const GO_METER_RELAY = () => ({ ...GO_TEMPLATE(0), inputs: [{ source: "", label: "Zählerrelais", invert: false }], target: "feed_in", fallback: "hold" });
 function GridOpEditor({ d, setD, sources, devices }) {
   const inputs = d.inputs || [], stages = d.stages || [];
   const n = inputs.length;
@@ -2621,6 +2640,7 @@ function GridOpEditor({ d, setD, sources, devices }) {
     <h3>Digitale Eingänge</h3>
     ${!n && html`<div class="row small" style="margin-bottom:8px"><span class="muted">Vorlage:</span>
       <button class="small" onClick=${() => setD({ ...d, ...GO_TEMPLATE(4) })}>Rundsteuerempfänger 4 Relais (0/30/60/100 %)</button>
+      <button class="small" onClick=${() => setD({ ...d, ...GO_METER_RELAY() })}>Smart-Meter-Relais (geschlossen = 0 %)</button>
       <button class="small" onClick=${() => setD({ ...d, ...GO_TEMPLATE(1) })}>ein Kontakt</button></div>`}
     <table class="small"><thead><tr><th>Name</th><th>Quelle (EMS-Wert)</th><th>Öffner</th><th></th></tr></thead><tbody>
       ${inputs.map((x, i) => html`<tr>
@@ -2692,6 +2712,50 @@ function ControlGridOperator() {
       <${GridOpStatus} cfg=${s.grid_operator} />
       <${SettingsCard} section="grid_operator" data=${s.grid_operator} onSaved=${reload}
         extra=${(d, setD) => html`<${GridOpEditor} d=${d} setD=${setD} sources=${sources} devices=${Array.isArray(devs) ? devs : (devs?.devices || [])} />`} /></div>`}`;
+}
+
+const NAK_ICON = { ok: ["good", "erfüllt"], warn: ["warn", "prüfen"], err: ["bad", "fehlt"], todo: ["warn", "offen"], info: ["", "Hinweis"] };
+const NAK_CURVES = [
+  ["Q(U): u_a", "qu_ua", "%"], ["Q(U): u_b", "qu_ub", "%"], ["Q(U): u_c", "qu_uc", "%"], ["Q(U): u_d", "qu_ud", "%"], ["Q(U): ±Q/S", "qu_q", ""],
+  ["P(U): u_a", "pu_ua", "%"], ["P(U): u_b", "pu_ub", "%"], ["LFSM-O: Beginn", "lfsm_f", "Hz"], ["LFSM-O: Statik", "lfsm_droop", "%"], ["LFSM-O: Verzögerung", "lfsm_t", "s"]];
+function NakExtra({ d, setD, info }) {
+  const docs = d.docs || {}, curves = d.curves || {};
+  return html`
+    <h3>Kennlinien laut NAK <span class="small muted">(zur Dokumentation – eingestellt werden sie im Wechselrichter)</span></h3>
+    <div class="fields">${NAK_CURVES.map(([l, k, u]) => html`<label class="f"><span>${l}${u ? ` (${u})` : ""}</span>
+      <${DecimalInput} aria-label=${l} value=${curves[k] ?? null} onValue=${v => { const c = { ...curves }; if (v == null) delete c[k]; else c[k] = v; setD({ ...d, curves: c }); }} /></label>`)}</div>
+    <h3>Im Wechselrichter eingestellt und belegt</h3>
+    ${Object.entries(info.settings).map(([k, l]) => html`<label class="check"><input type="checkbox" checked=${!!d[k]} onChange=${e => setD({ ...d, [k]: e.target.checked })} /><span>${l}</span></label>`)}
+    <h3>Unterlagen für die Betriebserlaubnis</h3>
+    ${Object.entries(info.docs).map(([k, l]) => html`<label class="check"><input type="checkbox" checked=${!!docs[k]} onChange=${e => setD({ ...d, docs: { ...docs, [k]: e.target.checked } })} /><span>${l}</span></label>`)}
+    <label class="f" style="margin-top:10px"><span>Notizen</span><textarea rows="3" value=${d.notes || ""} onInput=${e => setD({ ...d, notes: e.target.value })}></textarea></label>`;
+}
+function ControlNak({ user }) {
+  const [info, reload] = usePoll(() => api("/api/nak"), 5000);
+  const [busy, setBusy] = useState(false);
+  const admin = user?.role === "admin";
+  const apply = async (what) => {
+    setBusy(true);
+    try { const r = await api("/api/nak/apply", { method: "POST", body: { what } }); toast("Übernommen: " + r.changed.join(", ")); reload(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const fixBtn = (it) => !admin || !it.fix ? null
+    : it.fix === "gridop" ? html`<a class="btn small" href="#/control-gridop">Netzbetreibervorgaben einrichten</a>`
+    : it.fix === "export" ? html`<button class="small" disabled=${busy} onClick=${() => apply("export")}>Einspeisegrenze laut NAK übernehmen</button>`
+    : html`<button class="small" disabled=${busy} onClick=${() => apply("failsafe")}>Sichere Grenze beim Beenden + Rückfallzeit 0</button>`;
+  const c = info?.check;
+  return html`<h1>Netzanschlusskonzept</h1><${ControlTabs} active="control-nak" />
+    <p class="muted small">Die Werte aus dem Netzanschlusskonzept (NAK) eintragen. Das EMS prüft, ob Einspeisegrenze, Abschaltung über den Kontakt des Netzbetreibers
+      und das Verhalten bei einem Ausfall dazu passen. Kennlinien und Schutzeinstellungen gehören in den Wechselrichter – sie werden hier nur als Checkliste geführt.</p>
+    ${!info ? html`<p class="muted">Lade …</p>` : html`<div class="grid">
+      <div class="card"><h2>Prüfung</h2>
+        ${info.config.contract_kva == null && html`<p class="small muted">Zuerst netzwirksame Leistung und Maximalkapazität eintragen.</p>`}
+        <table class="small nak"><tbody>${c.items.map(it => html`<tr>
+          <td style="white-space:nowrap;vertical-align:top"><span class="badge"><i class=${`dot ${NAK_ICON[it.state][0]}`}></i>${NAK_ICON[it.state][1]}</span></td>
+          <td><strong>${it.title}</strong><div>${it.text}</div>${fixBtn(it) && html`<div style="margin-top:4px">${fixBtn(it)}</div>`}</td></tr>`)}</tbody></table>
+        <p class="small muted">Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.</p></div>
+      <${SettingsCard} section="nak" data=${info.config} onSaved=${reload}
+        extra=${(d, setD) => html`<${NakExtra} d=${d} setD=${setD} info=${info} />`} /></div>`}`;
 }
 
 function ControlLogic({ user }) {
@@ -4563,7 +4627,7 @@ const PAGES = [
   ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
-  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
+  ["control-prices", "Strompreise", "€", ControlPrices, true, "control"], ["control-gridfees", "Netzentgelte", "⚖", ControlGridFees, true, "control"], ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["control-nak", "Netzanschluss (NAK)", "✓", ControlNak, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],
   ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["setup", "Einrichtung", "✦", SetupWizard, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];

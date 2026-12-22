@@ -655,6 +655,41 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {**lg.config(), "status": lg.status(), "devices": devs}
 
     # ------------------------------------------------------------------ Netzbetreibervorgaben
+    # ------------------------------------------------------------------ NAK-Prüfung
+    @app.get("/api/nak", dependencies=[Depends(viewer)])
+    def nak_status():
+        from . import nak as nakmod
+        return {"config": ems.cfg.nak.model_dump(), "check": nakmod.check(ems.cfg, ems.ctrl),
+                "docs": nakmod.DOC_LABELS, "settings": nakmod.SETTING_LABELS}
+
+    @app.post("/api/nak/apply", dependencies=[Depends(admin)])
+    async def nak_apply(body: dict):
+        """Einstellungen aus dem NAK übernehmen: export = Einspeisegrenze, failsafe = Ausfallverhalten."""
+        from . import nak as nakmod
+        what = body.get("what")
+        try:
+            if what == "export":
+                new = nakmod.apply_export(ems.cfg, ems.cfg.nak)
+                await ems.set_settings("site", new["site"])            # zuerst die Grenze, dann die Betriebsart
+                await ems.set_settings("pv_control", new["pv_control"])
+                changed = ["Einspeisegrenze", "Betriebsart Einspeisebegrenzung", "sichere Grenze beim Beenden"]
+            elif what == "failsafe":
+                await ems.set_settings("pv_control", {**ems.cfg.pv_control.model_dump(), "stop_action": "failsafe"})
+                changed = ["sichere Grenze beim Beenden"]
+                for d in list(ems.ctrl.devices):
+                    if d.can_limit_pv and d.driver.limit_revert_s():
+                        row = ems.db.get_device(d.id)
+                        cfg = dict(row["config"])
+                        cfg["options"] = {**(cfg.get("options") or {}), "revert_timeout_s": 0}
+                        await ems.update_device(d.id, cfg)
+                        changed.append(f"Rückfallzeit 0: {d.name}")
+            else:
+                raise HTTPException(400, "Unbekannte Aktion")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        ems.alerts.event("info", "NAK-Einstellungen übernommen", ", ".join(changed), notify=False)
+        return {"changed": changed}
+
     @app.get("/api/grid_operator", dependencies=[Depends(viewer)])
     def grid_operator_status():
         st = ems.ctrl.grid_status()

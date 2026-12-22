@@ -126,11 +126,41 @@ class Controller:
             except asyncio.TimeoutError:
                 pass
 
+    def failsafe_pv_w(self) -> float | None:
+        """Sichere PV-Gesamtgrenze ohne Regelung (EMS beendet, Netzzähler ausgefallen): die Einspeisegrenze als
+        Erzeugungsgrenze – so kann die Einspeisung sie auch ohne Verbrauch nicht überschreiten."""
+        pc, site = self.cfg.pv_control, self.cfg.site
+        limits = []
+        if pc.mode == "export_limit" and site.max_export_w is not None:
+            limits.append(pc.failsafe_limit_w if pc.failsafe_limit_w is not None
+                          else self.export_p_limit(site.max_export_w, measured=False))
+        gl = self.grid_limit
+        if gl and gl.get("limit_w") is not None:
+            limits.append(gl["limit_w"])
+        return min(limits) if limits else None
+
     async def stop(self) -> None:
         self._stop.set()
-        log.info("Gebe alle Vorgaben frei ...")
+        fs = self.failsafe_pv_w() if self.cfg.pv_control.stop_action == "failsafe" else None
+        ctrl = [d for d in self.devices if d.can_limit_pv] if fs is not None else []
+        if ctrl:
+            log.info("Setze sichere PV-Grenze %.0f W, gebe übrige Vorgaben frei ...", fs)
+            units = [PvUnit(d.id, d.rated_power or 0, d.pv_basis, d.pv_sp.value) for d in ctrl]
+            alloc = allocate_pv(fs, units)
+        else:
+            log.info("Gebe alle Vorgaben frei ...")
+            alloc = {}
+
+        async def finish(d):
+            if d.id in alloc and alloc[d.id] is not None:
+                await d.apply_pv_limit(alloc[d.id], 0.0, 0.0)
+                for name, sp in list(d.sp.items()):
+                    if name != "pv_limit" and sp.active:
+                        await d.apply(name, None)
+            else:
+                await d.release_all()
         async with self.lock:
-            await asyncio.gather(*(d.release_all() for d in self.devices), return_exceptions=True)
+            await asyncio.gather(*(finish(d) for d in self.devices), return_exceptions=True)
 
     async def cycle(self) -> None:
         await asyncio.gather(*(d.poll() for d in self.devices))
@@ -224,6 +254,8 @@ class Controller:
         meters = [d for d in online if d.cfg.grid_meter and d.meter_power is not None]
         configured_meters = [d for d in self.devices if d.cfg.grid_meter]
         grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
+        qs = [d.v("reactive_power") for d in meters]
+        grid_q = sum(qs) if grid is not None and qs and all(q is not None for q in qs) else None
         gens = [d for d in online if d.kind in ("inverter", "hybrid", "ems")]   # ems: Erzeugung aus einem Fremd-EMS
         # Werte ohne passendes Gerät bleiben None (keine Nullreihen in Anzeige und Aufzeichnung)
         loads = {k: sum(d.load_power for d in online if d.kind == k) if any(d.kind == k for d in online) else None
@@ -240,6 +272,7 @@ class Controller:
         soc = sum(s * w for s, w in socs) / sum(w for _, w in socs) if socs else None
         return {
             "grid_power": grid,
+            "grid_reactive_power": grid_q,
             "pv_power": pv if gens else None,
             "inverter_ac_power": ac if gens else None,
             "battery_power": batt if batts else None,
@@ -541,7 +574,7 @@ class Controller:
                                  f"({plan['next_surplus'] / 1000:.1f} kWh Überschuss erwartet)")
         if total > 0 and (self._charge_delayed(soc) or fc_delay):
             self._delay_active = True
-            limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.cfg.site.max_export_w
+            limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.export_p_limit(self.cfg.site.max_export_w)
             export_without = -grid + actual          # Einspeisung, wenn der Speicher nicht lädt
             allowed = max(0.0, export_without - limit) if limit is not None else 0.0
             note = fc_delay if fc_delay and not self._charge_delayed(soc) else f"Laden verzögert bis {bc.charge_delay_until}"
@@ -614,7 +647,7 @@ class Controller:
                              and any(d.can_limit_pv for d in self.devices))
         if (self.cfg.site.max_export_w is not None and grid is not None
                 and bc.mode != "self_consumption" and not pv_handles_export):
-            over = -(grid + (total - actual)) - self.cfg.site.max_export_w
+            over = -(grid + (total - actual)) - self.export_p_limit(self.cfg.site.max_export_w)
             if over > 0:
                 total += over
 
@@ -678,7 +711,7 @@ class Controller:
                 limits.append(pc.fixed_limit_w)
         elif pc.mode == "export_limit":
             max_export = self.external.get("export_limit_w", ext_to)
-            max_export = self.cfg.site.max_export_w if max_export is None else max_export
+            max_export = self.export_p_limit(self.cfg.site.max_export_w if max_export is None else max_export)
             grid = self.site.get("grid_power")
             if grid is None:
                 # Netzzähler ausgefallen -> sichere Grenze
@@ -715,6 +748,18 @@ class Controller:
         self.targets["pv_limit_total_w"] = round(total, 1)
         self._last_pv_total = total
         return {**release, **alloc}
+
+    def export_p_limit(self, limit: float | None, measured: bool = True) -> float | None:
+        """Einspeisegrenze als Wirkleistung. Im Scheinleistungs-Modus P = √(S² − Q²) mit der gemessenen
+        Blindleistung am Netzanschluss; ohne Messung mit dem eingestellten cos φ (sichere Seite)."""
+        site = self.cfg.site
+        if limit is None or not site.export_limit_va or limit <= 0:
+            return limit
+        q = self.site.get("grid_reactive_power") if measured else None
+        p_pf = limit * site.export_pf_min
+        if q is None:
+            return p_pf
+        return max(0.0, (limit * limit - q * q)) ** 0.5
 
     def _export_cap(self, ctrl: list[Device], batt_delta: float, max_export: float) -> float:
         """PV-Gesamtgrenze, mit der die Einspeisung am Netzanschluss max_export nicht überschreitet."""

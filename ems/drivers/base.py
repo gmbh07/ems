@@ -69,6 +69,11 @@ class Driver(ABC):
         """Steuerbefehl ausführen; params None = freigeben."""
         raise NotImplementedError(name)
 
+    def limit_revert_s(self) -> int | None:
+        """Nach wie vielen Sekunden ohne EMS der Wechselrichter eine Leistungsgrenze selbst aufhebt
+        (0 = hält sie, None = unbekannt)."""
+        return None
+
     def control_refresh_s(self, name: str) -> float:
         """Intervall, in dem ein Befehl zyklisch wiederholt werden muss (Watchdog im Gerät)."""
         return 0.0

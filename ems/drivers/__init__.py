@@ -56,7 +56,7 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
         "name": "Symo / Primo / Eco (Datamanager, SunSpec)", "vendor": "Fronius", "kind": "inverter",
         "port": 502, "unit_id": 1, "controls": ["pv_limit"], "options": {"battery_control": False},
         "params": {"revert_timeout_s": {"type": "int", "default": 300, "label": "Rückfallzeit der Vorgaben",
-                                        "help": "Sekunden; der Wechselrichter hebt Vorgaben danach selbst auf"}},
+                                        "help": "Sekunden ohne EMS, nach denen der Wechselrichter Vorgaben selbst aufhebt; 0 = Vorgabe bleibt (ausfallsicher, wenn der Wechselrichter das unterstützt)"}},
         "hint": "Datamanager-Weboberfläche → Einstellungen → Modbus: Datenausgabe über Modbus = TCP, Port 502, "
                 "SunSpec Model Type = float (int+SF geht auch), 'Wechselrichter-Steuerung über Modbus' "
                 "einschalten (für die Leistungsbegrenzung). Unit-ID = Wechselrichter-Nummer (meist 1). "
@@ -69,7 +69,7 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
             "allow_grid_charge": {"type": "bool", "label": "Speicher darf aus dem Netz laden",
                                   "help": "setzt ChaGriSet bei Ladevorgaben (z. B. günstiger Nachtstrom)"},
             "revert_timeout_s": {"type": "int", "default": 300, "label": "Rückfallzeit der Vorgaben",
-                                 "help": "Sekunden; der Wechselrichter hebt Vorgaben danach selbst auf"},
+                                 "help": "Sekunden ohne EMS, nach denen der Wechselrichter Vorgaben selbst aufhebt; 0 = Vorgabe bleibt (ausfallsicher, wenn der Wechselrichter das unterstützt)"},
         },
         "hint": "Web-Interface des Wechselrichters → Kommunikation → Modbus: 'Slave als Modbus TCP' ein, Port 502, "
                 "Zähleradresse 200, SunSpec Model Type = float, 'Wechselrichter-Steuerung' erlauben. "

@@ -645,6 +645,32 @@ Leistungsvorgaben des Netzbetreibers, die über **digitale Eingänge** kommen �
 - **Inbetriebnahme**: Unter „Status“ lässt sich jede Stufe für 5 Minuten erzwingen, um die Abregelung zu prüfen; danach gelten wieder die Eingänge.
 - **API**: `GET /api/grid_operator` (Status, Eingänge, aktive Stufe), `POST /api/grid_operator/test` `{"stage": 0, "minutes": 5}` (Admin). Einstellungen über `PUT /api/settings/grid_operator`.
 
+### Netzanschlusskonzept prüfen (Regelung → Netzanschluss (NAK))
+
+Die Werte aus dem Netzanschlusskonzept des Netzbetreibers eintragen: Gültigkeit, Maximalkapazität, netzwirksame
+Leistung (kVA oder kW), Kennlinienwerte und ob der Netzbetreiber eine Abschaltung über einen Kontakt verlangt. Das EMS
+prüft dann:
+
+* **Maximalkapazität** – Summe der Nennleistungen der eingebundenen Wechselrichter gegen den Wert im NAK; über
+  30,0 kVA ist ein zentraler NA-Schutz nötig. Ist die Maximalkapazität nicht größer als die netzwirksame Leistung,
+  braucht es keine Einspeisebegrenzung.
+* **Einspeisegrenze** – Betriebsart „Einspeisebegrenzung“ mit der Grenze laut NAK. Nennt das NAK **kVA**, regelt das
+  EMS auf Wunsch die **Scheinleistung**: Wirkleistung = √(S² − Q²) mit der Blindleistung des Netzzählers, ohne
+  Messung mit einem einstellbaren cos φ (Standard 0,9 = maximale Blindleistung nach Q(U)). Mit „Einspeisegrenze laut
+  NAK übernehmen“ werden die Einstellungen gesetzt.
+* **Ausfall des EMS** – zeigt je Wechselrichter, ob er eine Leistungsgrenze ohne EMS selbst aufhebt (SunSpec:
+  Geräteeinstellung „Rückfallzeit der Vorgaben“, 0 = Grenze bleibt). Unter PV-Begrenzung lässt sich einstellen, dass
+  das EMS beim Beenden die sichere Grenze setzt statt freizugeben. Empfohlen bleibt, die Einspeisebegrenzung zusätzlich
+  im Wechselrichter mit dessen Zähler einzustellen – das wird hier bestätigt.
+* **Ausfall des Netzzählers** – die Ersatzgrenze darf nicht über der netzwirksamen Leistung liegen.
+* **Abschaltung durch den Netzbetreiber** – unter Regelung → Netzbetreiber gibt es die Vorlage
+  „Smart-Meter-Relais (geschlossen = 0 %)“: ein potenzialfreier Kontakt im Zähler senkt die Einspeisung am
+  Netzanschluss auf 0 (netzneutraler Betrieb, der Eigenverbrauch bleibt versorgt).
+* **Kennlinien, Schutz und Unterlagen** – Q(U), P(U), LFSM-O und die Schutzeinstellungen stellt der Errichter im
+  Wechselrichter ein; das EMS führt sie als Checkliste, ebenso die Unterlagen für die Betriebserlaubnis.
+
+Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.
+
 ### Vergleich & Analyse (Energie → Vergleich & Analyse)
 
 **Zeiträume vergleichen** – nebeneinander mit Balken und Änderung gegenüber der ersten Spalte: PV-Erzeugung,

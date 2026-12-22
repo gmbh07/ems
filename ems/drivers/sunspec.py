@@ -59,10 +59,15 @@ class SunSpecDriver(Driver):
         self.unit_id = unit_id
         self.models: dict[int, tuple[int, int]] = {}  # id -> (Startadresse der Daten, Länge)
         self.base: int | None = None
-        self.revert_s = int(self.options.get("revert_timeout_s") or 300)  # Gerät hebt Vorgabe nach x s selbst auf
+        rv = self.options.get("revert_timeout_s")
+        # Gerät hebt Vorgabe nach x s selbst auf; 0 = Vorgabe bleibt bis zur nächsten (ausfallsicher)
+        self.revert_s = 300 if rv in (None, "") else max(0, min(65535, int(rv)))
         self.storage_wcha_max: float | None = None
         self._storage_sf: dict[str, int] = {}
         self._limit_sf: int = 0
+
+    def limit_revert_s(self) -> int | None:
+        return self.revert_s
 
     async def setup(self):
         bases = [self.options["base"]] if "base" in self.options else [40000, 0, 50000]
