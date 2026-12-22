@@ -187,6 +187,13 @@ def plant_docs(db) -> list[dict]:
     return rows
 
 
+def reinterpret(db, did: int, kind: str, meta: dict) -> None:
+    """Schon abgelegtes Dokument nach erneutem Lesen neu einordnen (Datei bleibt unverändert)."""
+    ensure_schema(db)
+    db.execute("UPDATE documents SET kind=?, number=?, title=?, issued=?, info=? WHERE id=?",
+               (kind, meta.get("number"), meta.get("title"), meta.get("issued"), json.dumps(meta.get("info") or {}), did))
+
+
 def set_info(db, did: int, info: dict) -> None:
     ensure_schema(db)
     db.execute("UPDATE documents SET info=? WHERE id=?", (json.dumps(info), did))

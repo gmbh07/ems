@@ -2929,7 +2929,7 @@ function NakDocuments({ info, onDone }) {
     const f = ev.target.files?.[0]; ev.target.value = ""; if (!f) return;
     setBusy("Lese NAK …");
     try { const r = await uploadDoc(f, { kind: "nak" }); setRes(r); onDone();
-      toast(r.duplicate ? "Dieses NAK liegt schon im Archiv" : r.applied?.changed?.length ? `${r.applied.changed.length} Werte übernommen` : "NAK abgelegt"); }
+      toast(r.duplicate ? "Dieses NAK liegt schon im Archiv" : r.applied?.changed?.length ? `${r.applied.changed.length} ${r.applied.changed.length === 1 ? "Wert" : "Werte"} übernommen` : "NAK abgelegt"); }
     catch (e) { toast(e.message, true); } finally { setBusy(null); }
   };
   const addDocs = async (ev) => {
@@ -2951,12 +2951,13 @@ function NakDocuments({ info, onDone }) {
   return html`<div class="card"><h2>Netzanschlusskonzept und Unterlagen</h2>
     <h3 style="margin-top:0">NAK einlesen</h3>
     <p class="small muted">Das NAK als PDF auswählen: Gültigkeit, Maximalkapazität, netzwirksame Leistung und die Regelkennlinien Q(U), P(U) werden aus dem Text gelesen und unten eingetragen,
-      das PDF wandert ins Belegarchiv (Gruppe „Anlage & Netzanschluss“). Werte, die im PDF nur als Bild stehen (oft LFSM-O und Schutz), oder eingescannte NAKs bitte von Hand ergänzen.
+      das PDF wandert ins Belegarchiv (Gruppe „Anlage & Netzanschluss“). Werte, die im PDF nur als Bild stehen (oft LFSM-O und Schutz), bitte von Hand ergänzen. Eingescannte NAKs werden per Texterkennung gelesen (dauert einige Sekunden) – diese Werte bitte mit dem Papier vergleichen.
       Ein NAK, das älter ist als das eingetragene, wird nur abgelegt.</p>
     <label class="btn primary" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" style="display:none" disabled=${!!busy} onChange=${readNak} />${busy || "NAK (PDF) einlesen …"}</label>
     ${res && !res.duplicate && html`<div class="small" style="margin-top:8px">
       ${res.found?.length ? html`<div>Gelesen: ${Object.keys(NAK_FIELD_LABELS).filter(k => res.found.includes(k) && k !== "contract_unit").map(k => `${NAK_FIELD_LABELS[k]} ${fmtV(k, res.values?.[k] ?? res.curves?.[k])}`).join(" · ")}</div>`
-        : html`<div style="color:var(--critical-text)">Keine Werte im Text gefunden (eingescannt?) – das PDF ist abgelegt, Werte bitte von Hand eintragen.</div>`}
+        : html`<div style="color:var(--critical-text)">${res.ocr === "unavailable" ? "Das PDF ist eingescannt, aber die Texterkennung ist auf diesem Server nicht installiert. Bitte ein Update ausführen (System → Update) und das PDF danach erneut einlesen." : "Keine Werte im Text gefunden – das PDF ist abgelegt, Werte bitte von Hand eintragen."}</div>`}
+      ${res.ocr === "used" && res.found?.length > 0 && html`<div>⚠ Eingescanntes PDF, per Texterkennung gelesen – bitte die Werte mit dem Dokument vergleichen.</div>`}
       ${res.applied?.skipped ? html`<div class="muted">${res.applied.skipped}</div>` : res.applied ? html`<div>${res.applied.changed.length ? `Übernommen: ${res.applied.changed.map(k => NAK_FIELD_LABELS[k] || k).join(", ")}` : "Alle Werte waren schon so eingetragen."}</div>` : ""}
       ${res.missing?.length > 0 && html`<div class="muted">Nicht im Text: ${res.missing.map(k => NAK_FIELD_LABELS[k] || k).join(", ")}</div>`}</div>`}
     <h3>Unterlage oder Prüfprotokoll ablegen</h3>
@@ -3023,6 +3024,7 @@ function NakOperator({ onDone }) {
     for (const [i, f] of files.entries()) {
       setBusy(`Lese ${i + 1} von ${files.length} …`);
       try { const r = await uploadDoc(f, { kind: "operator" });
+        if (r.kind === "nak") { toast(`${f.name}: Netzanschlusskonzept${r.duplicate ? " – schon im Archiv" : r.found?.length ? ` gelesen${r.ocr === "used" ? " (Texterkennung – bitte Werte prüfen)" : ""}${r.applied?.changed?.length ? ` · ${r.applied.changed.map(k => NAK_FIELD_LABELS[k] || k).join(", ")} übernommen` : ""}` : " abgelegt, keine Werte gefunden"}`); continue; }
         toast(`${f.name}: ${r.duplicate ? "schon im Archiv, neu ausgewertet" : "erkannt als " + (r.title || r.doc_type)}${r.changed?.length ? " · übernommen: " + r.changed.join(", ") : ""}`); }
       catch (e) { toast(`${f.name}: ${e.message}`, true); }
     }

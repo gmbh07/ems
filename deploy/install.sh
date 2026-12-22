@@ -106,6 +106,9 @@ install_packages() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq python3 python3-venv python3-pip git rsync curl whiptail ca-certificates >/dev/null
+  # Texterkennung für eingescannte Unterlagen (NAK) – ohne sie läuft das EMS trotzdem
+  apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-deu poppler-utils >/dev/null 2>&1 \
+    || echo "Hinweis: Texterkennung (tesseract-ocr, poppler-utils) konnte nicht installiert werden"
   msg_ok "Systempakete installiert"
 }
 

@@ -727,9 +727,10 @@ Alle Unterlagen liegen im Belegarchiv; die ausgewerteten Werte bleiben nur in de
 
 Die Karte „Netzanschlusskonzept und Unterlagen“ liest das NAK als PDF: Gültigkeit, Maximalkapazität, netzwirksame
 Leistung (kVA oder kW), Q(U) (u_a–u_d, Q/S) und P(U) (u_a, u_b) – bei einem NAK für eine Ladeeinrichtung die
-Ladeleistung – werden aus dem Text gelesen und eingetragen; das PDF kommt ins Belegarchiv. Gelesen wird nur Text:
-Tabellen, die als Bild im PDF stehen (oft LFSM-O und Schutz), und eingescannte NAKs werden abgelegt, die Werte aber
-von Hand ergänzt. Ein NAK, das früher abläuft als das eingetragene, wird nur abgelegt. Name, Adresse, Zählpunkt und
+Ladeleistung – werden aus dem Text gelesen und eingetragen; das PDF kommt ins Belegarchiv. **Eingescannte NAKs**
+liest eine lokale Texterkennung (`tesseract`, `pdftoppm`; der Installer und jedes Update bringen sie mit) – diese Werte
+bitte mit dem Dokument vergleichen. Wurde ein NAK früher ohne Werte abgelegt, einfach dieselbe Datei noch einmal
+einlesen. Tabellen, die in einem Text-PDF als Bild stehen (oft LFSM-O und Schutz), werden von Hand ergänzt. Ein NAK, das früher abläuft als das eingetragene, wird nur abgelegt. Name, Adresse, Zählpunkt und
 ähnliche Angaben werden nicht übernommen. Das NAK wird auch erkannt, wenn es unter Belege eingelesen wird.
 
 Daneben werden Anlagenunterlagen abgelegt – Prüfprotokolle des Errichters, Prüfbericht Netzentkupplungsschutz bzw.

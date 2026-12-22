@@ -108,3 +108,67 @@ async def test_api_nak_upload_apply_and_plant_docs(client, monkeypatch):  # noqa
     import zipfile
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
     assert any(n.endswith(".jpg") for n in names)
+
+
+# Wortlaut wie nach der Texterkennung eines eingescannten NAK (erfundene Werte)
+SCAN = """Ticket: X_0002_0002
+Anlagenart: E-Ladestation
+Netzanschlusskonzept
+
+31. März 2025
+
+Für die Errichtung einer Ladeeinrichtung für Elektrofahrzeuge mit einer max. Leistung von 7,40 kW
+Die Netzprüfung (Zusage) ist ab Ausstellungsdatum für 11 Monate gültig.
+Notwendigkeit der externen Ansteuerung für Ladeeinrichtungen > 3,68 kVA hingewiesen. bis zum 31. Dezember 2024
+"""
+
+
+def test_parse_scanned_ev_nak():
+    r = nakpdf.parse(SCAN)
+    assert nakpdf.is_nak(SCAN) and r["issued"] == "2025-03-31" and r["number"] == "X_0002_0002"
+    assert r["values"] == {"ev_max_kw": 7.4, "valid_until": "2026-02-28"} and r["missing"] == []
+
+
+async def test_scanned_nak_via_ocr(client, monkeypatch):  # noqa: F811
+    from ems import ocr
+    monkeypatch.setattr(estmk, "pdf_text", lambda data: "")
+    monkeypatch.setattr(eginvoice, "pdf_text", lambda data: "")
+    monkeypatch.setattr(ocr, "available", lambda: False)
+    hp = {**H, "Content-Type": "application/pdf", "X-Filename": "scan.pdf"}
+    a = (await client.post("/api/documents?kind=nak", content=b"%PDF-scan1", headers=hp)).json()
+    assert a["ocr"] == "unavailable" and a["found"] == [] and a["id"]
+    e = await client.post("/api/documents", content=b"%PDF-scan2", headers=hp)
+    assert e.status_code == 422 and "eingescannt" in e.json()["detail"]
+    # Texterkennung vorhanden: dieselbe Datei erneut einlesen ergänzt den Archiveintrag
+    monkeypatch.setattr(ocr, "available", lambda: True)
+    monkeypatch.setattr(ocr, "pdf_text", lambda data: SCAN if data != b"%PDF-foto" else "Urlaubsfoto")
+    b = (await client.post("/api/documents?kind=nak", content=b"%PDF-scan1", headers=hp)).json()
+    assert b["id"] == a["id"] and b["reread"] and b["ocr"] == "used" and b["applied"]["changed"] == ["ev_max_kw"]
+    assert (await client.get("/api/nak")).json()["config"]["ev_max_kw"] == 7.4
+    c = (await client.post("/api/documents?kind=nak", content=b"%PDF-scan1", headers=hp)).json()
+    assert c["duplicate"]
+    docs = (await client.get("/api/documents")).json()
+    assert [d["title"] for d in docs] == ["Netzanschlusskonzept Ladeeinrichtung"]
+    e = await client.post("/api/documents", content=b"%PDF-foto", headers=hp)
+    assert e.status_code == 422
+
+
+def test_ocr_reads_real_scan():
+    """Durchlauf mit den Systemprogrammen (übersprungen, wenn sie fehlen)."""
+    import io
+
+    import pytest
+
+    from ems import ocr
+    pil = pytest.importorskip("PIL.Image")
+    if not ocr.available():
+        pytest.skip("tesseract/pdftoppm nicht installiert")
+    from PIL import ImageDraw, ImageFont
+    img = pil.new("RGB", (1240, 600), "white")
+    ImageDraw.Draw(img).text((80, 150), "Netzanschlusskonzept\nLadeeinrichtung max. Leistung von 11,00 kW", "black",
+                             font=ImageFont.load_default(40))
+    buf = io.BytesIO()
+    img.save(buf, "PDF", resolution=150)
+    r = nakpdf.parse(ocr.pdf_text(buf.getvalue()))
+    assert r["values"]["ev_max_kw"] == 11.0
+    assert ocr.pdf_text(b"%PDF-kaputt") == ""

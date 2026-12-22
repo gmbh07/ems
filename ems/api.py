@@ -1348,9 +1348,18 @@ def create_app(ems: EmsApp) -> FastAPI:
         if oemag.is_oemag(plain):
             st = oemag.parse(plain)
             return "oemag", st
-        from . import nakpdf
+        from . import nakpdf, ocr
         if nakpdf.is_nak(text) or nakpdf.is_nak(plain):
             return "nak", _nak_parse(text, plain)
+        if ocr.is_scan(plain) and ocr.is_scan(text):         # eingescannt: nur NAKs per Texterkennung
+            if not ocr.available():
+                raise ValueError("Das PDF ist eingescannt, und die Texterkennung ist nicht installiert "
+                                 "(Pakete tesseract-ocr, tesseract-ocr-deu, poppler-utils)")
+            scan = ocr.pdf_text(data)
+            if nakpdf.is_nak(scan):
+                return "nak", {**_nak_parse(scan, scan), "ocr": "used"}
+            raise ValueError("Das PDF ist eingescannt und wurde nicht als Netzanschlusskonzept erkannt – Rechnungen "
+                             "bitte als Original-PDF einlesen")
         try:
             from .eginvoice import parse_invoices
             return "eeg", {"items": parse_invoices(plain)}
@@ -1377,7 +1386,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"number": st.get("number"), "title": "Netzanschlusskonzept" + (" Ladeeinrichtung" if ev else ""),
                 "period_from": None, "period_to": None, "issued": st.get("issued"), "total_eur": None,
                 "info": {"doc_type": "nak", "valid_until": st["values"].get("valid_until"),
-                         "values": st["values"], "curves": st["curves"], "missing": st["missing"]}}
+                         "values": st["values"], "curves": st["curves"], "missing": st["missing"],
+                         "ocr": st.get("ocr") == "used"}}
 
     async def _nak_apply(st: dict) -> dict:
         """Gelesene NAK-Werte übernehmen – nicht, wenn das NAK älter ist als das eingetragene."""
@@ -1441,10 +1451,11 @@ def create_app(ems: EmsApp) -> FastAPI:
         await ems.set_settings("envelope", env)
         return [f"Hüllkurve Nahbereich {area_id}"]
 
-    async def _operator_doc(data: bytes, name: str, title: str | None, issued: str | None) -> dict:
-        """Unterlage des Netzbetreibers erkennen (Anschlussregeln, Hüllkurvenkonzept, Formular), auswerten, ablegen."""
+    async def _operator_doc(data: bytes, name: str, title: str | None, issued: str | None) -> dict | None:
+        """Unterlage des Netzbetreibers erkennen (Anschlussregeln, Hüllkurvenkonzept, Formular), auswerten, ablegen.
+        None: Es ist ein Netzanschlusskonzept und wird als solches eingelesen."""
         import asyncio
-        from . import documents as docs, forms, gridrules
+        from . import documents as docs, forms, gridrules, nakpdf, ocr
         from .eginvoice import pdf_text as _plain
         pdf = data.startswith(b"%PDF")
         try:
@@ -1471,6 +1482,9 @@ def create_app(ems: EmsApp) -> FastAPI:
         elif await asyncio.to_thread(forms.is_form, data):
             dt = "form"
         else:
+            if pdf and (nakpdf.is_nak(text) or
+                        ocr.is_scan(text) and nakpdf.is_nak(await asyncio.to_thread(ocr.pdf_text, data))):
+                return None
             dt = "other"
         dup = await db.run(docs.by_sha, db, docs.sha(data))
         nice = re.sub(r"\s+", " ", re.sub(r"[-_]+", " ", name.rsplit(".", 1)[0])).strip()
@@ -1595,7 +1609,10 @@ def create_app(ems: EmsApp) -> FastAPI:
         if kind == "operator":
             if not mime or mime[1] not in (".pdf", ".xlsx"):
                 raise HTTPException(400, "Bitte eine PDF- oder Excel-Datei (.xlsx) senden")
-            return await _operator_doc(data, name, title, issued)
+            res = await _operator_doc(data, name, title, issued)
+            if res is not None:
+                return res
+            kind = "nak"                                     # NAK bei den Netzbetreiber-Unterlagen eingelesen
         if kind == "plant":
             if not mime or mime[1] == ".xlsx":
                 raise HTTPException(400, "Bitte eine PDF-, JPG- oder PNG-Datei senden")
@@ -1604,9 +1621,14 @@ def create_app(ems: EmsApp) -> FastAPI:
         if doc_type is not None and doc_type not in docs.DOC_TYPES:
             raise HTTPException(400, "Unbekannte Art der Unterlage")
         dup = await db.run(docs.by_sha, db, docs.sha(data))
-        if dup:
-            return {"duplicate": True, "id": dup["id"], "kind": dup["kind"], "number": dup["number"],
-                    "period_from": dup["period_from"], "period_to": dup["period_to"], "title": dup["title"]}
+        dup_res = dup and {"duplicate": True, "id": dup["id"], "kind": dup["kind"], "number": dup["number"],
+                           "period_from": dup["period_from"], "period_to": dup["period_to"], "title": dup["title"]}
+        # NAK, das früher ohne Werte abgelegt wurde (z. B. eingescannt): noch einmal lesen
+        old_info = json.loads(dup["info"] or "{}") if dup else {}
+        reread = bool(dup) and kind != "plant" and not old_info.get("values") and (
+            dup["kind"] == "nak" or dup["kind"] == "plant" and old_info.get("doc_type") in ("nak", "other"))
+        if dup and not reread:
+            return dup_res
         if kind == "plant":
             dt = doc_type or "other"
             meta = {"number": None, "title": (title or "").strip() or docs.DOC_TYPES[dt], "period_from": None,
@@ -1615,16 +1637,24 @@ def create_app(ems: EmsApp) -> FastAPI:
             return {"kind": "plant", "id": did, "title": meta["title"], "doc_type": dt, "issued": issued}
         try:
             if kind == "nak":
-                from . import estmk
+                from . import estmk, ocr
                 from .eginvoice import pdf_text as _plain
                 try:
                     t1, t2 = await asyncio.to_thread(lambda: (estmk.pdf_text(data), _plain(data)))
                 except Exception:
                     t1 = t2 = ""
-                kind, st = "nak", _nak_parse(t1, t2)
+                state = None
+                if ocr.is_scan(t1) and ocr.is_scan(t2):      # eingescannt: Texterkennung
+                    state = "used" if ocr.available() else "unavailable"
+                    t1 = t2 = await asyncio.to_thread(ocr.pdf_text, data)
+                kind, st = "nak", {**_nak_parse(t1, t2), "ocr": state}
             else:
                 kind, st = await asyncio.to_thread(_doc_text, data)
+                if dup and kind != "nak":
+                    return dup_res
         except (ValueError, RuntimeError) as e:
+            if dup:
+                return dup_res
             raise HTTPException(422, str(e))
         except Exception:
             raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
@@ -1637,7 +1667,7 @@ def create_app(ems: EmsApp) -> FastAPI:
                 meta["title"] = title.strip()
             if doc_type:
                 meta["info"]["doc_type"] = doc_type
-            out["found"], out["missing"] = st["found"], st["missing"]
+            out["found"], out["missing"], out["ocr"] = st["found"], st["missing"], st.get("ocr")
             out["values"], out["curves"] = st["values"], st["curves"]
             if apply and st["found"]:
                 out["applied"] = await _nak_apply(st)
@@ -1663,7 +1693,11 @@ def create_app(ems: EmsApp) -> FastAPI:
             meta = _oemag_meta(st)
             if apply:
                 out["applied"] = {"new": await db.run(oemag.store, db, st)}
-        did, replaced = await db.run(docs.add, db, data, kind, meta, name)
+        if dup:                                              # erneut gelesen: Eintrag im Archiv ergänzen
+            if st.get("found"):
+                await db.run(docs.reinterpret, db, dup["id"], kind, meta)
+            out["reread"] = True
+        did, replaced = (dup["id"], False) if dup else await db.run(docs.add, db, data, kind, meta, name)
         return {**out, "id": did, "replaced": replaced, **{k: v for k, v in meta.items() if k != "info"},
                 "info": meta["info"]}
 

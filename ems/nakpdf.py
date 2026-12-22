@@ -1,11 +1,12 @@
 """Netzanschlusskonzept (PDF) lesen: Leistungen, Gültigkeit und Regelkennlinien aus dem Text.
 
-Gelesen wird nur, was als Text im PDF steht. Tabellen, die als Bild eingebettet sind (bei manchen Netzbetreibern
-LFSM-O und die Schutzeinstellungen), und eingescannte Dokumente lassen sich so nicht auswerten – dann bleibt das
-Eintragen von Hand. Persönliche Angaben (Name, Adresse, Zählpunkt …) werden nicht übernommen.
+Ausgewertet wird Text – aus dem PDF selbst oder bei eingescannten Dokumenten aus der Texterkennung (ems.ocr).
+Tabellen, die in einem Text-PDF als Bild eingebettet sind (bei manchen Netzbetreibern LFSM-O und die
+Schutzeinstellungen), bleiben von Hand einzutragen. Persönliche Angaben (Name, Adresse, Zählpunkt …) werden nicht übernommen.
 """
 from __future__ import annotations
 
+import calendar
 import re
 
 _NUM = r"[-+]?\d+(?:[.,]\d+)?"
@@ -14,6 +15,16 @@ _NUM = r"[-+]?\d+(?:[.,]\d+)?"
 def _f(s: str) -> float:
     return float(s.replace(".", "").replace(",", ".")) if re.fullmatch(r"[-+]?\d{1,3}(\.\d{3})+(,\d+)?", s) \
         else float(s.replace(",", "."))
+
+
+MONTHS = {"jänner": 1, "januar": 1, "februar": 2, "feber": 2, "märz": 3, "april": 4, "mai": 5, "juni": 6, "juli": 7,
+          "august": 8, "september": 9, "oktober": 10, "november": 11, "dezember": 12}
+
+
+def _add_months(iso: str, n: int) -> str:
+    y, m, d = map(int, iso.split("-"))
+    y, m = y + (m - 1 + n) // 12, (m - 1 + n) % 12 + 1
+    return f"{y:04d}-{m:02d}-{min(d, calendar.monthrange(y, m)[1]):02d}"
 
 
 def _date(d: str, m: str, y: str) -> str:
@@ -77,7 +88,9 @@ def parse(text: str) -> dict:
         if m:
             curves["lfsm_droop"] = _f(m.group(1))
     # Ladeeinrichtung (eigenes NAK für eine Wallbox)
-    m = re.search(r"(?:Ladeeinrichtung|Ladestation|Ladepunkt)[^.]{0,120}?(?:max(?:imal)?\.?\s*)?(" + _NUM + r")\s*kW", one, re.I)
+    m = re.search(r"(?:Ladeeinrichtung|Ladestation|Ladepunkt)[^.]{0,120}?max(?:imale[nr]?|\.)?\s*(?:Lade)?leistung\s*"
+                  r"(?:von|:)?\s*(" + _NUM + r")\s*kW\b", one, re.I) or \
+        re.search(r"(?:Ladeeinrichtung|Ladestation|Ladepunkt)[^.]{0,120}?(?:max(?:imal)?\.?\s*)?(" + _NUM + r")\s*kW", one, re.I)
     if m:
         vals["ev_max_kw"] = _f(m.group(1))
     curves = {k: v for k, v in curves.items() if v is not None}
@@ -86,6 +99,14 @@ def parse(text: str) -> dict:
     m = re.search(r"Datum:?\s*(\d{1,2})\.(\d{1,2})\.(\d{4})", one)
     if m:
         issued = _date(*m.groups())
+    if not issued:                          # „1. März 2024“ (erstes Datum nach der Überschrift)
+        i = max(one.lower().find("netzanschlusskonzept"), 0)
+        m = re.search(r"\b(\d{1,2})\.\s*(" + "|".join(MONTHS) + r")\s+(\d{4})\b", one[i:i + 400], re.I)
+        if m:
+            issued = _date(m.group(1), MONTHS[m.group(2).lower()], m.group(3))
+    m = re.search(r"ab\s+Ausstellungsdatum\s+(?:für\s+)?(\d{1,2})\s+Monate", one, re.I)
+    if m and issued and "valid_until" not in vals:
+        vals["valid_until"] = _add_months(issued, int(m.group(1)))
     m = re.search(r"\bTicket:?\s*([A-Z0-9_\-/]{4,40})", one)
     number = m.group(1) if m else None
     want = ["valid_until", "max_capacity_kva", "contract_kva"]
