@@ -348,7 +348,7 @@ async def fetch_price(src: PriceSource, client: httpx.AsyncClient | None = None,
 # ---------------------------------------------------------------------- Dienst
 class PriceService:
     def __init__(self, db, cfg_getter, tz_getter):
-        self.grid_fn = None              # ts → Netzentgelte + Abgaben je kWh brutto (Regelung → Netzentgelte)
+        self.grid_fn = None              # ts → Netzentgelte + Abgaben je kWh brutto (Wirtschaftlichkeit → Netzentgelte)
         self.db = db
         self._cfg = cfg_getter          # -> PriceConfig (immer aktuell aus den Einstellungen)
         self._tz = tz_getter            # -> Zeitzone der Anlage

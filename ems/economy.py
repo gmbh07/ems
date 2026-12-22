@@ -127,7 +127,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
     Einspeisung – absichtlich unabhängig von „Strompreise“: der passende Tarif, ohne Tarif 0 ct. Ein per Hand
     eingetragener tatsächlich ausbezahlter Monatswert ersetzt den Rechenwert.
     fn.missing sammelt Lücken (Monat → Text) für Hinweise.
-    grid(ts) liefert Netzentgelte + Abgaben je kWh brutto (Regelung → Netzentgelte) für Tarife mit „automatisch“;
+    grid(ts) liefert Netzentgelte + Abgaben je kWh brutto (Wirtschaftlichkeit → Netzentgelte) für Tarife mit „automatisch“;
     price_grid(ts) den Anteil, den die Preise unter „Strompreise“ schon automatisch enthalten."""
     tz = ZoneInfo(tz_name)
     data = data or {"market": [], "spot": {}, "url": {}}
@@ -196,7 +196,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
         if key == "grid_import" and p.grid_auto and p.kind != "prices":
             g = grid(t) if grid else None
             if g is None:
-                missing.setdefault(d.strftime("%Y-%m"), "Netzentgelte automatisch: Netzbereich unter Regelung → "
+                missing.setdefault(d.strftime("%Y-%m"), "Netzentgelte automatisch: Netzbereich unter Wirtschaftlichkeit → "
                                                         "Netzentgelte einrichten")
             v += g or 0.0
         return v
@@ -217,7 +217,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
 def import_parts(cfg: EconomyConfig, price, gridfees, now: float, today: date) -> dict | None:
     """Aktueller Bezugspreis aufgeteilt in Energiepreis (Arbeitspreis des Lieferanten) und Netzentgelte + Abgaben.
     Bei „automatisch“ kommen die Netzentgelte dazu; sonst gilt der Tarif als Gesamtpreis und der Energiepreis ist
-    der Rest nach den Netzentgelten laut Regelung → Netzentgelte."""
+    der Rest nach den Netzentgelten laut Wirtschaftlichkeit → Netzentgelte."""
     parts = None
     if gridfees is not None:
         try:

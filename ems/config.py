@@ -529,7 +529,7 @@ class PriceSource(BaseModel):
     unit: Literal["ct_kwh", "eur_kwh", "eur_mwh"] = "ct_kwh"
     factor: float = 1.0                  # z. B. 1.2 für 20 % USt., wenn die Quelle netto angibt
     add_ct: float = 0.0                  # Aufschlag ct/kWh (z. B. Netzentgelte, Abgaben, Händleraufschlag)
-    grid_auto: bool = False              # Bezug: Netzentgelte + Abgaben je kWh automatisch (Regelung → Netzentgelte)
+    grid_auto: bool = False              # Bezug: Netzentgelte + Abgaben je kWh automatisch (Wirtschaftlichkeit → Netzentgelte)
     market: Literal["awattar_at", "awattar_de"] = "awattar_at"   # nur source = spot
     # Auswahl aus mehreren Preisen auf einer Seite („Preis auswählen“): Tarifname, Umgebungstext, Position
     pick_heading: str | None = None
@@ -682,7 +682,7 @@ class EnergyCommunity(BaseModel):
     export_fee_ct: float = Field(0.0, ge=0, le=50)          # Servicegebühr je eingespeister kWh
     vat_pct: float = Field(0.0, ge=0, le=30)                # USt. auf Bezug und Gebühren (BEG meist 20 %, EEG oft 0)
     export_vat_pct: float = Field(0.0, ge=0, le=30)         # USt. auf die Einspeisevergütung (z. B. 13 % pauschaliert, § 22 UStG)
-    # Ersparnis Netzentgelte je bezogener kWh brutto; leer/0 = automatisch aus Regelung → Netzentgelte
+    # Ersparnis Netzentgelte je bezogener kWh brutto; leer/0 = automatisch aus Wirtschaftlichkeit → Netzentgelte
     grid_saving_ct: float | None = Field(None, ge=0, le=100)
     # Bereich der gemeinsamen Energienutzung für die Netzentgelt-Reduktion; auto = aus der Art (EEG lokal/regional)
     grid_scope: Literal["auto", "local", "regional", "site", "none"] = "auto"
