@@ -2741,8 +2741,77 @@ function NakExtra({ d, setD, info }) {
     <h3>Im Wechselrichter eingestellt und belegt</h3>
     ${Object.entries(info.settings).map(([k, l]) => html`<label class="check"><input type="checkbox" checked=${!!d[k]} onChange=${e => setD({ ...d, [k]: e.target.checked })} /><span>${l}</span></label>`)}
     <h3>Unterlagen für die Betriebserlaubnis</h3>
-    ${Object.entries(info.docs).map(([k, l]) => html`<label class="check"><input type="checkbox" checked=${!!docs[k]} onChange=${e => setD({ ...d, docs: { ...docs, [k]: e.target.checked } })} /><span>${l}</span></label>`)}
+    ${Object.entries(info.docs).map(([k, l]) => { const a = (info.documents || []).find(x => x.doc_type === k);
+      return html`<label class="check"><input type="checkbox" checked=${!!docs[k] || !!a} disabled=${!!a} onChange=${e => setD({ ...d, docs: { ...docs, [k]: e.target.checked } })} /><span>${l}
+        ${a ? html` – <a href=${`/api/documents/${a.id}/file`} target="_blank" rel="noopener">im Archiv</a>` : (info.archived || []).includes(k) ? " – im Archiv" : ""}</span></label>`; })}
     <label class="f" style="margin-top:10px"><span>Notizen</span><textarea rows="3" value=${d.notes || ""} onInput=${e => setD({ ...d, notes: e.target.value })}></textarea></label>`;
+}
+const NAK_FIELD_LABELS = { valid_until: "gültig bis", max_capacity_kva: "Maximalkapazität", contract_kva: "netzwirksame Leistung", contract_unit: "Einheit",
+  ev_max_kw: "Ladeleistung", qu_ua: "Q(U) u_a", qu_ub: "Q(U) u_b", qu_uc: "Q(U) u_c", qu_ud: "Q(U) u_d", qu_q: "Q(U) Q/S", pu_ua: "P(U) u_a", pu_ub: "P(U) u_b",
+  lfsm_f: "LFSM-O Beginn", lfsm_droop: "LFSM-O Statik" };
+async function uploadDoc(file, params) {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== "")).toString();
+  const r = await fetch(`/api/documents?${qs}`, { method: "POST", body: file, credentials: "same-origin",
+    headers: { "Content-Type": file.type || "application/octet-stream", "X-Requested-With": "ems", "X-Filename": encodeURIComponent(file.name) } });
+  const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+function NakDocuments({ info, onDone }) {
+  const [busy, setBusy] = useState(null);
+  const [res, setRes] = useState(null);
+  const [type, setType] = useState("test_report");
+  const [title, setTitle] = useState("");
+  const [issued, setIssued] = useState("");
+  const dd = (x) => x ? x.split("-").reverse().join(".") : "–";
+  const readNak = async (ev) => {
+    const f = ev.target.files?.[0]; ev.target.value = ""; if (!f) return;
+    setBusy("Lese NAK …");
+    try { const r = await uploadDoc(f, { kind: "nak" }); setRes(r); onDone();
+      toast(r.duplicate ? "Dieses NAK liegt schon im Archiv" : r.applied?.changed?.length ? `${r.applied.changed.length} Werte übernommen` : "NAK abgelegt"); }
+    catch (e) { toast(e.message, true); } finally { setBusy(null); }
+  };
+  const addDocs = async (ev) => {
+    const files = [...(ev.target.files || [])]; ev.target.value = ""; if (!files.length) return;
+    let ok = 0;
+    for (const [i, f] of files.entries()) {
+      setBusy(`Lege ab ${i + 1} von ${files.length} …`);
+      try { const r = await uploadDoc(f, { kind: "plant", doc_type: type, title: files.length === 1 ? title : "", issued }); if (!r.duplicate) ok++; else toast(`${f.name}: schon im Archiv`); }
+      catch (e) { toast(`${f.name}: ${e.message}`, true); }
+    }
+    setBusy(null); setTitle(""); onDone(); if (ok) toast(`${ok} Unterlage${ok > 1 ? "n" : ""} abgelegt`);
+  };
+  const retype = async (d, doc_type) => { try { await api(`/api/documents/${d.id}`, { method: "PATCH", body: { doc_type } }); onDone(); } catch (e) { toast(e.message, true); } };
+  const del = async (d) => { if (!confirm(`„${d.title}“ aus dem Archiv löschen?`)) return; try { await api(`/api/documents/${d.id}?undo=false`, { method: "DELETE" }); onDone(); } catch (e) { toast(e.message, true); } };
+  const nfx = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 3 });
+  const fmtV = (k, v) => typeof v === "string" ? (k === "valid_until" ? dd(v) : v) : k === "qu_q" ? nfx.format(v)
+    : k === "contract_kva" ? `${nfx.format(v)} ${res?.values?.contract_unit || "kVA"}` : k === "max_capacity_kva" ? `${nfx.format(v)} kVA/kW` : `${nfx.format(v)}${k.startsWith("qu_u") || k.startsWith("pu_") || k === "lfsm_droop" ? " %" : k === "lfsm_f" ? " Hz" : k === "ev_max_kw" ? " kW" : ""}`;
+  const docs = info.documents || [];
+  return html`<div class="card"><h2>Netzanschlusskonzept und Unterlagen</h2>
+    <h3 style="margin-top:0">NAK einlesen</h3>
+    <p class="small muted">Das NAK als PDF auswählen: Gültigkeit, Maximalkapazität, netzwirksame Leistung und die Regelkennlinien Q(U), P(U) werden aus dem Text gelesen und unten eingetragen,
+      das PDF wandert ins Belegarchiv (Gruppe „Anlage & Netzanschluss“). Werte, die im PDF nur als Bild stehen (oft LFSM-O und Schutz), oder eingescannte NAKs bitte von Hand ergänzen.
+      Ein NAK, das älter ist als das eingetragene, wird nur abgelegt.</p>
+    <label class="btn primary" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" style="display:none" disabled=${!!busy} onChange=${readNak} />${busy || "NAK (PDF) einlesen …"}</label>
+    ${res && !res.duplicate && html`<div class="small" style="margin-top:8px">
+      ${res.found?.length ? html`<div>Gelesen: ${Object.keys(NAK_FIELD_LABELS).filter(k => res.found.includes(k) && k !== "contract_unit").map(k => `${NAK_FIELD_LABELS[k]} ${fmtV(k, res.values?.[k] ?? res.curves?.[k])}`).join(" · ")}</div>`
+        : html`<div style="color:var(--critical-text)">Keine Werte im Text gefunden (eingescannt?) – das PDF ist abgelegt, Werte bitte von Hand eintragen.</div>`}
+      ${res.applied?.skipped ? html`<div class="muted">${res.applied.skipped}</div>` : res.applied ? html`<div>${res.applied.changed.length ? `Übernommen: ${res.applied.changed.map(k => NAK_FIELD_LABELS[k] || k).join(", ")}` : "Alle Werte waren schon so eingetragen."}</div>` : ""}
+      ${res.missing?.length > 0 && html`<div class="muted">Nicht im Text: ${res.missing.map(k => NAK_FIELD_LABELS[k] || k).join(", ")}</div>`}</div>`}
+    <h3>Unterlage oder Prüfprotokoll ablegen</h3>
+    <p class="small muted">Prüfprotokolle des Errichters, Prüfbericht Netzentkupplungsschutz, Anlagenschema, Fertigstellungsmeldung, Datenblätter, Fotos der Wechselrichter-Einstellungen … als PDF, JPG oder PNG.
+      Abgelegte Unterlagen gelten in der Checkliste als erledigt.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <label class="f" style="min-width:16em"><span>Art</span><select value=${type} onChange=${e => setType(e.target.value)}>${Object.entries(info.doc_types || {}).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>
+      <label class="f" style="min-width:14em"><span>Bezeichnung (optional)</span><input value=${title} placeholder="z. B. Erstprüfung PV-Erweiterung" onInput=${e => setTitle(e.target.value)} /></label>
+      <label class="f"><span>Datum (optional)</span><input type="date" value=${issued} onInput=${e => setIssued(e.target.value)} /></label>
+      <label class="btn" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf,image/jpeg,image/png" multiple style="display:none" disabled=${!!busy} onChange=${addDocs} />${busy || "Dateien auswählen …"}</label></div>
+    ${docs.length > 0 && html`<div class="scroll" style="margin-top:10px"><table class="small"><thead><tr><th>Datum</th><th>Unterlage</th><th>Art</th><th></th></tr></thead><tbody>
+      ${docs.map(d => html`<tr><td style="white-space:nowrap">${dd(d.issued)}</td>
+        <td><strong>${d.title}</strong>${d.valid_until ? html` <span class="muted">· gültig bis ${dd(d.valid_until)}</span>` : ""}<div class="muted">${d.filename}</div></td>
+        <td><select aria-label="Art der Unterlage" style="width:auto" value=${d.doc_type} onChange=${e => retype(d, e.target.value)}>${Object.entries(info.doc_types || {}).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></td>
+        <td class="r" style="white-space:nowrap"><a class="btn ghost small" href=${`/api/documents/${d.id}/file`} target="_blank" rel="noopener">Öffnen</a>
+          <button class="ghost small" aria-label=${`${d.title} löschen`} onClick=${() => del(d)}>Löschen</button></td></tr>`)}</tbody></table></div>`}
+    <p class="small muted">Alle Unterlagen stehen auch unter <a href="#/economy-documents">Wirtschaftlichkeit → Belege</a> und sind in der Datensicherung enthalten.</p></div>`;
 }
 function NakProtocol({ admin, last, onDone }) {
   const [list, reload] = usePoll(() => api("/api/nak/protocols"), 0);
@@ -2838,6 +2907,7 @@ function ControlNak({ user }) {
           <td style="white-space:nowrap;vertical-align:top"><span class="badge"><i class=${`dot ${NAK_ICON[it.state][0]}`}></i>${NAK_ICON[it.state][1]}</span></td>
           <td><strong>${it.title}</strong><div>${it.text}</div>${fixBtn(it) && html`<div style="margin-top:4px">${fixBtn(it)}</div>`}</td></tr>`)}</tbody></table>
         <p class="small muted">Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.</p></div>
+      ${admin && html`<${NakDocuments} info=${info} onDone=${reload} />`}
       <${NakProtocol} admin=${admin} last=${info.protocol} onDone=${reload} />
       <${SettingsCard} section="nak" data=${info.config} onSaved=${reload}
         extra=${(d, setD) => html`<${NakExtra} d=${d} setD=${setD} info=${info} />`} />
@@ -3590,6 +3660,9 @@ function EconomyGridFees({ user }) {
       <p class="muted small">Grundgebühr, Leistungs- bzw. Messpauschale und ähnliche Positionen je Monat oder Tag, brutto, bei Rechnungen über den Jahreswechsel nach Tagen aufgeteilt. Sie fallen mit und ohne Anlage gleich an und zählen deshalb weder in den Bezugstarif noch in den Vorteil der Anlage. Ab dem Leistungspreis-Modell hängt der Leistungsanteil von der höchsten Viertelstunde ab – diese Ersparnis steht oben unter „Leistung“.</p></div>`}`}`;
 }
 
+const DOC_TYPE_NAMES = { nak: "Netzanschlusskonzept", nak_signed: "Netzanschlusskonzept (unterschrieben)", schema: "Anlagenschema", completion: "Fertigstellungsmeldung",
+  install_doc: "Installationsdokument Typ A", inverter_params: "Wechselrichter-Einstellungen", ev_techdata: "Technische Daten Ladeeinrichtung", test_report: "Prüfprotokoll des Errichters",
+  test_protection: "Prüfbericht Netzentkupplungsschutz / Freischaltstelle", conformity: "Konformitätserklärung / Zertifikat", datasheet: "Datenblatt", contract: "Netzzugangsvertrag / Betriebserlaubnis", other: "Sonstige Anlagenunterlage" };
 // Belege: Stromrechnungen (Energie Steiermark) und OeMAG-Gutschriften einlesen, übernehmen und archivieren
 function EconomyDocuments({ user }) {
   const admin = user.role === "admin";
@@ -3627,7 +3700,7 @@ function EconomyDocuments({ user }) {
     catch (err) { toast(err.message, true); } finally { setBusy(null); }
   };
   const del = async (d) => {
-    const what = d.kind === "oemag" ? "Die Gutschrift wird auch aus der Einspeisevergütung entfernt." : d.kind === "eeg" ? "Die Monatswerte dieser Abrechnung werden bei der Gemeinschaft ebenfalls entfernt." : "Die aus der Rechnung übernommenen Tarife werden für ihren Zeitraum ebenfalls entfernt.";
+    const what = d.kind === "nak" || d.kind === "plant" ? "Übernommene NAK-Werte bleiben eingetragen." : d.kind === "oemag" ? "Die Gutschrift wird auch aus der Einspeisevergütung entfernt." : d.kind === "eeg" ? "Die Monatswerte dieser Abrechnung werden bei der Gemeinschaft ebenfalls entfernt." : "Die aus der Rechnung übernommenen Tarife werden für ihren Zeitraum ebenfalls entfernt.";
     if (!confirm(`Beleg ${d.number || d.filename} aus dem Archiv löschen? ${what}`)) return;
     try { await api(`/api/documents/${d.id}`, { method: "DELETE" }); load(); } catch (err) { toast(err.message, true); }
   };
@@ -3646,9 +3719,12 @@ function EconomyDocuments({ user }) {
         return `${label} ${nf1.format(l.reduce((a, x) => a + (x.kwh || 0), 0))} kWh${p.length ? ` à ${lo === hi ? ct(lo) : `${ct(lo)} – ${ct(hi)}`}` : ""}`; };
       return [n > 1 && `${n} Monate`, part("export", "Einspeisung"), part("import", "Bezug")].filter(Boolean).join(" · ");
     }
+    if (d.kind === "nak") return [d.info.valid_until && `gültig bis ${dd(d.info.valid_until)}`, d.info.values?.contract_kva != null && `netzwirksam ${nf1.format(d.info.values.contract_kva)} ${d.info.values.contract_unit || "kVA"}`,
+      d.info.values?.ev_max_kw != null && `Ladeleistung ${nf1.format(d.info.values.ev_max_kw)} kW`].filter(Boolean).join(" · ") || "–";
+    if (d.kind === "plant") return DOC_TYPE_NAMES[d.info.doc_type] || "Anlagenunterlage";
     return `${nf0.format(d.info.kwh || 0)} kWh · ${(d.info.ct || []).map(ct).join(" / ")}`;
   };
-  const kindName = (d) => d.kind === "oemag" ? "OeMAG-Gutschrift" : d.kind === "eeg" ? "Energiegemeinschaft" : "Stromrechnung";
+  const kindName = (d) => d.kind === "oemag" ? "OeMAG-Gutschrift" : d.kind === "eeg" ? "Energiegemeinschaft" : d.kind === "nak" ? "Netzanschlusskonzept" : d.kind === "plant" ? "Anlagenunterlage" : "Stromrechnung";
   // Suche und Schnellauswahl
   const all = list || [];
   const yearsAll = [...new Set(all.map(d => d.year || "ohne Datum"))];
@@ -3677,6 +3753,7 @@ function EconomyDocuments({ user }) {
       <ul class="small" style="margin:6px 0 10px 18px">
         <li><strong>Stromrechnung:</strong> je Tag der Gesamtpreis für Netzbezug (Energiepreis + Netznutzung + Netzverlust + Abgaben, inkl. USt.) als Bezugstarif mit „Preis enthält Netzentgelte & Abgaben“; eine Einspeisegutschrift auf der Rechnung als Einspeisetarif. Grundgebühr, Pauschalen, Boni und Stromkostenzuschuss zählen nicht. Im Zeitraum der Rechnung ersetzt sie Tarife aus Tarifdateien und früheren Rechnungen, von Hand eingetragene Tarife bleiben.</li>
         <li><strong>OeMAG-Gutschrift:</strong> ausbezahlter Tarif und kWh je Monat (wie unter <a href="#/economy-feedin">Einspeisevergütung</a>).</li>
+        <li><strong>Netzanschlusskonzept:</strong> Leistungen, Gültigkeit und Kennlinien werden unter <a href="#/control-nak">Regelung → Netzanschlusskonzept</a> eingetragen. Prüfprotokolle, Anlagenschema und andere Anlagenunterlagen (auch Fotos) legen Sie dort ab; sie stehen hier unter „Anlage & Netzanschluss“.</li>
         <li><strong>Abrechnung einer Energiegemeinschaft</strong> (z. B. EG-Austria, Sammelabrechnungen): Monatswerte und Preise der Gemeinschaft wie unter <a href="#/economy-communities">Energiegemeinschaften</a> – die Gemeinschaft wird nach Namen zugeordnet oder angelegt.</li></ul>
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <label class="btn primary" style="cursor:pointer"><input type="file" accept="application/pdf,.pdf" multiple style="display:none" disabled=${!!busy} onChange=${pick} />${busy || "Belege (PDF) auswählen …"}</label>
@@ -3684,6 +3761,7 @@ function EconomyDocuments({ user }) {
       ${log.length > 0 && html`<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Datei</th><th>Ergebnis</th></tr></thead><tbody>
         ${log.map(x => html`<tr><td class="small">${x.name}</td><td class="small">${x.error ? html`<span style="color:var(--critical-text)">✗ ${x.error}</span>`
           : x.duplicate ? html`<span class="muted">schon im Archiv${x.number ? ` (Nr. ${x.number})` : ""}</span>`
+          : x.kind === "nak" ? html`✓ Netzanschlusskonzept${x.applied?.changed?.length ? ` · ${x.applied.changed.length} Werte übernommen (Regelung → Netzanschlusskonzept)` : x.applied?.skipped ? ` · ${x.applied.skipped}` : " · abgelegt"}`
           : html`✓ ${x.kind === "oemag" ? "OeMAG-Gutschrift" : x.kind === "eeg" ? `Abrechnung ${x.applied?.community || x.info?.community || "Energiegemeinschaft"}` : "Stromrechnung"} ${x.number || ""} · ${dd(x.period_from)} – ${dd(x.period_to)}${x.replaced ? " · ersetzt den bisherigen Beleg" : ""}${x.applied?.import != null ? ` · übernommen: ${[x.applied.import && `${x.applied.import} Bezugspreis${x.applied.import > 1 ? "e" : ""}`, x.applied.export && `${x.applied.export} Einspeisepreis${x.applied.export > 1 ? "e" : ""}`].filter(Boolean).join(", ") || "keine Preise"}` : ""}`}</td></tr>`)}
       </tbody></table></div>`}</div>
     <div class="card"><h2>Belegarchiv</h2>
@@ -3706,7 +3784,7 @@ function EconomyDocuments({ user }) {
           <summary><strong>${g.y}</strong> <span class="muted small">· ${g.docs.length} Beleg${g.docs.length > 1 ? "e" : ""}</span>
             <a class="small" style="margin-left:8px" href=${zipHref(g.docs)} download=${`Belege_${g.y}.zip`} onClick=${e => e.stopPropagation()}>ZIP</a></summary>
           ${g.groups.map(sg => html`<div style="margin:8px 0 0 12px">
-            <h3 class="small" style="margin:6px 0 2px">${sg.name} <span class="muted">· ${sg.docs.length} · ${money(sum(sg.docs), "€")}</span>
+            <h3 class="small" style="margin:6px 0 2px">${sg.name} <span class="muted">· ${sg.docs.length}${sg.kind === "nak" || sg.kind === "plant" ? "" : ` · ${money(sum(sg.docs), "€")}`}</span>
               <a class="small" style="margin-left:8px;font-weight:normal" href=${zipHref(sg.docs)} download>ZIP</a></h3>
             <div class="scroll"><table><thead><tr><th>Abrechnungszeitraum</th><th>Beleg</th><th>Nr.</th><th>Datum</th><th class="r">Betrag</th><th>Übernommen</th><th></th></tr></thead><tbody>
             ${sg.docs.map(d => html`<tr><td class="small" style="white-space:nowrap">${dd(d.period_from)} – ${dd(d.period_to)}</td><td class="small">${d.title || kindName(d)}</td>

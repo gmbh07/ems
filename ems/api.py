@@ -40,6 +40,12 @@ STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "ems_session"
 
 
+class DocMeta(BaseModel):
+    title: str | None = Field(None, max_length=200)
+    issued: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    doc_type: str | None = None
+
+
 class SetpointsIn(BaseModel):
     pv_limit_w: float | None = Field(None, ge=0, description="Gesamt-PV-Grenze in W")
     pv_limit_pct: float | None = Field(None, ge=0, le=100, description="PV-Grenze in % der Nennleistung")
@@ -657,11 +663,18 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     # ------------------------------------------------------------------ Netzbetreibervorgaben
     # ------------------------------------------------------------------ NAK-Prüfung
-    @app.get("/api/nak", dependencies=[Depends(viewer)])
-    def nak_status():
-        from . import envelope, gridcode, nak as nakmod
+    @app.get("/api/nak")
+    async def nak_status(user: dict = Depends(viewer)):
+        from . import documents as docmod, envelope, gridcode, nak as nakmod
         last = next(iter(_protocols()), None)
-        return {"config": ems.cfg.nak.model_dump(), "check": nakmod.check(ems.cfg, ems.ctrl),
+        pdocs = await db.run(docmod.plant_docs, db)
+        archived = {d["doc_type"] for d in pdocs}
+        listed = [{k: d.get(k) for k in ("id", "kind", "title", "doc_type", "type_name", "issued", "filename", "size",
+                                         "added")} | {"valid_until": d["info"].get("valid_until"),
+                                                      "missing": d["info"].get("missing")}
+                  for d in pdocs] if user.get("role") == "admin" else []
+        return {"config": ems.cfg.nak.model_dump(), "check": nakmod.check(ems.cfg, ems.ctrl, archived=archived),
+                "documents": listed, "doc_types": docmod.DOC_TYPES, "archived": sorted(archived),
                 "docs": nakmod.DOC_LABELS, "settings": nakmod.SETTING_LABELS, "tor_defaults": gridcode.TOR_TYPE_A,
                 "envelope": {"config": ems.cfg.envelope.model_dump(), "now": envelope.evaluate(ems.cfg)
                              if ems.cfg.envelope.enabled else None},
@@ -1309,6 +1322,9 @@ def create_app(ems: EmsApp) -> FastAPI:
         if oemag.is_oemag(plain):
             st = oemag.parse(plain)
             return "oemag", st
+        from . import nakpdf
+        if nakpdf.is_nak(text) or nakpdf.is_nak(plain):
+            return "nak", _nak_parse(text, plain)
         try:
             from .eginvoice import parse_invoices
             return "eeg", {"items": parse_invoices(plain)}
@@ -1316,6 +1332,42 @@ def create_app(ems: EmsApp) -> FastAPI:
             pass
         raise ValueError("Beleg nicht erkannt – unterstützt werden Stromrechnungen der Energie Steiermark, "
                          "Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften")
+
+    def _nak_parse(text: str, plain: str) -> dict:
+        from . import nakpdf
+        res = nakpdf.parse(text)
+        alt = nakpdf.parse(plain)
+        for part in ("values", "curves"):
+            for k, v in alt[part].items():
+                res[part].setdefault(k, v)
+        res["issued"] = res["issued"] or alt["issued"]
+        res["number"] = res["number"] or alt["number"]
+        res["missing"] = [k for k in res["missing"] if k not in res["values"] and k not in res["curves"]]
+        res["found"] = sorted(list(res["values"]) + list(res["curves"]))
+        return res
+
+    def _nak_meta(st: dict) -> dict:
+        ev = "ev_max_kw" in st["values"]
+        return {"number": st.get("number"), "title": "Netzanschlusskonzept" + (" Ladeeinrichtung" if ev else ""),
+                "period_from": None, "period_to": None, "issued": st.get("issued"), "total_eur": None,
+                "info": {"doc_type": "nak", "valid_until": st["values"].get("valid_until"),
+                         "values": st["values"], "curves": st["curves"], "missing": st["missing"]}}
+
+    async def _nak_apply(st: dict) -> dict:
+        """Gelesene NAK-Werte übernehmen – nicht, wenn das NAK älter ist als das eingetragene."""
+        from . import nakpdf
+        cur = ems.cfg.nak
+        vu = st["values"].get("valid_until")
+        ev = "ev_max_kw" in st["values"]
+        if not ev and cur.valid_until and vu and vu < cur.valid_until:
+            return {"skipped": f"älter als das eingetragene NAK (gültig bis {cur.valid_until}) – nur abgelegt", "changed": []}
+        res = st
+        if ev:                                   # NAK der Wallbox: nur die Ladeleistung übernehmen
+            res = {"values": {"ev_max_kw": st["values"]["ev_max_kw"]}, "curves": {}}
+        new, changed = nakpdf.apply(cur.model_dump(), res)
+        if changed:
+            await ems.set_settings("nak", new)
+        return {"changed": changed}
 
     def _eeg_meta(items: list[dict]) -> dict:
         from . import documents as docs
@@ -1333,29 +1385,67 @@ def create_app(ems: EmsApp) -> FastAPI:
         return await db.run(docs.add, db, data, kind, meta, name)
 
     @app.post("/api/documents", dependencies=[Depends(admin)])
-    async def documents_upload(request: Request, apply: bool = True):
-        """Beleg (PDF im Body) auswerten, Werte übernehmen und im Archiv ablegen."""
+    async def documents_upload(request: Request, apply: bool = True,
+                               kind: Literal["auto", "nak", "plant"] = "auto", doc_type: str | None = None,
+                               title: str | None = Query(None, max_length=200),
+                               issued: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+        """Beleg (PDF im Body) auswerten, Werte übernehmen und im Archiv ablegen.
+        kind=nak: Netzanschlusskonzept (Werte lesen, auch wenn nichts erkannt wird ablegen);
+        kind=plant: Anlagenunterlage ohne Auswertung (PDF, JPG oder PNG), doc_type laut DOC_TYPES."""
         import asyncio
         from urllib.parse import unquote
         from . import documents as docs, oemag
         data = await request.body()
         name = unquote(request.headers.get("X-Filename") or "beleg.pdf")[:200] or "beleg.pdf"
-        if not data or len(data) > 10_000_000:
-            raise HTTPException(400, "Bitte eine PDF-Datei bis 10 MB senden")
-        if not data.startswith(b"%PDF"):
+        if not data or len(data) > 20_000_000:
+            raise HTTPException(400, "Bitte eine Datei bis 20 MB senden")
+        mime = docs.mime_of(data)
+        if kind == "plant":
+            if not mime:
+                raise HTTPException(400, "Bitte eine PDF-, JPG- oder PNG-Datei senden")
+        elif not data.startswith(b"%PDF"):
             raise HTTPException(400, "Das ist keine PDF-Datei")
+        if doc_type is not None and doc_type not in docs.DOC_TYPES:
+            raise HTTPException(400, "Unbekannte Art der Unterlage")
         dup = await db.run(docs.by_sha, db, docs.sha(data))
         if dup:
             return {"duplicate": True, "id": dup["id"], "kind": dup["kind"], "number": dup["number"],
-                    "period_from": dup["period_from"], "period_to": dup["period_to"]}
+                    "period_from": dup["period_from"], "period_to": dup["period_to"], "title": dup["title"]}
+        if kind == "plant":
+            dt = doc_type or "other"
+            meta = {"number": None, "title": (title or "").strip() or docs.DOC_TYPES[dt], "period_from": None,
+                    "period_to": None, "issued": issued, "total_eur": None, "info": {"doc_type": dt}}
+            did, _ = await db.run(docs.add, db, data, "plant", meta, name)
+            return {"kind": "plant", "id": did, "title": meta["title"], "doc_type": dt, "issued": issued}
         try:
-            kind, st = await asyncio.to_thread(_doc_text, data)
+            if kind == "nak":
+                from . import estmk
+                from .eginvoice import pdf_text as _plain
+                try:
+                    t1, t2 = await asyncio.to_thread(lambda: (estmk.pdf_text(data), _plain(data)))
+                except Exception:
+                    t1 = t2 = ""
+                kind, st = "nak", _nak_parse(t1, t2)
+            else:
+                kind, st = await asyncio.to_thread(_doc_text, data)
         except (ValueError, RuntimeError) as e:
             raise HTTPException(422, str(e))
         except Exception:
             raise HTTPException(422, "Die PDF-Datei konnte nicht gelesen werden")
         out: dict = {"kind": kind, "number": st.get("number")}
-        if kind == "estmk":
+        if kind == "nak":
+            meta = _nak_meta(st)
+            if issued:
+                meta["issued"] = issued
+            if title:
+                meta["title"] = title.strip()
+            if doc_type:
+                meta["info"]["doc_type"] = doc_type
+            out["found"], out["missing"] = st["found"], st["missing"]
+            out["values"], out["curves"] = st["values"], st["curves"]
+            if apply and st["found"]:
+                out["applied"] = await _nak_apply(st)
+        elif kind == "estmk":
             meta = {k: st[k] for k in ("number", "title", "period_from", "period_to", "issued", "total_eur")}
             meta["info"] = {k: st[k] for k in ("import", "export", "costs", "fixed")}
             if apply and (st["import"] or st["export"]):
@@ -1422,9 +1512,23 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(404, "Beleg nicht gefunden")
         data, name = f
         disp = "attachment" if download else "inline"
-        return Response(data, media_type="application/pdf",
+        return Response(data, media_type=(docs.mime_of(data) or ("application/pdf",))[0],
                         headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}",
                                  "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @app.patch("/api/documents/{did}", dependencies=[Depends(admin)])
+    async def documents_patch(did: int, body: DocMeta):
+        """Titel, Datum und Art einer Anlagenunterlage bzw. eines NAK ändern."""
+        from . import documents as docs
+        r = await db.run(docs.get, db, did)
+        if not r:
+            raise HTTPException(404, "Beleg nicht gefunden")
+        if r["kind"] not in ("nak", "plant"):
+            raise HTTPException(400, "Nur Anlagenunterlagen können so geändert werden")
+        if body.doc_type is not None and body.doc_type not in docs.DOC_TYPES:
+            raise HTTPException(400, "Unbekannte Art der Unterlage")
+        await db.run(docs.update_meta, db, did, body.title, body.issued, body.doc_type)
+        return await db.run(docs.get, db, did)
 
     @app.get("/api/documents/zip", dependencies=[Depends(admin)])
     async def documents_zip(ids: str | None = None, name: str = "Belege"):

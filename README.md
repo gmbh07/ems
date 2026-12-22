@@ -675,6 +675,21 @@ prüft dann:
   (reduzierte Ladeleistung S<sub>red</sub>); reicht die Leistung nicht für dreiphasig, wird auf eine Phase umgeschaltet
   bzw. pausiert.
 
+#### NAK einlesen und Anlagenunterlagen ablegen
+
+Die Karte „Netzanschlusskonzept und Unterlagen“ liest das NAK als PDF: Gültigkeit, Maximalkapazität, netzwirksame
+Leistung (kVA oder kW), Q(U) (u_a–u_d, Q/S) und P(U) (u_a, u_b) – bei einem NAK für eine Ladeeinrichtung die
+Ladeleistung – werden aus dem Text gelesen und eingetragen; das PDF kommt ins Belegarchiv. Gelesen wird nur Text:
+Tabellen, die als Bild im PDF stehen (oft LFSM-O und Schutz), und eingescannte NAKs werden abgelegt, die Werte aber
+von Hand ergänzt. Ein NAK, das früher abläuft als das eingetragene, wird nur abgelegt. Name, Adresse, Zählpunkt und
+ähnliche Angaben werden nicht übernommen. Das NAK wird auch erkannt, wenn es unter Belege eingelesen wird.
+
+Daneben werden Anlagenunterlagen abgelegt – Prüfprotokolle des Errichters, Prüfbericht Netzentkupplungsschutz bzw.
+Freischaltstelle, Anlagenschema, Fertigstellungsmeldung, Konformitätserklärungen, Datenblätter, Fotos der
+Wechselrichter-Einstellungen, Netzzugangsvertrag – als PDF, JPG oder PNG mit Art, Bezeichnung und Datum. Abgelegte
+Unterlagen gelten in der NAK-Checkliste als erledigt (mit Link). Alles steht im Belegarchiv unter
+„Anlage & Netzanschluss“, ist durchsuchbar, als ZIP ladbar und in der Datensicherung enthalten (nicht im Analyse-Export).
+
 #### Hüllkurve (zeitabhängige Einspeisegrenze)
 
 Manche Netzbetreiber schließen neue Anlagen wegen Engpässen im vorgelagerten Netz nur noch netzneutral an und

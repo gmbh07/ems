@@ -40,7 +40,7 @@ def contract_w(nak) -> float | None:
     return None if nak.contract_kva is None else nak.contract_kva * 1000.0
 
 
-def check(cfg, ctrl, today: date | None = None) -> dict:
+def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> dict:
     """Ergebnis der Prüfung: Liste von Punkten mit Zustand ok | warn | err | todo | info."""
     nak, site, pc, go = cfg.nak, cfg.site, cfg.pv_control, cfg.grid_operator
     today = today or date.today()
@@ -262,10 +262,18 @@ def check(cfg, ctrl, today: date | None = None) -> dict:
                        if missing else "Alle Kennlinien und Schutzeinstellungen als eingestellt bestätigt."))
 
     # Unterlagen
+    archived = archived or set()
     open_docs = [lbl for k, lbl in DOC_LABELS.items()
-                 if not nak.docs.get(k) and (k != "ev_techdata" or nak.ev_max_kw is not None)]
+                 if not nak.docs.get(k) and k not in archived and (k != "ev_techdata" or nak.ev_max_kw is not None)]
     items.append(_item("docs", "Unterlagen für die Betriebserlaubnis", "todo" if open_docs else "ok",
                        ("Offen: " + ", ".join(open_docs) + ".") if open_docs else "Alle Unterlagen erledigt."))
+    tests = [k for k in ("test_report", "test_protection") if k in archived]
+    items.append(_item("tests", "Prüfprotokolle des Errichters", "ok" if tests else "info",
+                       "Im Archiv: " + ", ".join({"test_report": "Prüfprotokoll des Errichters",
+                                                 "test_protection": "Prüfbericht Netzentkupplungsschutz / Freischaltstelle"}[k]
+                                                for k in tests) + "." if tests else
+                       "Noch kein Prüfprotokoll abgelegt – Erstprüfung, Prüfbericht Netzentkupplungsschutz bzw. "
+                       "Freischaltstelle unten unter „Unterlagen“ ablegen, damit sie später schnell zu finden sind."))
 
     order = {"err": 0, "warn": 1, "todo": 2, "info": 3, "ok": 4}
     worst = min((i["state"] for i in items), key=order.get, default="ok")

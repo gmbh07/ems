@@ -13,8 +13,36 @@ import time
 SCHEMA = """CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE, kind TEXT NOT NULL,
     number TEXT, title TEXT, period_from TEXT, period_to TEXT, issued TEXT, total_eur REAL, filename TEXT,
     size INTEGER, added REAL, info TEXT, data BLOB)"""
-KINDS = {"estmk": "Stromrechnung Energie Steiermark", "oemag": "Gutschrift OeMAG", "eeg": "Abrechnung Energiegemeinschaft"}
-GROUPS = {"estmk": "Stromrechnungen", "oemag": "OeMAG-Gutschriften"}
+KINDS = {"estmk": "Stromrechnung Energie Steiermark", "oemag": "Gutschrift OeMAG", "eeg": "Abrechnung Energiegemeinschaft",
+         "nak": "Netzanschlusskonzept", "plant": "Anlagenunterlage"}
+PLANT_GROUP = "Anlage & Netzanschluss"
+GROUPS = {"estmk": "Stromrechnungen", "oemag": "OeMAG-Gutschriften", "nak": PLANT_GROUP, "plant": PLANT_GROUP}
+# Arten von Anlagenunterlagen; die ersten passen zu den Unterlagen der NAK-Checkliste (gleiche Schlüssel)
+DOC_TYPES = {
+    "nak": "Netzanschlusskonzept",
+    "nak_signed": "Netzanschlusskonzept (unterschrieben)",
+    "schema": "Anlagenschema",
+    "completion": "Fertigstellungsmeldung",
+    "install_doc": "Installationsdokument Erzeugungsanlage Typ A",
+    "inverter_params": "Parameterauszug / Fotos der Wechselrichter-Einstellungen",
+    "ev_techdata": "Technische Daten der Ladeeinrichtung",
+    "test_report": "Prüfprotokoll des Errichters (Erstprüfung, Anlagenbuch)",
+    "test_protection": "Prüfbericht Netzentkupplungsschutz / Freischaltstelle",
+    "conformity": "Konformitätserklärung / Zertifikat",
+    "datasheet": "Datenblatt",
+    "contract": "Netzzugangsvertrag / Betriebserlaubnis",
+    "other": "Sonstige Anlagenunterlage",
+}
+MIME = ((b"%PDF", "application/pdf", ".pdf"), (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+        (b"\x89PNG\r\n\x1a\n", "image/png", ".png"))
+
+
+def mime_of(data: bytes) -> tuple[str, str] | None:
+    """Dateiart am Inhalt erkennen → (MIME-Typ, Endung) oder None."""
+    for magic, mime, ext in MIME:
+        if data.startswith(magic):
+            return mime, ext
+    return None
 COLS = "id, kind, number, title, period_from, period_to, issued, total_eur, filename, size, added, info"
 
 
@@ -88,13 +116,15 @@ def _row(r: dict) -> dict:
     r["info"] = json.loads(r.get("info") or "{}")
     r["kind_name"] = KINDS.get(r["kind"], r["kind"])
     r["year"] = int((r.get("period_from") or r.get("issued") or "0000")[:4]) or None
+    if r["year"] is None and r["kind"] in ("nak", "plant") and r.get("added"):
+        r["year"] = time.localtime(r["added"]).tm_year
     r["group"] = GROUPS.get(r["kind"]) or r["info"].get("community") or "Energiegemeinschaft"
     return r
 
 
 def group_rank(r: dict) -> tuple:
     """Untergruppen im Jahr: Stromrechnungen, OeMAG-Gutschriften, dann die Gemeinschaften nach Namen."""
-    return ({"estmk": 0, "oemag": 1}.get(r["kind"], 2), r["group"].lower())
+    return ({"nak": -1, "plant": -1, "estmk": 0, "oemag": 1}.get(r["kind"], 2), r["group"].lower())
 
 
 def listing(db) -> list[dict]:
@@ -110,6 +140,29 @@ def get(db, did: int) -> dict | None:
     ensure_schema(db)
     r = db.one(f"SELECT {COLS} FROM documents WHERE id=?", (did,))
     return _row(r) if r else None
+
+
+def update_meta(db, did: int, title: str | None = None, issued: str | None = None, doc_type: str | None = None) -> None:
+    """Titel, Datum und Art einer Anlagenunterlage ändern."""
+    r = get(db, did)
+    if not r:
+        return
+    info = r["info"]
+    if doc_type is not None:
+        info["doc_type"] = doc_type
+    db.execute("UPDATE documents SET title=?, issued=?, info=? WHERE id=?",
+               (title if title is not None else r["title"], issued if issued is not None else r["issued"],
+                json.dumps(info), did))
+
+
+def plant_docs(db) -> list[dict]:
+    """NAK und Anlagenunterlagen, neueste zuerst."""
+    rows = [r for r in listing(db) if r["kind"] in ("nak", "plant")]
+    rows.sort(key=lambda r: (r["issued"] or "", r["added"] or 0), reverse=True)
+    for r in rows:
+        r["doc_type"] = r["info"].get("doc_type") or ("nak" if r["kind"] == "nak" else "other")
+        r["type_name"] = DOC_TYPES.get(r["doc_type"], r["doc_type"])
+    return rows
 
 
 def set_info(db, did: int, info: dict) -> None:
@@ -167,10 +220,11 @@ def zip_bytes(db, ids: list[int] | None = None) -> tuple[bytes, int]:
                 continue
             per = f"{r['period_from'] or ''}_bis_{r['period_to'] or ''}".strip("_") or "ohne_Zeitraum"
             base = f"{r['year'] or 'ohne_Jahr'}/{_safe(r['group'])}/{per}_{_safe(r['number'] or r['filename'] or str(r['id']))}"
-            name, n = f"{base}.pdf", 1
+            ext = (mime_of(f[0]) or ("", ".pdf"))[1]
+            name, n = f"{base}{ext}", 1
             while name in used:
                 n += 1
-                name = f"{base}_{n}.pdf"
+                name = f"{base}_{n}{ext}"
             used.add(name)
             z.writestr(name, f[0])
     return buf.getvalue(), len(used)
