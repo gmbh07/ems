@@ -946,6 +946,14 @@ Administrator). Danach liegen sie unter **Ereignisse → Meldungsarchiv** und we
 20 % und 50 kWh oder mit anderem Vorzeichen), erscheint der Hinweis von selbst wieder. Laufende Störungen und Alarme
 lassen sich nicht wegklicken.
 
+### Als App am iPhone oder iPad
+
+Die Oberfläche lässt sich ohne App Store als App ablegen: in Safari öffnen, **Teilen → Zum Home-Bildschirm → Hinzufügen**
+(Anleitung auch im Menü unter „Als App installieren“). Sie startet im Vollbild mit eigenem Symbol; der Name unter dem
+Symbol ist der Anlagenname (bis 14 Zeichen, sonst „EMS“). In der App einmal neu anmelden. Der Knopf ↻ lädt neu, nach einem
+Update erscheint „Neue Version verfügbar“. Ist das EMS nicht erreichbar, zeigt die geöffnete App das an und versucht es
+laufend neu. Ohne HTTPS gibt es weder Push-Mitteilungen noch einen Start ohne Verbindung.
+
 ### Seitenmenü
 
 Unterpunkte sind eingeklappt; offen ist nur die Gruppe der aktuellen Seite. Der Pfeil neben einem Menüpunkt klappt

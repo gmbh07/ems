@@ -349,3 +349,20 @@ a.tile.link:hover { border-color: var(--accent); }
   table[data-stack] > tbody > tr:has(input, select, textarea) > td:last-child:has(> button) { grid-column: -2 / -1; }
   table[data-stack] td > :is(input, select, textarea):not([type=checkbox], [type=radio], [type=color]) { width: 100% !important; min-width: 0 !important; max-width: none !important; text-align: left !important; }
 }
+
+/* Als App vom Home-Bildschirm: Abstand zu Kamera-Aussparung, Rundungen und Home-Balken */
+.netbar { position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom)); width: max-content; max-width: calc(100vw - 24px);
+  padding: 10px 16px; border-radius: 10px; background: var(--critical); color: #fff; font-weight: 600; box-shadow: 0 4px 20px rgba(0, 0, 0, .35); }
+.netbar.new { background: var(--surface); color: var(--text); border: 1px solid var(--accent); }
+.netbar button { margin-left: 8px; }
+.toast { margin-bottom: env(safe-area-inset-bottom); }
+.reload-btn { font-size: 1.15rem; line-height: 1; padding: 7px 12px; order: 9; margin-left: auto; }
+html.app { -webkit-text-size-adjust: 100%; }
+html.app body { overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent; }
+@media (max-width: 860px) {
+  .side { padding-top: calc(16px + env(safe-area-inset-top)); padding-left: calc(10px + env(safe-area-inset-left)); padding-bottom: calc(16px + env(safe-area-inset-bottom)); width: calc(240px + env(safe-area-inset-left)); height: 100dvh; }
+  .main { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+  .main > .topbar { margin-left: calc(-1 * max(10px, env(safe-area-inset-left))); margin-right: calc(-1 * max(10px, env(safe-area-inset-right)));
+    padding: calc(8px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); }
+  html.app .main { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
+}

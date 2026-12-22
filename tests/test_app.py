@@ -494,3 +494,20 @@ async def test_ui_assets_versioned_after_update(client):
     assert "/static/app.mjs?v=" in r.text and "/static/app.css?v=" in r.text
     s = await client.get("/static/app.mjs")
     assert s.status_code == 200 and s.headers["cache-control"] == "no-cache"
+
+
+async def test_home_screen_app(client, ems):
+    """„Zum Home-Bildschirm“: Name, Symbole und Startseite, ohne Anmeldung abrufbar."""
+    ems.cfg.site.name = 'Hof "A" & B'
+    m = await client.get("/manifest.webmanifest")
+    assert m.headers["content-type"].startswith("application/manifest+json")
+    d = m.json()
+    assert d["display"] == "standalone" and d["start_url"] == "/" and d["short_name"] == 'Hof "A" & B'
+    for path in {i["src"] for i in d["icons"]} | {"/static/icons/apple-touch-icon.png"}:
+        r = await client.get(path)
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert 'app-title" content="Hof &quot;A&quot; &amp; B"' in (await client.get("/")).text
+    ems.cfg.site.name = "Ein sehr langer Anlagenname"
+    assert (await client.get("/manifest.webmanifest")).json()["short_name"] == "EMS"
+    ui = (await client.get("/api/auth/state")).json()["ui"]
+    assert f"/static/app.mjs?v={ui}" in (await client.get("/")).text

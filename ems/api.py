@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
 import io
 import json
 import os
@@ -249,7 +250,23 @@ def create_app(ems: EmsApp) -> FastAPI:
         v = _asset_version()
         page = (STATIC / "index.html").read_text(encoding="utf-8")
         page = page.replace("/static/app.mjs", f"/static/app.mjs?v={v}").replace("/static/app.css", f"/static/app.css?v={v}")
+        page = page.replace('app-title" content="EMS"', f'app-title" content="{html.escape(_app_name(), quote=True)}"')
         return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+    def _app_name() -> str:
+        """Name unter dem Symbol am Home-Bildschirm (dort ist nur wenig Platz)."""
+        name = (ems.cfg.site.name or "").strip()
+        return name if 0 < len(name) <= 14 else "EMS"
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest():
+        """Angaben für „Zum Home-Bildschirm“ (iPhone, iPad, Android)."""
+        icons = [{"src": f"/static/icons/icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png", "purpose": p}
+                 for n in (192, 512) for p in ("any", "maskable")]
+        return Response(json.dumps({"id": "/", "name": ems.cfg.site.name or "EMS", "short_name": _app_name(), "lang": "de",
+                                    "start_url": "/", "scope": "/", "display": "standalone",
+                                    "background_color": "#0b0b0b", "theme_color": "#0b0b0b", "icons": icons}),
+                        media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
     app.add_middleware(CompressText)
     app.mount("/static", PackedStatic(directory=STATIC), name="static")
@@ -261,7 +278,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             user = principal(request)
         except HTTPException:
             user = None
-        return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name,
+        return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name, "ui": _asset_version(),
                 "demo": ems.cfg.system.demo, "version": __version__,
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")

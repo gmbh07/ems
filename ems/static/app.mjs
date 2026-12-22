@@ -3,10 +3,38 @@ import { html, render, useState, useEffect, useRef, useMemo, useCallback, create
 import uPlot from "./vendor/uplot.mjs";
 
 // ====================================================================== Hilfen
+// Verbindung zum EMS: Scheitert eine Abfrage, wird nachgeprüft (kurze Aussetzer nach dem Aufwachen des Handys zählen
+// nicht) und danach alle 4 s neu versucht, bis das EMS wieder antwortet.
+const server = { ok: true, checking: false, seen: Date.now() };
+const setServer = (ok) => { if (ok) server.seen = Date.now(); if (server.ok !== ok) { server.ok = ok; window.dispatchEvent(new Event("ems-server")); } };
+async function checkServer() {
+  if (server.checking) return;
+  server.checking = true;
+  for (let i = 0; ; i++) {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 4000);
+    try { await fetch("/api/auth/state", { signal: c.signal, credentials: "same-origin", cache: "no-store" }); server.checking = false; setServer(true); return; }
+    catch { if (i > 0 && !document.hidden) setServer(false); }
+    finally { clearTimeout(t); }
+    await new Promise(r => setTimeout(r, i ? 4000 : 1500));
+  }
+}
+// Als App vom Home-Bildschirm gestartet (ohne Leisten des Browsers)?
+const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+if (standalone) {
+  document.documentElement.classList.add("app");
+  // Dateien in einem eigenen Fenster mit „Fertig“ öffnen: in der App gibt es sonst keinen Weg zurück
+  document.addEventListener("click", e => { const a = e.target.closest?.("a[href]"); if (a && a.pathname.startsWith("/api/") && /^https?:$/.test(a.protocol)) a.target = "_blank"; }, true);
+}
+
 const api = async (path, opts = {}) => {
   const o = { method: opts.method || "GET", headers: { "X-Requested-With": "ems" }, credentials: "same-origin" };
   if (opts.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
-  const r = await fetch(path, o);
+  const slow = setTimeout(checkServer, 8000);            // ohne WLAN hängt eine Abfrage oft lange, statt zu scheitern
+  let r;
+  try { r = await fetch(path, o); setServer(true); }
+  catch (e) { checkServer(); throw new Error("EMS nicht erreichbar"); }
+  finally { clearTimeout(slow); }
   if (r.status === 401 && !path.startsWith("/api/auth")) { location.hash = "#/"; window.dispatchEvent(new Event("ems-auth")); }
   const ct = r.headers.get("content-type") || "";
   const data = ct.includes("json") ? await r.json() : await r.text();
@@ -4197,7 +4225,7 @@ function ZeroCard({ s, cur = "€", admin = false }) {
   return html`<div class="card"><h2>Verschenkte Energie (Zero) – Weiterverrechnung</h2>
     <p class="muted small">Zero-kWh je Gemeinschaft und Monat, maßgeblich laut Abrechnung (PDF-Zeile „Zero“); fehlt die Abrechnung noch, ist die Menge aus der Gutschrift geschätzt. Betrag = kWh × Zero-Tarif des Monats, ohne Umsatzsteuer. Zero-Tarife und Empfänger werden bei der jeweiligen Energiegemeinschaft eingetragen (Karte „Gemeinschaften, Preise und Monatswerte“).</p>
     <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap"><label class="small">Jahr <select aria-label="Zero Jahr" value=${year} onChange=${e => setYear(e.target.value)}>${rep.years.map(y => html`<option value=${y}>${y}</option>`)}<option value="">alle</option></select></label>
-      <span style="flex:1"></span><button onClick=${() => { location.href = `/api/economy/zero?format=csv${year ? `&year=${year}` : ""}`; }}>CSV für Excel</button></div>
+      <span style="flex:1"></span><button onClick=${() => { const u = `/api/economy/zero?format=csv${year ? `&year=${year}` : ""}`; if (standalone) window.open(u, "_blank"); else location.href = u; }}>CSV für Excel</button></div>
     ${rep.totals.map(t => html`<div style="margin:10px 0 4px"><strong>${t.community}</strong>
       <span class="muted small"> · Empfänger: ${t.recipient || "nicht eingetragen"} · ${t.prices.length ? t.prices.map(p => `${nf2.format(p.ct)} ct ab ${fmtDate(p.from_date)}${p.to_date ? ` bis ${fmtDate(p.to_date)}` : ""}`).join(", ") : "kein Zero-Tarif"}</span>
       <button class="ghost small" onClick=${() => printZero(rep, t, cur)}>Aufstellung drucken</button></div>
@@ -5628,35 +5656,53 @@ function App() {
   const [pw, setPw] = useState(false);
   const [sorting, setSorting] = useState(false);
   toastSet = setToast;
-  const loadAuth = () => api("/api/auth/state").then(setAuth).catch(() => setAuth({ user: null }));
+  const loadAuth = () => api("/api/auth/state").then(setAuth).catch(() => setAuth(a => a || { offline: true }));   // Aussetzer: nicht abmelden
+  const [online, setOnline] = useState(true);
+  const [install, setInstall] = useState(false);
+  useEffect(() => {
+    const net = () => { setOnline(server.ok); if (server.ok) loadAuth(); };
+    const back = () => { if (!document.hidden) loadAuth(); };
+    addEventListener("ems-server", net); document.addEventListener("visibilitychange", back);
+    // Seiten ohne laufende Abfragen: trotzdem merken, wenn das EMS nicht mehr antwortet
+    const stop = repeat(() => { if (Date.now() - server.seen > 12000) checkServer(); }, 15000);
+    return () => { stop(); removeEventListener("ems-server", net); document.removeEventListener("visibilitychange", back); };
+  }, []);
   useEffect(() => { loadAuth(); const h = () => { setRoute(location.hash.slice(2) || "overview"); setMenu(false); }; addEventListener("hashchange", h); addEventListener("ems-auth", loadAuth); return () => { removeEventListener("hashchange", h); removeEventListener("ems-auth", loadAuth); }; }, []);
   useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(null), toastMsg.err ? 6000 : 2500); return () => clearTimeout(t); }, [toastMsg]);
   useEffect(() => { if (auth?.site_name) document.title = `${auth.site_name} – EMS`; }, [auth]);
   const T = toastMsg && html`<div class=${`toast ${toastMsg.err ? "err" : ""}`} role="status">${toastMsg.msg}</div>`;
-  if (!auth) return null;
-  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}`;
+  const loaded = new URL(import.meta.url).searchParams.get("v");
+  const N = html`<div>${!online ? html`<div class="netbar" role="status">EMS nicht erreichbar – neuer Versuch läuft …</div>`
+    : auth?.ui && loaded && auth.ui !== loaded ? html`<div class="netbar new" role="status">Neue Version verfügbar <button class="small" onClick=${() => location.reload()}>Neu laden</button></div>` : ""}</div>`;
+  if (!auth || auth.offline) return html`<div class="center"><p class="muted">${auth ? "Warte auf das EMS …" : ""}</p></div>${N}`;
+  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}${N}`;
   const user = auth.user, admin = user.role === "admin";
   colorOverrides = auth.colors || {};
   menuOrder = auth.menu_order || [];
   const pages = PAGES.filter(p => admin || !p[4]);
   const page = pages.find(p => p[0] === (MOVED[route] || route)) || pages[0];
   const logout = async () => { await api("/api/auth/logout", { method: "POST" }); loadAuth(); };
-  return html`<div class="shell">
+  return html`${N}<div class="shell">
     <nav class=${`side ${menu ? "open" : ""}`} aria-label="Navigation">
       <div class="brand">${auth.site_name}<small>Energie-Management</small></div>
       <div class="nav"><${SideNav} pages=${pages} active=${page[0]} />
         <div class="sep"></div>
         <a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setSorting(true); }}><span aria-hidden="true">↕</span>Menü sortieren</a>
         <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}><span aria-hidden="true">🔑</span>Passwort ändern</a>
+        ${isIOS && !standalone && html`<a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setInstall(true); }}><span aria-hidden="true">＋</span>Als App installieren</a>`}
         <a href="#" onClick=${e => { e.preventDefault(); logout(); }}><span aria-hidden="true">⎋</span>Abmelden (${user.username})</a></div>
     </nav>
     ${menu && html`<div class="side-bg" onClick=${() => setMenu(false)}></div>`}
     <main class="main">
       <div class="topbar"><button class="menu-btn" aria-label="Menü" onClick=${() => setMenu(!menu)}>☰</button>
+        ${standalone && html`<button class="reload-btn" aria-label="Neu laden" title="Neu laden" onClick=${() => location.reload()}>↻</button>`}
         ${auth.demo && html`<span class="badge"><i class="dot warn"></i>Demo-Modus – simulierte Werte</span>`}
         ${!admin && html`<span class="badge">Nur Ansicht</span>`}</div>
       <${page[3]} user=${user} onDemo=${loadAuth} />
-    </main></div>${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${pages} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
+    </main></div>${install && html`<${Dialog} title="Als App installieren" onClose=${() => setInstall(false)}>
+      <ol><li>Diese Seite in <strong>Safari</strong> öffnen.</li><li><strong>Teilen</strong> antippen (Quadrat mit Pfeil nach oben, je nach iOS-Version unter „…“).</li>
+        <li><strong>Zum Home-Bildschirm</strong> wählen und mit <strong>Hinzufügen</strong> bestätigen. Gibt es dort den Schalter „Als Web-App öffnen“, muss er eingeschaltet sein.</li></ol>
+      <p class="muted small">In der App einmal neu anmelden. Sie erreicht das EMS nur dort, wo auch diese Seite erreichbar ist (Heimnetz oder VPN).</p><//>`}${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${pages} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
 }
 
 // Schmale Bildschirme: Tabellen mit Eingabefeldern (oder mit Knöpfen, die sonst rechts abgeschnitten wären) werden je Zeile
