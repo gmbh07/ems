@@ -355,6 +355,33 @@ async def test_smart1_local_profile_and_probe():
     assert not await Discovery._profile_probe(FakeConn(), 1, probe)
 
 
+async def test_smart1_local_reads_control_values_every_cycle():
+    """Netz, PV, Speicher, Phasen und EVU-Abschaltung in jedem Zyklus, Temperaturen und Ähnliches seltener."""
+    inp = {}
+    for addr, val in ((20100, 500.0), (21500, 60.0), (23300, 50.0), (23700, 0.0)):
+        put(inp, addr, val, "f32")
+    conn = FakeConn(inp=inp)
+    drv = ProfileDriver(conn, 1, {}, load_profile(find_profile("smart1_local")))
+    calls, read = [], conn.read
+
+    async def counted(start, *a, **kw):
+        calls.append(start)
+        return await read(start, *a, **kw)
+    conn.read = counted
+    await drv.read()
+    assert len(calls) == 40
+    calls.clear()
+    for addr, val in ((20100, 900.0), (21500, 65.0), (23300, 51.0), (23700, 1.0)):
+        put(conn.input, addr, val, "f32")
+    v = await drv.read()
+    assert sorted(calls) == [20000, 20100, 20500, 21000, 21100, 21900, 22000, 22100, 22200, 22300, 22400, 23700]
+    assert v["grid_power"] == pytest.approx(900) and drv.last["evu_abschaltung"] == 1
+    assert v["battery_soc"] == pytest.approx(50) and drv.last["temp_boiler"] == pytest.approx(60)   # letzter Wert bleibt
+    drv._slow_until = {k: 0 for k in drv._slow_until}
+    v = await drv.read()
+    assert v["battery_soc"] == pytest.approx(51) and drv.last["temp_boiler"] == pytest.approx(65)
+
+
 def test_profiles_unit_ids_are_numbers():
     """„unit“ bei einem Punkt ist die Modbus-Unit-ID – Maßeinheiten stehen in „uom“."""
     from ems.drivers.profile_driver import list_profiles

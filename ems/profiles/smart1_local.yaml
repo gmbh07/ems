@@ -17,46 +17,49 @@ params:
   use_pv: {label: "PV übernehmen (1 = ja, 0 = nein)", default: 1, type: int, help: "0, wenn die Wechselrichter schon als eigene Geräte eingebunden sind"}
   use_battery: {label: "Speicher übernehmen (1 = ja, 0 = nein)", default: 1, type: int, help: "0, wenn die Speicher schon als eigene Geräte eingebunden sind"}
 points:
+  # Jeder Wert ist eine eigene Anfrage. Was die Regelung braucht (Netz, PV, Speicher, Phasen, EVU-Abschaltung), wird in
+  # jedem Zyklus gelesen, Einzelleistungen alle 5 s, Spannungen und Frequenz alle 10 s, Ladezustände alle 30 s,
+  # Temperaturen alle 60 s (every_s).
   einspeisung:         {addr: 20000, type: f32, fc: input, label: "Einspeisung", uom: "W"}
   bezug:               {addr: 20100, type: f32, fc: input, label: "Bezug", uom: "W"}
-  ohmpilot_leistung:   {addr: 20200, type: f32, fc: input, optional: true, label: "Leistung Ohmpilot", uom: "W"}
-  hvm_laden:           {addr: 20300, type: f32, fc: input, optional: true, label: "HVM Ladeleistung", uom: "W"}
-  hvm_entladen:        {addr: 20400, type: f32, fc: input, optional: true, label: "HVM Entladeleistung", uom: "W"}
+  ohmpilot_leistung:   {addr: 20200, type: f32, fc: input, every_s: 5, optional: true, label: "Leistung Ohmpilot", uom: "W"}
+  hvm_laden:           {addr: 20300, type: f32, fc: input, every_s: 5, optional: true, label: "HVM Ladeleistung", uom: "W"}
+  hvm_entladen:        {addr: 20400, type: f32, fc: input, every_s: 5, optional: true, label: "HVM Entladeleistung", uom: "W"}
   pv_gesamt:           {addr: 20500, type: f32, fc: input, label: "PV gesamt", uom: "W"}
-  pv_stall:            {addr: 20600, type: f32, fc: input, optional: true, label: "PV Stall", uom: "W"}
-  eigenverbrauch:      {addr: 20700, type: f32, fc: input, optional: true, label: "Eigenverbrauch", uom: "W"}
-  dyness_laden:        {addr: 20800, type: f32, fc: input, optional: true, label: "Dyness Ladeleistung", uom: "W"}
-  dyness_entladen:     {addr: 20900, type: f32, fc: input, optional: true, label: "Dyness Entladeleistung", uom: "W"}
+  pv_stall:            {addr: 20600, type: f32, fc: input, every_s: 5, optional: true, label: "PV Stall", uom: "W"}
+  eigenverbrauch:      {addr: 20700, type: f32, fc: input, every_s: 5, optional: true, label: "Eigenverbrauch", uom: "W"}
+  dyness_laden:        {addr: 20800, type: f32, fc: input, every_s: 5, optional: true, label: "Dyness Ladeleistung", uom: "W"}
+  dyness_entladen:     {addr: 20900, type: f32, fc: input, every_s: 5, optional: true, label: "Dyness Entladeleistung", uom: "W"}
   speicher_laden:      {addr: 21000, type: f32, fc: input, label: "Speicher Ladeleistung gesamt", uom: "W"}
   speicher_entladen:   {addr: 21100, type: f32, fc: input, label: "Speicher Entladeleistung gesamt", uom: "W"}
-  einspeisung_m500:    {addr: 21200, type: f32, fc: input, optional: true, label: "Einspeisung −500", uom: "W"}
-  netzfrequenz:        {addr: 21300, type: f32, fc: input, optional: true, label: "Netzfrequenz", uom: "Hz"}
-  soc_hvm:             {addr: 21400, type: f32, fc: input, optional: true, label: "SOC HVM", uom: "%"}
-  temp_boiler:         {addr: 21500, type: f32, fc: input, optional: true, label: "Temperatur Boiler", uom: "°C"}
-  u_l1:                {addr: 21600, type: f32, fc: input, optional: true, label: "Spannung L1", uom: "V"}
-  u_l2:                {addr: 21700, type: f32, fc: input, optional: true, label: "Spannung L2", uom: "V"}
-  u_l3:                {addr: 21800, type: f32, fc: input, optional: true, label: "Spannung L3", uom: "V"}
+  einspeisung_m500:    {addr: 21200, type: f32, fc: input, every_s: 5, optional: true, label: "Einspeisung −500", uom: "W"}
+  netzfrequenz:        {addr: 21300, type: f32, fc: input, every_s: 10, optional: true, label: "Netzfrequenz", uom: "Hz"}
+  soc_hvm:             {addr: 21400, type: f32, fc: input, every_s: 30, optional: true, label: "SOC HVM", uom: "%"}
+  temp_boiler:         {addr: 21500, type: f32, fc: input, every_s: 60, optional: true, label: "Temperatur Boiler", uom: "°C"}
+  u_l1:                {addr: 21600, type: f32, fc: input, every_s: 10, optional: true, label: "Spannung L1", uom: "V"}
+  u_l2:                {addr: 21700, type: f32, fc: input, every_s: 10, optional: true, label: "Spannung L2", uom: "V"}
+  u_l3:                {addr: 21800, type: f32, fc: input, every_s: 10, optional: true, label: "Spannung L3", uom: "V"}
   p_l1:                {addr: 21900, type: f32, fc: input, optional: true, label: "Leistung L1", uom: "W"}
   p_l2:                {addr: 22000, type: f32, fc: input, optional: true, label: "Leistung L2", uom: "W"}
   p_l3:                {addr: 22100, type: f32, fc: input, optional: true, label: "Leistung L3", uom: "W"}
   i_l1:                {addr: 22200, type: f32, fc: input, optional: true, label: "Strom L1", uom: "A"}
   i_l2:                {addr: 22300, type: f32, fc: input, optional: true, label: "Strom L2", uom: "A"}
   i_l3:                {addr: 22400, type: f32, fc: input, optional: true, label: "Strom L3", uom: "A"}
-  zellspannung_mittel: {addr: 22500, type: f32, fc: input, optional: true, label: "Zellspannung Mittel", uom: "V"}
-  nvp_va:              {addr: 22600, type: f32, fc: input, optional: true, label: "Scheinleistung Netzanschluss", uom: "VA"}
-  evu_var:             {addr: 22700, type: f32, fc: input, optional: true, label: "Blindleistung EVU", uom: "var"}
-  soc_dyness:          {addr: 22800, type: f32, fc: input, optional: true, label: "SOC Dyness", uom: "%"}
-  leistungsanforderung: {addr: 22900, type: f32, fc: input, optional: true, label: "Leistungsanforderung", uom: "W"}
-  dyness_zelle_min:    {addr: 23000, type: f32, fc: input, optional: true, label: "Dyness Zelltemperatur min", uom: "°C"}
-  dyness_zelle_max:    {addr: 23100, type: f32, fc: input, optional: true, label: "Dyness Zelltemperatur max", uom: "°C"}
-  dyness_zelle_mittel: {addr: 23200, type: f32, fc: input, optional: true, label: "Dyness Zelltemperatur Mittel", uom: "°C"}
-  soc_gesamt:          {addr: 23300, type: f32, fc: input, label: "SOC gesamt", uom: "%"}
-  hvm_temp_min:        {addr: 23400, type: f32, fc: input, optional: true, label: "HVM Temperatur min", uom: "°C"}
-  hvm_temp_max:        {addr: 23500, type: f32, fc: input, optional: true, label: "HVM Temperatur max", uom: "°C"}
-  soc_puffer:          {addr: 23600, type: f32, fc: input, optional: true, label: "SOC Pufferspeicher", uom: "%"}
+  zellspannung_mittel: {addr: 22500, type: f32, fc: input, every_s: 60, optional: true, label: "Zellspannung Mittel", uom: "V"}
+  nvp_va:              {addr: 22600, type: f32, fc: input, every_s: 5, optional: true, label: "Scheinleistung Netzanschluss", uom: "VA"}
+  evu_var:             {addr: 22700, type: f32, fc: input, every_s: 5, optional: true, label: "Blindleistung EVU", uom: "var"}
+  soc_dyness:          {addr: 22800, type: f32, fc: input, every_s: 30, optional: true, label: "SOC Dyness", uom: "%"}
+  leistungsanforderung: {addr: 22900, type: f32, fc: input, every_s: 5, optional: true, label: "Leistungsanforderung", uom: "W"}
+  dyness_zelle_min:    {addr: 23000, type: f32, fc: input, every_s: 60, optional: true, label: "Dyness Zelltemperatur min", uom: "°C"}
+  dyness_zelle_max:    {addr: 23100, type: f32, fc: input, every_s: 60, optional: true, label: "Dyness Zelltemperatur max", uom: "°C"}
+  dyness_zelle_mittel: {addr: 23200, type: f32, fc: input, every_s: 60, optional: true, label: "Dyness Zelltemperatur Mittel", uom: "°C"}
+  soc_gesamt:          {addr: 23300, type: f32, fc: input, every_s: 30, label: "SOC gesamt", uom: "%"}
+  hvm_temp_min:        {addr: 23400, type: f32, fc: input, every_s: 60, optional: true, label: "HVM Temperatur min", uom: "°C"}
+  hvm_temp_max:        {addr: 23500, type: f32, fc: input, every_s: 60, optional: true, label: "HVM Temperatur max", uom: "°C"}
+  soc_puffer:          {addr: 23600, type: f32, fc: input, every_s: 30, optional: true, label: "SOC Pufferspeicher", uom: "%"}
   evu_abschaltung:     {addr: 23700, type: f32, fc: input, optional: true, label: "EVU-Abschaltung", uom: ""}
-  ohmpilot_regler:     {addr: 23800, type: f32, fc: input, optional: true, label: "Ohmpilot Regler", uom: "%"}
-  min_einspeisung_nvp: {addr: 23900, type: f32, fc: input, optional: true, label: "Mindesteinspeisung NVP", uom: "W"}
+  ohmpilot_regler:     {addr: 23800, type: f32, fc: input, every_s: 5, optional: true, label: "Ohmpilot Regler", uom: "%"}
+  min_einspeisung_nvp: {addr: 23900, type: f32, fc: input, every_s: 5, optional: true, label: "Mindesteinspeisung NVP", uom: "W"}
 values:
   pv_power: "pv_gesamt if use_pv else None"
   battery_power: "speicher_laden - speicher_entladen if use_battery else None"

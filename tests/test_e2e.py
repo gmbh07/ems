@@ -1,11 +1,14 @@
 """End-to-End: Simulator + EMS-Regelung (Nulleinspeisung + Eigenverbrauch)."""
 import asyncio
+import socket
 
 from ems.config import Config
 from ems.__main__ import build
 from sim.simulator import Plant, serve
 
-PORT = 5299
+with socket.socket() as _s:                      # freier Port, damit Testläufe nebeneinander möglich sind
+    _s.bind(("127.0.0.1", 0))
+    PORT = _s.getsockname()[1]
 
 
 def make_cfg(**over):

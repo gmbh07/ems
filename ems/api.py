@@ -26,12 +26,12 @@ import secrets
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
 from . import __version__
 from .app import EmsApp
+from .compress import CompressText, PackedStatic
 from .drivers import catalog
 from .drivers.base import CANONICAL
 from .drivers.loxone import number
@@ -251,14 +251,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         page = page.replace("/static/app.mjs", f"/static/app.mjs?v={v}").replace("/static/app.css", f"/static/app.css?v={v}")
         return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
-    @app.middleware("http")
-    async def _static_revalidate(request: Request, call_next):
-        resp = await call_next(request)
-        if request.url.path.startswith("/static/"):
-            resp.headers.setdefault("Cache-Control", "no-cache")    # immer kurz nachfragen (304 bei unverändert)
-        return resp
-
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.add_middleware(CompressText)
+    app.mount("/static", PackedStatic(directory=STATIC), name="static")
 
     # ------------------------------------------------------------------ Anmeldung
     @app.get("/api/auth/state")

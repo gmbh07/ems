@@ -316,29 +316,40 @@ function flowGroups(site, devices) {
 
 // Linie mit laufenden Punkten. Die Bewegung läuft unabhängig von den Abfragen durch: neue Werte ändern nur das Ziel für
 // Tempo und Richtung, die Punkte beschleunigen, bremsen oder kehren weich um. speed > 0: von 1 nach 2 (Einheiten/s), 0: Ruhe
+// Die Punkte sind eine gestrichelte Linie mit runden Enden: je Bild ändert sich nur der Versatz (ein Wert je Linie), der
+// Farbverlauf blendet sie an beiden Enden ein und aus. Alle Linien teilen sich einen Takt; ruhende kosten nichts. Die Punkte
+// liegen in einer eigenen Ebene über dem Bild, damit der Browser nicht bei jedem Schritt alles neu zeichnet.
 const FLOW_DOTS = 4;
-function FlowLine({ x1, y1, x2, y2, speed, color: c }) {
-  const box = useRef(null), st = useRef({ pos: 0, v: 0, a: 0, target: 0 });
-  st.current.target = speed;
+const flowTick = { lines: new Set(), raf: 0, last: null };
+const flowStep = (now) => {
+  if (flowTick.last != null && now - flowTick.last < 12) { flowTick.raf = requestAnimationFrame(flowStep); return; }   // 60 Bilder/s genügen
+  const dt = flowTick.last == null ? 0 : Math.min(0.1, (now - flowTick.last) / 1000); flowTick.last = now;
+  for (const line of [...flowTick.lines]) if (!line(dt)) flowTick.lines.delete(line);
+  flowTick.raf = flowTick.lines.size ? requestAnimationFrame(flowStep) : 0;
+  if (!flowTick.raf) flowTick.last = null;
+};
+const flowRun = (line) => { flowTick.lines.add(line); if (!flowTick.raf) flowTick.raf = requestAnimationFrame(flowStep); };
+let flowIds = 0;
+function FlowDots({ x1, y1, x2, y2, speed, color: c }) {
+  const dots = useRef(null), st = useRef({ pos: 0, v: 0, a: 0, shown: null }), [id] = useState(() => `flow${++flowIds}`);
+  const len = Math.hypot(x2 - x1, y2 - y1), gap = len / FLOW_DOTS;
   useEffect(() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)"), len = Math.hypot(x2 - x1, y2 - y1);
-    let raf, last = null;
-    const step = (now) => {
-      const s = st.current, dt = last == null ? 0 : Math.min(0.1, (now - last) / 1000), k = 1 - Math.exp(-dt / 0.6); last = now;
-      s.v += (s.target - s.v) * k; s.a += ((s.target ? 1 : 0) - s.a) * k;
-      if (!still.matches) s.pos = (((s.pos + s.v * dt / len) % 1) + 1) % 1;
-      [...(box.current?.children || [])].forEach((el, i) => {
-        const f = (s.pos + i / FLOW_DOTS) % 1, edge = Math.min(1, Math.min(f, 1 - f) / 0.12);     // an beiden Enden ein- und ausblenden
-        el.setAttribute("transform", `translate(${(x1 + (x2 - x1) * f).toFixed(2)},${(y1 + (y2 - y1) * f).toFixed(2)})`);
-        el.style.opacity = (edge * s.a).toFixed(3);
-      });
-      raf = requestAnimationFrame(step);
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    const line = (dt) => {
+      const s = st.current, el = dots.current, k = 1 - Math.exp(-dt / 0.6);
+      if (!el) return false;
+      s.v += (speed - s.v) * k; s.a += ((speed ? 1 : 0) - s.a) * k;
+      if (!still.matches) s.pos = (((s.pos + s.v * dt / gap) % 1) + 1) % 1;
+      el.style.strokeDashoffset = (-s.pos * gap).toFixed(2);
+      const a = s.a.toFixed(2); if (a !== s.shown) { el.style.opacity = a; s.shown = a; }
+      return speed !== 0 ? !still.matches || s.a < 0.995 : s.a > 0.005;
     };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [x1, y1, x2, y2]);
-  return html`<g><path class=${`fl${speed ? " on" : ""}`} d=${`M${x1},${y1} L${x2},${y2}`} style=${speed ? `stroke:${c}` : ""} />
-    <g ref=${box} style=${`fill:${c}`} class="pts">${Array.from({ length: FLOW_DOTS }, (_, i) => html`<circle key=${i} r="4.5" style="opacity:0" />`)}</g></g>`;
+    flowRun(line);
+    return () => flowTick.lines.delete(line);
+  }, [speed, len]);
+  return html`<g><linearGradient id=${id} gradientUnits="userSpaceOnUse" x1=${x1} y1=${y1} x2=${x2} y2=${y2} style=${`color:${c}`}>
+      ${[[0, 0], [0.14, 1], [0.86, 1], [1, 0]].map(([o, a]) => html`<stop key=${o} offset=${o} stop-color="currentColor" stop-opacity=${a} />`)}</linearGradient>
+    <path ref=${dots} d=${`M${x1},${y1} L${x2},${y2}`} stroke=${`url(#${id})`} stroke-dasharray=${`0 ${gap}`} /></g>`;
 }
 
 function Flow({ site, devices = [] }) {
@@ -351,6 +362,11 @@ function Flow({ site, devices = [] }) {
   const max = Math.max(500, ...nodes.map(n => Math.abs(n.v || 0)));
   // Ringfarbe nach Richtung: grün = Erzeugung, Einspeisung, Laden · orange = Verbrauch, Netzbezug, Entladen
   const ring = (n) => { const g = grp?.id || n.id; return Math.abs(n.v || 0) <= 20 ? "var(--axis)" : (g === "pv" ? n.v > 0 : g === "grid" ? n.v < 0 : g === "battery" ? n.v > 0 : false) ? "var(--flow-green)" : "var(--flow-orange)"; };
+  const lines = nodes.map((n, i) => {
+    const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
+    const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0;
+    return { x, y, uy, x1: CX + ux * 7, y1: CY + uy * 7, x2: x - ux * r, y2: y - uy * r, color: ring(n), speed: on ? (inward ? -1 : 1) * (22 + 48 * Math.sqrt(Math.abs(n.v) / max)) : 0 };
+  });
   const click = (fn) => ({ role: "button", tabindex: "0", onClick: fn, onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } });
   const open = (n) => setPath(grp ? (n.dev ? [grp.id, sel?.id === n.id ? undefined : n.id].filter(Boolean) : [grp.id]) : [n.id]);
   const can = (n) => grp ? !!n.dev : n.items.length > 0;
@@ -362,12 +378,10 @@ function Flow({ site, devices = [] }) {
   return html`<div class="flow">
     <div class="flow-nav" role="navigation" aria-label="Energiefluss-Ebene">${grp && html`<button class="ghost small" onClick=${() => setPath([])}>‹ Zurück</button>`}
       <strong>${mid.name}</strong><span>${W(mid.v)}${mid.soc != null ? ` · ${pct(mid.soc)}` : ""}</span>${!grp && html`<span class="muted small" style="margin-left:auto">Kreis anklicken: Geräte einzeln</span>`}</div>
-    ${!many && html`<svg viewBox=${`55 ${-T} 530 ${H + T}`} role="group" aria-label=${`Energiefluss ${mid.name}`}>
-      ${nodes.map((n, i) => { const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
-        const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0, up = uy < 0.2, c = ring(n), dim = n.offline || n.v == null, stack = !grp && n.items.length > 1;
+    ${!many && html`<div class="flow-pic"><svg viewBox=${`55 ${-T} 530 ${H + T}`} role="group" aria-label=${`Energiefluss ${mid.name}`}>
+      ${nodes.map((n, i) => { const { x, y, uy, x1, y1, x2, y2, speed, color: c } = lines[i], up = uy < 0.2, dim = n.offline || n.v == null, stack = !grp && n.items.length > 1;
         const val = n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v)), name = cut(n.name), soc = n.soc != null;
-        return html`<g key=${n.id}><${FlowLine} x1=${CX + ux * 7} y1=${CY + uy * 7} x2=${x - ux * r} y2=${y - uy * r} color=${c}
-            speed=${on ? (inward ? -1 : 1) * (22 + 48 * Math.sqrt(Math.abs(n.v) / max)) : 0} />
+        return html`<g key=${n.id}><path class=${`fl${speed ? " on" : ""}`} d=${`M${x1},${y1} L${x2},${y2}`} style=${speed ? `stroke:${c}` : ""} />
           <g class=${`node${can(n) ? " can" : ""}${dim ? " dim" : ""}${sel?.id === n.id ? " sel" : ""}`} transform=${`translate(${x},${y})`} ...${can(n) ? click(() => open(n)) : {}} aria-label=${`${n.name} ${val}${soc ? `, ${pct(n.soc)}` : ""}${stack ? `, ${n.items.length} Geräte` : ""}`}>
             <title>${n.name}${n.note ? ` – ${n.note}` : ""}${stack ? ` – ${n.items.length} Einträge` : ""}</title>${stack && html`<circle class="back" cx="8" r=${r - 2} />`}<circle r=${r} style=${`stroke:${c}`} />
             ${icon(n.icon, 0, 0, 38, "var(--text)")}
@@ -375,6 +389,7 @@ function Flow({ site, devices = [] }) {
               : html`<text class="n" text-anchor="middle" y=${r + 19}>${name}</text><text class="v" text-anchor="middle" y=${r + 36}>${val}</text>${soc && html`<text class="v" text-anchor="middle" y=${r + 53}>${pct(n.soc)}</text>`}`}</g></g>`; })}
       <circle class="hub" cx=${CX} cy=${CY} r="7" />
     </svg>
+    <svg class="flow-dots" viewBox=${`55 ${-T} 530 ${H + T}`} aria-hidden="true">${nodes.map((n, i) => { const { x1, y1, x2, y2, speed, color } = lines[i]; return html`<${FlowDots} key=${n.id} ...${{ x1, y1, x2, y2, speed, color }} />`; })}</svg></div>
     <div class="flow-key muted small"><span><i style="background:var(--flow-green)"></i>Erzeugung, Einspeisung, Laden</span><span><i style="background:var(--flow-orange)"></i>Verbrauch, Netzbezug, Entladen</span></div>`}
     ${many && html`<div class="flow-list">${nodes.map(n => html`<button key=${n.id} class=${`flow-row${sel?.id === n.id ? " sel" : ""}`} disabled=${!can(n)} onClick=${() => open(n)}>
       <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : "var(--text)")}</svg>
@@ -819,11 +834,30 @@ function Dialog({ title, onClose, children, footer }) {
     <div class="dlg-b">${children}</div>${footer && html`<div class="dlg-f">${footer}</div>`}</dialog>`;
 }
 
+// fn alle ms ausführen – nicht in verdeckten Tabs (beim Zurückkehren sofort) und nicht, solange die letzte Abfrage noch läuft
+function repeat(fn, ms) {
+  let busy = 0, due = false;
+  const run = async () => {
+    if (document.hidden) { due = true; return; }
+    if (busy && Date.now() - busy < 20000) return;
+    const t = busy = Date.now();
+    try { await fn(); } finally { if (busy === t) busy = 0; }
+  };
+  const back = () => { if (!document.hidden && due) { due = false; run(); } };
+  const timer = setInterval(run, ms);
+  document.addEventListener("visibilitychange", back);
+  return () => { clearInterval(timer); document.removeEventListener("visibilitychange", back); };
+}
+
 function usePoll(fn, ms, deps = []) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
-  const load = useCallback(async () => { try { setData(await fn()); setErr(null); } catch (e) { setErr(e.message); } }, deps);
-  useEffect(() => { load(); if (!ms) return; const t = setInterval(load, ms); return () => clearInterval(t); }, [load]);
+  const seq = useRef(0);                                // überholte Antworten (z. B. nach Zeitraumwechsel) verwerfen
+  const load = useCallback(async () => {
+    const n = ++seq.current;
+    try { const d = await fn(); if (n === seq.current) { setData(d); setErr(null); } } catch (e) { if (n === seq.current) setErr(e.message); }
+  }, deps);
+  useEffect(() => { load(); return ms ? repeat(load, ms) : undefined; }, [load]);
   return [data, load, err];
 }
 
@@ -1556,8 +1590,7 @@ function History() {
     load();
     // laufender Zeitraum: regelmäßig nachladen (Stunden-Ansicht rückt mit)
     if (+addUnit(start, unit, 1) < Date.now() - 60000 && !(HOURS[unit] && +start >= +startOf(new Date(), unit) - 600000)) return;
-    const t = setInterval(() => { if (HOURS[unit] && +start >= +startOf(new Date(), unit) - 600000) setStart(startOf(new Date(), unit)); else load(); }, 30000);
-    return () => clearInterval(t);
+    return repeat(() => HOURS[unit] && +start >= +startOf(new Date(), unit) - 600000 ? setStart(startOf(new Date(), unit)) : load(), 30000);
   }, [keys, unit, start]);
   const info = Object.fromEntries((avail || []).map(a => [a.key, a]));
   const lbl = (k) => { const a = info[k]; if (!a) return k; const m = METRIC[a.metric] || a.metric; return a.device === "Anlage" ? m : `${a.device}: ${m}`; };
@@ -4211,6 +4244,7 @@ function Economy({ user }) {
   const cur = e?.currency || "€";
   return html`<h1>Wirtschaftlichkeit</h1><${EcoTabs} active="economy" admin=${admin} />
     ${!e ? html`<p class="muted">Lade …</p>` : !e.configured ? html`<div class="card"><p>Noch keine Investitionen erfasst. ${admin ? html`Unter <a href="#/economy-invest">Investitionen</a> die Kosten der Anlage eintragen – Amortisation und Rendite werden dann aus den gemessenen Ersparnissen berechnet.` : "Ein Administrator kann die Investitionen eintragen."}</p></div>` : html`
+    ${e.as_of && html`<p class="muted small">Berechnet: ${fmtTs(e.as_of)}</p>`}
     <div class="tiles">
       <div class="tile"><div class="label">Investition</div><div class="value">${eur0(e.invest_total, cur)}</div><div class="sub">${e.invest_until_now !== e.invest_total ? `bis heute ${money(e.invest_until_now, cur)}, Rest geplant` : "nach Abzug der Förderungen"}</div></div>
       <div class="tile"><div class="label">Rückfluss bis heute</div><div class="value">${eur0(e.returned, cur)}</div><div class="sub">${e.amortized_pct != null ? `${nf1.format(e.amortized_pct)} % amortisiert` : ""}</div>

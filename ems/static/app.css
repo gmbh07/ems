@@ -162,7 +162,10 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .flow .fi { stroke-width: 1.6; }
 .flow .fl { stroke: var(--axis); stroke-width: 2; transition: stroke .8s, stroke-opacity .8s; }
 .flow .fl.on { stroke-opacity: .45; }
-.flow .pts { transition: fill .8s; pointer-events: none; }
+.flow-pic { position: relative; }
+.flow-dots { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; will-change: transform; }
+.flow-dots path { stroke-width: 9; opacity: 0; }
+.flow-dots linearGradient { transition: color .8s; }
 .flow .hub { fill: var(--axis); }
 .flow-key { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; }
 .flow-key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }

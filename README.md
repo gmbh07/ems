@@ -1231,6 +1231,18 @@ deploy/, proxmox/        Installer, systemd-Unit, Proxmox-VM-Skript
 Mitgelieferte Bibliotheken: Preact/htm und uPlot (MIT bzw. Apache-2.0, siehe `ems/static/vendor/LICENSES.txt`).
 Lizenzhinweise zu übernommenen Community-Registerkarten stehen in `THIRD_PARTY_NOTICES.md`.
 
+## Leistung
+
+- **Auswertungen** (Energie, Verlauf, Analyse, Wirtschaftlichkeit) lesen über eigene Datenbankverbindungen in eigenen
+  Threads. Regelung und Aufzeichnung laufen währenddessen weiter.
+- **Wirtschaftlichkeit**: Das Ergebnis wird nach dem Start und nach geänderten Eingaben im Hintergrund vorausberechnet.
+  Geänderte Einstellungen, Preise, Gutschriften und nachgetragene Energie gelten sofort; der laufende Tag wird beim
+  Öffnen im Hintergrund nachgeführt. Der Zeitpunkt steht auf der Seite („Berechnet: …“).
+- **Übertragung**: Oberfläche und Antworten der Schnittstelle werden komprimiert (gzip), wenn der Browser es kann.
+- **Verdeckte Browser-Tabs** fragen nichts ab. Beim Zurückkehren werden die Werte sofort erneuert.
+- **Viele Einzelanfragen** (z. B. smart1 local mit 40 Werten): Im Geräteprofil lässt sich je Wert mit `every_s` festlegen,
+  dass er seltener gelesen wird. Regelgrößen kommen in jedem Zyklus.
+
 ## Grenzen
 
 - Herstellerprofile sind nicht am echten Gerät verifiziert (siehe oben).
