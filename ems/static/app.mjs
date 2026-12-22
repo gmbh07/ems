@@ -847,7 +847,7 @@ function Overview({ user }) {
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
     ${devs.length > 0 && devs.every(d => d.function === "monitor") && html`<div class="alert">Alle Geräte sind auf „Nur Monitoring“ – die Übersicht bleibt leer, bis geprüfte Geräte in den Energiefluss aufgenommen werden. <a href="#/devices">Geräte</a></div>`}
     ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
-    ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid" && d.function !== "monitor") ? "der Netzzähler antwortet nicht." : devs.some(d => d.role === "grid") ? html`der Netzzähler ist auf „Nur Monitoring“. <a href="#/devices">In Energiefluss aufnehmen</a>` : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
+    ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid" && d.function !== "monitor") ? "der Netzzähler antwortet nicht." : devs.some(d => d.role === "grid") ? html`der Netzzähler ist auf „Nur Monitoring“. <a href="#/assign">Zuordnung</a>` : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
     <div class="tiles">
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
         <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
@@ -1811,7 +1811,9 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
   const allFields = kind && deviceFields(kind, entry, devices, dev?.id);
   // Neue Geräte starten immer als „Nur Monitoring“ ohne Regelung – Funktion und Freigabe erst nach dem Anlegen
   const later = ["function", "flow_pv", "flow_battery", "pv_excludes", "control.active"];
-  const fields = !allFields || editing ? allFields : { ...allFields, specific: allFields.specific.filter(f => !later.includes(f[0])), extra: allFields.extra.filter(f => !later.includes(f[0])) };
+  // Beim Bearbeiten stehen Funktion, Einbauort und Datenpunkte gesammelt unter Geräte → Zuordnung
+  const moved = ["function", "flow_pv", "flow_battery", "pv_excludes", "grid_meter", "meter.role", "invert_grid", "parent_meter"];
+  const fields = !allFields ? allFields : editing ? { ...allFields, specific: allFields.specific.filter(f => !moved.includes(f[0])) } : { ...allFields, specific: allFields.specific.filter(f => !later.includes(f[0])), extra: allFields.extra.filter(f => !later.includes(f[0])) };
   const title = editing ? `${dev.name} bearbeiten` : mode === "replace" ? `${dev.name} ersetzen` : "Gerät hinzufügen";
   const onField = (p, v) => setCfg(c => set(c, p, v));
   const values = test?.values || dev?.live?.values || {};
@@ -1836,16 +1838,14 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
       ${!editing && html`<div class="alert small">Neue Geräte starten als <strong>„Nur Monitoring“</strong>: Das EMS liest und zeichnet auf, zählt die Werte aber nicht mit und regelt nichts. Nach der Prüfung unter Geräte „In Energiefluss aufnehmen“ und danach „Regelung freigeben“ wählen.${mode === "replace" ? ` Bis dahin fehlen die Werte von „${dev.name}“ in Energiefluss und Regelung.` : ""}</div>`}
       ${entry?.hint && html`<div class="alert small">${entry.hint}</div>`}
       <${Fields} fields=${fields.common} data=${cfg} onChange=${onField} />
-      <h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />
+      ${editing && html`<div class="alert small">Funktion im Energiefluss, Einbauort und Datenpunkte: <a href="#/assign" onClick=${onClose}>Geräte → Zuordnung</a></div>`}
+      ${fields.specific.length > 0 && html`<h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />`}
       <details><summary class="muted">Erweitert</summary><div style="margin-top:12px"><${Fields} fields=${fields.extra} data=${cfg} onChange=${onField} /></div></details>
       ${test && html`<div class=${`alert ${test.ok ? "" : "err"}`} style="margin-top:12px">${test.ok ? html`<strong>✓ Verbindung erfolgreich</strong> – ${test.vendor} ${test.model}` : html`<strong>Keine Verbindung:</strong> ${test.error}`}</div>`}
-      ${Object.keys(values).length > 0 && html`<h3>Messwerte & Anzeige</h3><p class="muted small">„Übersicht“ zeigt den Wert als Kachel auf der Startseite. Alle Werte stehen für Alarme zur Verfügung.</p>
-        <table><thead><tr><th>Wert</th><th class="r">Aktuell</th><th>Bezeichnung</th><th>Übersicht</th><th>Aufzeichnen</th></tr></thead><tbody>
-        ${Object.entries({ ...raw, ...values }).filter(([, v]) => typeof v === "number").map(([k, v]) => { const sc = cfg.sensors?.[k] || {}, pm = rawMeta[k] || {};
-          return html`<tr><td>${METRIC[k] || pm.label || k}</td><td class="r">${fmtMetric(k, v, pm.unit ?? undefined)}</td>
-            <td><input value=${sc.label || ""} placeholder=${METRIC[k] || pm.label || k} onInput=${e => onField(`sensors.${k}`, { record: true, ...sc, label: e.target.value || null })} /></td>
-            <td><input type="checkbox" aria-label="auf Übersicht" checked=${!!sc.dashboard} onChange=${e => onField(`sensors.${k}`, { record: true, ...sc, dashboard: e.target.checked })} /></td>
-            <td><input type="checkbox" aria-label="aufzeichnen" checked=${sc.record ?? ["temperature", "battery_soc"].includes(k)} onChange=${e => onField(`sensors.${k}`, { ...sc, record: e.target.checked })} /></td></tr>`; })}
+      ${Object.keys(values).length > 0 && html`<h3>Messwerte</h3><p class="muted small">Aufzeichnung und Übersicht je Datenpunkt: Geräte → Zuordnung.</p>
+        <table><thead><tr><th>Wert</th><th class="r">Aktuell</th></tr></thead><tbody>
+        ${Object.entries({ ...raw, ...values }).filter(([, v]) => typeof v === "number").map(([k, v]) => { const pm = rawMeta[k] || {};
+          return html`<tr><td>${METRIC[k] || pm.label || k}</td><td class="r">${fmtMetric(k, v, pm.unit ?? undefined)}</td></tr>`; })}
         </tbody></table>`}`}
   </${Dialog}>`;
 }
@@ -1962,16 +1962,8 @@ function Smart1Import({ dev, onClose, onSaved }) {
       ${Object.keys(inv.info).length > 0 && html`<details open><summary><strong>Geräteinfo</strong></summary><dl class="kv" style="margin:6px 0 10px">
         ${Object.entries(inv.info).map(([k, v]) => html`<dt>${S1_INFO[k] || k}</dt><dd>${String(v)}</dd>`)}</dl></details>`}
       <h3>Zuordnung für die Anlage</h3>
-      <p class="muted small">Vorschlag aus den Namen der smart1-Elemente – bitte prüfen. „nicht verwenden“, wenn es den Wert nicht gibt oder das Gerät schon direkt eingebunden ist.</p>
-      <div class="fields">
-        ${S1_MAP.map(([k, lbl, u]) => { const cands = inv.items.filter(i => u === "%" ? i.unit.trim() === "%" : S1_POWER.includes(i.unit.trim().toLowerCase()));
-          const cur = opts[k] ?? "-"; const known = cur === "-" || cands.some(c => c.name === cur);
-          return html`<label class="f"><span>${lbl}</span><select value=${cur} onChange=${e => setOpts(o => ({ ...o, [k]: e.target.value }))}>
-            <option value="-">– nicht verwenden –</option>${!known && html`<option value=${cur}>${cur} (nicht gefunden)</option>`}
-            ${cands.map(c => html`<option value=${c.name}>${c.name} (${num(c.value, c.unit)})</option>`)}</select></label>`; })}
-        <label class="f"><span><input type="checkbox" checked=${!!opts.use_pv} onChange=${e => setOpts(o => ({ ...o, use_pv: e.target.checked }))} /> PV übernehmen</span><span class="help">aus, wenn die Wechselrichter schon eigene Geräte im EMS sind</span></label>
-        <label class="f"><span><input type="checkbox" checked=${!!opts.use_battery} onChange=${e => setOpts(o => ({ ...o, use_battery: e.target.checked }))} /> Speicher übernehmen</span><span class="help">aus, wenn der Speicher schon ein eigenes Gerät im EMS ist</span></label>
-      </div>
+      <p class="small">${S1_MAP.map(([k, lbl]) => `${lbl}: ${!opts[k] || opts[k] === "-" ? "–" : opts[k]}`).join(" · ")}</p>
+      <p class="muted small">Aus den Namen der smart1-Elemente vorgeschlagen und als „Automatisch“ übernommen. Prüfen und ändern unter <a href="#/assign">Geräte → Zuordnung</a>.</p>
       <h3>Werte übernehmen</h3>
       <div class="row" style="margin-bottom:8px;flex-wrap:wrap"><input type="search" aria-label="Elemente filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:220px" />
         <button class="small" onClick=${() => setMany(inv.items.filter(i => i.valid).map(i => [i.key, i.unit]), true)}>alle Messwerte aufzeichnen</button>
@@ -2084,18 +2076,168 @@ function CatalogStep({ catalog, kind, setKind, onPick }) {
       <td><span class="badge">${protoText(c)}</span></td><td class="r"><button onClick=${() => onPick(c)}>Wählen</button></td></tr>`)}</tbody></table>`;
 }
 
+// ---------------------------------------------------------------------- Zuordnung: Datenpunkte → Funktionen
+const ASSIGN_FN = [
+  { id: "grid", name: "Netzanschluss", metric: d => d.kind === "meter" ? "power" : "grid_power", cap: "Netzleistung bzw. Bezug", minus: "abzüglich Einspeisung",
+    text: "Leistung am Übergabepunkt. Positiv = Bezug, negativ = Einspeisung. Normalerweise zählt genau ein Gerät." },
+  { id: "pv", name: "PV-Erzeugung", metric: () => "pv_power", cap: "PV-Leistung",
+    text: "Alle angehakten Geräte werden addiert. Eine Summe und die darin enthaltenen Wechselrichter nicht gleichzeitig anhaken." },
+  { id: "battery", name: "Speicher", metric: () => "battery_power", cap: "Speicherleistung bzw. Laden", minus: "abzüglich Entladen",
+    text: "Positiv = laden, negativ = entladen. Mehrere Speicher werden addiert, der Ladestand gemittelt." },
+  { id: "load", name: "Verbraucher und Unterzähler", metric: () => "power", cap: "Leistung",
+    text: "Wallboxen, Heizung und Schalter zählen als eigene Gruppe. Zähler zeigen Teilbereiche des Hausverbrauchs, sie erhöhen ihn nicht." },
+];
+const GEN_KINDS = ["inverter", "hybrid", "ems"], LOAD_KINDS = ["wallbox", "heater", "heatpump", "switch"];
+const POWER_METRICS = ["grid_power", "pv_power", "ac_power", "battery_power", "power"];
+const unitOf = (x) => (x.unit || UNIT[x.key] || (METRIC[x.key] && x.key.includes("power") && x.key !== "power_factor" ? "W" : "")).trim();
+const fitsMetric = (x, m) => m === "battery_soc" ? unitOf(x) === "%" : m === "temperature" ? unitOf(x) === "°C" : ["w", "kw", "mw"].includes(unitOf(x).toLowerCase());
+const pointName = (x) => x.label || METRIC[x.key] || x.key;
+const pointValue = (d, key, metric) => { const x = d.sources.find(s => s.key === key); if (!x || x.value == null) return null;
+  return x.value * (POWER_METRICS.includes(metric) ? { kw: 1000, mw: 1e6 }[unitOf(x).toLowerCase()] || 1 : 1); };
+// Vorschau des Werts mit der (auch noch nicht gespeicherten) Zuordnung – rechnet wie das EMS in assign.py
+function assignedValue(d, metric) {
+  const p = d.points[metric] || {};
+  if (p.source === "-") return null;
+  let v = p.source ? pointValue(d, p.source, metric) : d.auto[metric];
+  if (v == null && !p.source && metric === "pv_power" && d.kind === "inverter") v = d.auto.ac_power;
+  if (v != null && p.source && p.minus) { const m = pointValue(d, p.minus, metric); v = m == null ? null : v - m; }
+  if (v != null && p.invert) v = -v;
+  return v != null && d.invert_grid && (metric === "grid_power" || metric === "power" && d.kind === "meter") ? -v : v;
+}
+
+function PointSelect({ d, metric, value, onChange, label, optional }) {
+  const show = (x) => `${pointName(x)}${x.value == null ? "" : ` (${nf1.format(x.value)}${unitOf(x) ? ` ${unitOf(x)}` : ""})`}`;
+  const list = [...d.sources].sort((a, b) => pointName(a).localeCompare(pointName(b), "de"));
+  const fit = list.filter(x => fitsMetric(x, metric)), other = list.filter(x => !fitsMetric(x, metric));
+  const auto = d.auto[metric], known = !value || value === "-" || list.some(x => x.key === value);
+  return html`<select aria-label=${`${d.name}: ${label}`} value=${value || ""} onChange=${e => onChange(e.target.value || null)}>
+    <option value="">${optional ? "– nichts –" : `Automatisch${auto == null ? " (kein Wert)" : ` (${fmtMetric(metric, auto)})`}`}</option>
+    ${!optional && html`<option value="-">nicht verwenden</option>`}
+    ${!known && html`<option value=${value}>${value} (liefert derzeit nichts)</option>`}
+    ${fit.length > 0 && html`<optgroup label="Passende Datenpunkte">${fit.map(x => html`<option key=${x.key} value=${x.key}>${show(x)}</option>`)}</optgroup>`}
+    ${other.length > 0 && html`<optgroup label="Weitere Datenpunkte">${other.map(x => html`<option key=${x.key} value=${x.key}>${show(x)}</option>`)}</optgroup>`}</select>`;
+}
+
+function AssignRow({ d, fn, devices, change }) {
+  const metric = fn.metric(d), on = !!d.counts[fn.id], isMeter = d.kind === "meter";
+  const setPoint = (m, patch) => { const p = { ...(d.points[m] || {}), ...patch }; if (!p.source || p.source === "-") p.minus = null; if (p.source === "-") p.invert = false; change(d.id, { points: { [m]: p } }); };
+  const count = (v) => change(d.id, { counts: { [fn.id]: v, ...(isMeter && v ? { [fn.id === "grid" ? "load" : "grid"]: false } : {}) },
+    ...(isMeter && v && fn.id === "load" && !["sub", "consumer"].includes(d.role) ? { role: "sub" } : {}) });
+  const field = (m, cap, minus) => { const p = d.points[m] || {};
+    return html`<label class="as-f"><span>${cap}</span><${PointSelect} d=${d} metric=${m} label=${cap} value=${p.source} onChange=${v => setPoint(m, { source: v })} /></label>
+      ${minus && p.source && p.source !== "-" && html`<label class="as-f"><span>${minus}</span><${PointSelect} d=${d} metric=${m} label=${minus} optional=${true} value=${p.minus} onChange=${v => setPoint(m, { minus: v })} /></label>`}`; };
+  const v = assignedValue(d, metric), others = devices.filter(x => ["inverter", "hybrid"].includes(x.kind) && x.id !== d.id);
+  const check = (label, checked, onChange) => html`<label class="small as-c"><input type="checkbox" checked=${!!checked} onChange=${e => onChange(e.target.checked)} /> ${label}</label>`;
+  return html`<div class=${`as-row${on ? "" : " off"}`}>
+    <label class="as-on"><input type="checkbox" aria-label=${`${d.name} zählt für ${fn.name}`} checked=${on} onChange=${e => count(e.target.checked)} />
+      <span><strong>${d.name}</strong><span class="muted small">${KIND[d.kind] || d.kind}${!d.enabled ? " · deaktiviert" : !d.online ? " · offline" : ""}</span></span></label>
+    <div class="as-fields">
+      ${field(metric, fn.cap, fn.minus)}
+      ${fn.id === "pv" && field("ac_power", "AC-Leistung (für den Hausverbrauch)")}
+      ${fn.id === "battery" && field("battery_soc", "Ladestand")}
+      ${fn.id === "load" && d.kind === "heater" && field("temperature", "Temperatur")}
+      ${fn.id === "load" && isMeter && html`<label class="as-f"><span>Einbauort</span><select aria-label=${`${d.name}: Einbauort`} value=${d.role === "consumer" ? "consumer" : "sub"} onChange=${e => change(d.id, { role: e.target.value })}>
+        <option value="sub">${ROLE.sub}</option><option value="consumer">${ROLE.consumer}</option></select></label>`}
+      ${fn.id === "load" && html`<label class="as-f"><span>Hängt hinter Zähler</span><select aria-label=${`${d.name}: hängt hinter Zähler`} value=${d.parent_meter || ""} onChange=${e => change(d.id, { parent_meter: e.target.value || null })}>
+        <option value="">– keiner –</option>${devices.filter(x => x.kind === "meter" && x.id !== d.id).map(x => html`<option key=${x.id} value=${x.id}>${x.name}</option>`)}</select></label>`}
+      ${(fn.id === "grid" || fn.id === "load" && isMeter) && check("Vorzeichen umdrehen", d.invert_grid, x => change(d.id, { invert_grid: x }))}
+      ${fn.id === "battery" && check("Vorzeichen umdrehen", d.points.battery_power?.invert, x => setPoint("battery_power", { invert: x }))}
+      ${fn.id === "pv" && d.kind === "ems" && on && others.length > 0 && html`<div class="as-ex"><span class="small">Nicht in dieser Summe enthalten <${InfoTip} text="Angehakte Wechselrichter fehlen in der PV-Summe dieses Geräts und zählen zusätzlich, ohne Warnung vor Doppelzählung. Sie müssen hier auch selbst angehakt sein. Wechselrichter, die in der Summe schon enthalten sind, nicht anhaken." /></span>
+        ${others.map(x => check(x.name, d.pv_excludes.includes(x.id), c => change(d.id, { pv_excludes: c ? [...d.pv_excludes, x.id] : d.pv_excludes.filter(y => y !== x.id) })))}</div>`}
+    </div>
+    <div class="as-val"><b>${fmtMetric(metric, v)}</b>${fn.id === "battery" && html`<span class="small muted">${pct(assignedValue(d, "battery_soc"))}</span>`}<span class="small muted">${on ? "zählt" : "zählt nicht"}</span></div></div>`;
+}
+
+// Welche Geräte kommen für eine Funktion in Frage?
+const assignable = (d, fn) => {
+  const has = (m) => d.auto[m] != null || d.points[m];
+  if (fn.id === "load") return LOAD_KINDS.includes(d.kind) || d.kind === "meter" && !d.counts.grid && d.role !== "pv";
+  if (fn.id === "grid" && d.kind === "meter") return true;
+  if (!GEN_KINDS.includes(d.kind)) return false;
+  return fn.id === "pv" || d.kind === "ems" || (fn.id === "battery" ? d.kind === "hybrid" || has("battery_power") : d.counts.grid || has("grid_power"));
+};
+
+function AssignSensors({ devices, change }) {
+  const [id, setId] = useState(""), [q, setQ] = useState("");
+  const list = devices.filter(d => d.sources.length), d = list.find(x => x.id === id) || list[0];
+  if (!d) return html`<p class="muted small">Noch keine Datenpunkte – sie erscheinen, sobald ein Gerät Werte liefert.</p>`;
+  const cur = (x) => ({ label: null, unit: x.unit || null, dashboard: false, ...d.sensors[x.key], record: d.sensors[x.key]?.record ?? ["temperature", "battery_soc"].includes(x.key) });
+  const upd = (x, patch) => change(d.id, { sensors: { [x.key]: { ...cur(x), ...patch } } });
+  const rows = d.sources.filter(x => !q || `${pointName(x)} ${x.key}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => pointName(a).localeCompare(pointName(b), "de"));
+  return html`<div class="row free" style="margin-bottom:8px"><select aria-label="Gerät" style="max-width:260px" value=${d.id} onChange=${e => setId(e.target.value)}>${list.map(x => html`<option key=${x.id} value=${x.id}>${x.name}</option>`)}</select>
+      <input type="search" aria-label="Datenpunkte filtern" placeholder="Filtern …" style="max-width:220px" value=${q} onInput=${e => setQ(e.target.value)} /><span class="muted small">${rows.length} Datenpunkte</span></div>
+    <div class="scroll" style="max-height:420px;overflow-y:auto"><table><thead><tr><th>Datenpunkt</th><th class="r">Aktuell</th><th>Bezeichnung im EMS</th><th>Aufzeichnen</th><th>Übersicht</th></tr></thead><tbody>
+      ${rows.map(x => { const c = cur(x), n = pointName(x); return html`<tr key=${`${d.id}:${x.key}`}><td>${n}</td><td class="r">${fmtMetric(x.key, x.value, x.unit ?? undefined)}</td>
+        <td><input aria-label=${`Bezeichnung ${n}`} value=${c.label || ""} placeholder=${n} onInput=${e => upd(x, { label: e.target.value || null })} /></td>
+        <td><input type="checkbox" aria-label=${`${n} aufzeichnen`} checked=${!!c.record} onChange=${e => upd(x, { record: e.target.checked })} /></td>
+        <td><input type="checkbox" aria-label=${`${n} auf Übersicht`} checked=${!!c.dashboard} onChange=${e => upd(x, { dashboard: e.target.checked })} /></td></tr>`; })}</tbody></table></div>`;
+}
+
+// smart1-Portal: Zähler → Verwendung in der Energiestatistik (Verbindung und Import: Seite API)
+function Smart1Mapping({ st, reload }) {
+  const saved = st.mapping || {};
+  const [map, setMap] = useState(saved), [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useLock(Object.keys(saved).length > 0);
+  useEffect(() => setMap(st.mapping || {}), [st.plant, JSON.stringify(st.mapping)]);
+  const energy = (st.counters || []).filter(c => !c.type || c.type.toLowerCase() === "energy"), used = Object.values(map);
+  const dirty = JSON.stringify(map) !== JSON.stringify(saved);
+  const save = async () => { setBusy(true); try { await api("/api/integrations/smart1", { method: "PUT", body: { mapping: map } }); toast("Gespeichert"); setLocked(true); reload(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  return html`<div class="card"><h2>smart1-Portal: Zähler für die Energiestatistik</h2>
+    <p class="muted small">Betrifft nur die aus dem Portal importierten vergangenen Tage, nicht die Live-Werte oben. Verbindung, Anlage und Import: <a href="#/api">API</a>.</p>
+    <${LockBox} locked=${locked}><table><thead><tr><th>Zähler im Portal</th><th>Verwendung im EMS</th></tr></thead><tbody>
+      ${energy.map(c => html`<tr key=${c.id}><td>${c.name}<div class="muted small">${c.id}${c.hardware ? ` · ${c.hardware}` : ""}</div></td>
+        <td><select aria-label=${`Rolle ${c.name}`} value=${map[c.id] || ""} onChange=${e => { const m = { ...map }; if (e.target.value) m[c.id] = e.target.value; else delete m[c.id]; setMap(m); }}>
+          <option value="">nicht verwenden</option>${Object.entries(st.roles || {}).map(([r, n]) => html`<option value=${r}>${n}</option>`)}</select>
+          ${map[c.id] === "home" && /eigenverbrauch/i.test(c.name) && html`<div class="small" style="color:var(--critical-text)">⚠ „Eigenverbrauch“ ist der selbst genutzte PV-Strom, nicht der Hausverbrauch</div>`}
+          ${map[c.id] && used.filter(x => x === map[c.id]).length > 1 && html`<div class="small muted">wird mit den anderen „${st.roles?.[map[c.id]]}“-Zählern addiert</div>`}</td></tr>`)}
+      ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table></${LockBox}>
+    <p class="muted small">Mehrere Zähler mit derselben Verwendung werden addiert – z. B. zwei PV-Anlagen (nur, wenn ein Gesamtzähler die zweite nicht schon enthält). Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet. Nach einer geänderten Zuordnung werden beim nächsten Import alle übernommenen Tage neu geholt.</p>
+    <div class="row">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
+      ${dirty ? html`<button class="ghost" onClick=${() => { setMap(saved); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}</div></div>`;
+}
+
+function Assignments() {
+  const [data, reload] = usePoll(() => api("/api/assignments"), 5000);
+  const [draft, setDraft] = useState({}), [locked, setLocked] = useLock(), [busy, setBusy] = useState(false);
+  // Änderungen je Gerät sammeln: points, counts und sensors zusammenführen, alles andere ersetzen
+  const change = (id, patch) => setDraft(all => { const n = { ...(all[id] || {}) };
+    Object.entries(patch).forEach(([k, v]) => { n[k] = ["points", "counts", "sensors"].includes(k) ? { ...(n[k] || {}), ...v } : v; }); return { ...all, [id]: n }; });
+  if (!data) return html`<h1>Zuordnung</h1><p class="muted">Lade …</p>`;
+  const devices = data.devices.map(d => { const c = draft[d.id]; return c ? { ...d, ...c, points: { ...d.points, ...c.points }, counts: { ...d.counts, ...c.counts }, sensors: { ...d.sensors, ...c.sensors } } : d; });
+  const dirty = Object.keys(draft).length > 0, st = data.site || {};
+  const save = async () => { setBusy(true);
+    try { await api("/api/assignments", { method: "PUT", body: { changes: Object.entries(draft).map(([id, c]) => ({ id, ...c })) } }); toast("Zuordnung gespeichert"); setDraft({}); setLocked(true); reload(); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const bar = html`<div class="row as-bar">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
+    ${dirty ? html`<button class="ghost" onClick=${() => { setDraft({}); setLocked(true); }}>Verwerfen</button><span class="small muted">${Object.keys(draft).length === 1 ? "1 Gerät" : `${Object.keys(draft).length} Geräte`} geändert, noch nicht gespeichert</span>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}</div>`;
+  return html`<h1>Zuordnung</h1>
+    <p class="muted">Welcher Datenpunkt gehört zu welcher Funktion? Das Häkchen bestimmt, ob das Gerät dafür in Energiefluss, Statistik und Regelung zählt. „Automatisch“ nimmt den Wert, den das Geräteprofil vorsieht.</p>
+    <div>${(data.warnings || []).map(w => html`<div class="alert warn" key=${w}>⚠ ${w}</div>`)}</div>
+    ${devices.length === 0 && html`<div class="alert">Noch keine Geräte eingerichtet. <a href="#/devices">Gerät hinzufügen</a></div>`}
+    ${bar}
+    <${LockBox} locked=${locked}>
+      ${ASSIGN_FN.map(fn => { const list = devices.filter(d => assignable(d, fn)).sort((a, b) => !!b.counts[fn.id] - !!a.counts[fn.id]);
+        return html`<div class="card" key=${fn.id}><h2>${fn.name}</h2><p class="muted small">${fn.text}</p>
+          ${list.map(d => html`<${AssignRow} key=${d.id} d=${d} fn=${fn} devices=${devices} change=${change} />`)}
+          ${list.length === 0 && html`<p class="muted small">Kein passendes Gerät eingerichtet.</p>`}
+          ${fn.id === "grid" && list.filter(d => d.counts.grid).length > 1 && html`<div class="alert warn small">Mehrere Geräte am Netzanschluss – ihre Leistungen werden addiert.</div>`}</div>`; })}
+      <div class="card" key="home"><h2>Hausverbrauch</h2><p class="muted small" style="margin-bottom:0">Wird berechnet: Netzleistung ${W(st.grid_power)} + AC-Leistung der Erzeuger ${W(st.inverter_ac_power)} = <strong>${W(st.load_power)}</strong> (gespeicherter Stand). Speicher sind in der AC-Leistung enthalten.</p></div>
+      <div class="card" key="sensors"><h2>Aufzeichnung und Übersicht</h2><p class="muted small">Weitere Datenpunkte für Verlauf, Alarme und als Kachel auf der Übersicht.</p><${AssignSensors} devices=${devices} change=${change} /></div>
+    </${LockBox}>
+    ${devices.length > 0 && !locked && bar}
+    ${data.smart1?.connected && html`<${Smart1Mapping} st=${data.smart1} reload=${reload} />`}`;
+}
+
 // ---------------------------------------------------------------------- Schnittstellen (API)
 function Smart1Card({ st, reload }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState("");
-  const [map, setMap] = useState(st.mapping || {});
   const [from, setFrom] = useState(st.import_from || "");
-  useEffect(() => { setMap(st.mapping || {}); setFrom(st.import_from || ""); }, [st.plant, JSON.stringify(st.mapping), st.import_from]);
+  useEffect(() => setFrom(st.import_from || ""), [st.plant, st.import_from]);
   const run = async (what, fn, ok) => { setBusy(what); try { const r = await fn(); if (r && r.ok === false) toast(r.error, true); else if (ok) toast(typeof ok === "function" ? ok(r) : ok); setKey(""); reload(); } catch (err) { toast(err.message, true); } finally { setBusy(""); } };
   const put = (body, ok = "Gespeichert") => run("speichern", () => api("/api/integrations/smart1", { method: "PUT", body }), ok);
-  const energy = (st.counters || []).filter(c => !c.type || c.type.toLowerCase() === "energy");
-  const used = Object.values(map);
-  const dirty = JSON.stringify(map) !== JSON.stringify(st.mapping || {}) || from !== (st.import_from || "");
+  const nMap = Object.keys(st.mapping || {}).length;
+  const dirty = from !== (st.import_from || "");
   const [locked, setLocked] = useLock(!!st.connected && Object.keys(st.mapping || {}).length > 0);
   return html`<div class="card"><h2>smart1-Portal</h2>
     <p class="muted small">Liest über die CSV-Export-API des smart1-Portals die 5-Minuten-Werte deiner Zähler (PV-Erzeugung, Bezug, Einspeisung …) und übernimmt sie als Stundenenergie in Energie- und Wirtschaftlichkeitsauswertung – für alle Tage, an denen das EMS selbst noch nicht gemessen hat (z. B. die Jahre vor dem EMS). Eigene Messungen des EMS und Viertelstundenwerte des Netzbetreibers werden nie überschrieben; Tageswerte aus einem Datei-Import (z. B. Solar.web) ersetzt smart1 durch die genaueren 5-Minuten-Werte. Nur lesend.</p>
@@ -2105,18 +2247,11 @@ function Smart1Card({ st, reload }) {
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Anlage
           <select aria-label="smart1 Anlage" value=${st.plant || ""} disabled=${!!busy} onChange=${e => put({ plant: e.target.value }, "Anlage gewechselt")}>${(st.plants || []).map(p => html`<option value=${p.id}>${p.name} (${p.uid || p.id})</option>`)}</select></label>
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Importieren ab
-          <input type="date" aria-label="smart1 Import ab" value=${from} onInput=${e => setFrom(e.target.value)} /><span class="muted">leer = die letzten 365 Tage</span></label></div>
-      <table><thead><tr><th>Zähler im Portal</th><th>Verwendung im EMS</th></tr></thead><tbody>
-        ${energy.map(c => html`<tr><td>${c.name}<div class="muted small">${c.id}${c.hardware ? ` · ${c.hardware}` : ""}</div></td>
-          <td><select aria-label=${`Rolle ${c.name}`} value=${map[c.id] || ""} onChange=${e => { const m = { ...map }; if (e.target.value) m[c.id] = e.target.value; else delete m[c.id]; setMap(m); }}>
-            <option value="">nicht verwenden</option>${Object.entries(st.roles || {}).map(([r, n]) => html`<option value=${r}>${n}</option>`)}</select>
-            ${map[c.id] === "home" && /eigenverbrauch/i.test(c.name) && html`<div class="small" style="color:var(--critical-text)">⚠ „Eigenverbrauch“ ist der selbst genutzte PV-Strom, nicht der Hausverbrauch</div>`}
-            ${map[c.id] && used.filter(x => x === map[c.id]).length > 1 && html`<div class="small muted">wird mit den anderen „${st.roles?.[map[c.id]]}“-Zählern addiert</div>`}</td></tr>`)}
-        ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table></${LockBox}>
-      <p class="muted small">Mehrere Zähler mit derselben Verwendung werden addiert – z. B. zwei PV-Anlagen (nur, wenn ein Gesamtzähler die zweite nicht schon enthält). Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet. Nach einer geänderten Zuordnung werden beim nächsten Import alle übernommenen Tage neu geholt.</p>
+          <input type="date" aria-label="smart1 Import ab" value=${from} onInput=${e => setFrom(e.target.value)} /><span class="muted">leer = die letzten 365 Tage</span></label></div></${LockBox}>
+      <p class="small">${nMap ? `${nMap} Zähler zugeordnet.` : "⚠ Noch keine Zähler zugeordnet – ohne Zuordnung wird nichts importiert."} <a href="#/assign">Zuordnung ansehen und ändern</a></p>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
-        ${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || !!busy} onClick=${() => { put({ mapping: map, import_from: from }); setLocked(true); }}>Speichern</button>
-          ${dirty ? html`<button class="ghost" onClick=${() => { setMap(st.mapping || {}); setFrom(st.import_from || ""); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}
+        ${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || !!busy} onClick=${() => { put({ import_from: from }); setLocked(true); }}>Speichern</button>
+          ${dirty ? html`<button class="ghost" onClick=${() => { setFrom(st.import_from || ""); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}
         <button disabled=${dirty || !!busy || !Object.keys(st.mapping || {}).length} onClick=${() => run("import", () => api("/api/integrations/smart1/sync", { method: "POST" }), r => `smart1 importiert – ${r.imported_days} Tage in der Statistik`)}>${busy === "import" ? "Importiere … (kann bei mehreren Jahren einige Minuten dauern)" : "Jetzt importieren"}</button>
         <label class="small row" style="gap:6px"><input type="checkbox" checked=${st.auto} onChange=${e => put({ auto: e.target.checked })} /> automatisch alle 6 h nachladen</label>
         <span style="flex:1"></span>
@@ -5265,7 +5400,7 @@ const PAGES = [
   ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
   ["economy-gridfees", "Netzentgelte", "⚖", EconomyGridFees, false, "economy"], ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
   ["history", "Verlauf", "∿", History, false],
-  ["devices", "Geräte", "⚙", Devices, false], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
+  ["devices", "Geräte", "⚙", Devices, false], ["assign", "Zuordnung", "⇄", Assignments, true, "devices"], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["control-nak", "Netzanschluss (NAK)", "✓", ControlNak, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["notices", "Meldungsarchiv", "✓", NoticeArchive, false, "events"], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["system", "System", "⛭", System, true],

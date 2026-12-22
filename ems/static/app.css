@@ -288,3 +288,15 @@ a.tile.link:hover { border-color: var(--accent); }
   color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15);
   font: normal 400 13px/1.45 system-ui, sans-serif; white-space: normal; text-align: left; cursor: default; }
 @media (forced-colors: active) { .itip-i { forced-color-adjust: auto; } }
+
+/* Zuordnung */
+.as-row { display: grid; grid-template-columns: minmax(170px, 1fr) 3fr minmax(90px, auto); gap: 8px 16px; align-items: start; padding: 12px 0; border-top: 1px solid var(--border); }
+.as-row.off .as-fields, .as-row.off .as-val { opacity: .6; }
+.as-on { display: flex; gap: 10px; align-items: flex-start; } .as-on > span { display: grid; }
+.as-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px 12px; align-items: end; }
+.as-f { display: grid; gap: 2px; font-size: .82rem; color: var(--text-2); min-width: 0; }
+.as-c { display: flex; gap: 6px; align-items: center; min-height: 36px; }
+.as-ex { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; }
+.as-val { display: grid; text-align: right; }
+.as-bar { margin-bottom: 14px; }
+@media (max-width: 760px) { .as-row { grid-template-columns: 1fr auto; } .as-fields { grid-column: 1 / -1; grid-row: 2; } }

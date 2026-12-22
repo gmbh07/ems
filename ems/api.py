@@ -41,6 +41,10 @@ STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "ems_session"
 
 
+class AssignIn(BaseModel):
+    changes: list[dict]
+
+
 class DeviceFunctionIn(BaseModel):
     function: Literal["flow", "monitor"]
     flow_pv: bool | None = None
@@ -410,6 +414,21 @@ def create_app(ems: EmsApp) -> FastAPI:
         except (ValueError, ValidationError) as exc:
             raise _err(exc)
         return {"ok": True, "warnings": ems.ctrl.flow_warnings()}
+
+    @app.get("/api/assignments", dependencies=[Depends(admin)])
+    def assignments():
+        return ems.assignments()
+
+    @app.put("/api/assignments", dependencies=[Depends(admin)])
+    async def save_assignments(body: AssignIn):
+        """Datenpunkte und Funktionen mehrerer Geräte auf einmal speichern (Geräte → Zuordnung)."""
+        try:
+            await ems.save_assignments(body.changes)
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        return {"ok": True}
 
     @app.put("/api/devices/{dev_id}/mode", dependencies=[Depends(admin)])
     async def device_mode(dev_id: str, body: ModeIn):

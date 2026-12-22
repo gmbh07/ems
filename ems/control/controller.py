@@ -276,12 +276,12 @@ class Controller:
             if dup:
                 out.append(f"Erzeugung wird möglicherweise doppelt gezählt: {e.name} (Werte eines anderen EMS) "
                            f"und {', '.join(dup)}. Ein Gerät auf „Nur Monitoring“ stellen, dessen Erzeugung abwählen oder – "
-                           f"wenn es in der PV-Summe fehlt – bei {e.name} unter „Nicht in der PV-Summe enthalten“ ankreuzen.")
+                           f"wenn es in der PV-Summe fehlt – bei {e.name} „Nicht in dieser Summe enthalten“ ankreuzen (Geräte → Zuordnung).")
             miss = [d.name for d in inv if not d.flow_pv and d.id in e.cfg.pv_excludes]
             if miss:
                 out.append(f"Erzeugung fehlt im Energiefluss: {', '.join(miss)} ist in der PV-Summe von {e.name} nicht "
                            "enthalten und zählt derzeit nicht mit – der Hausverbrauch wird zu niedrig angezeigt. "
-                           "Nach Prüfung der Werte in den Energiefluss aufnehmen.")
+                           "Nach Prüfung der Werte unter Geräte → Zuordnung anhaken.")
         ems_b = [d.name for d in fl if d.kind == "ems" and d.flow_battery and d.v("battery_power") is not None]
         oth_b = [d.name for d in fl if d.kind != "ems" and d.kind != "meter" and d.flow_battery
                  and d.v("battery_power") is not None]

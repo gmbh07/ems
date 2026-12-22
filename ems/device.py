@@ -5,6 +5,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from .assign import apply_points
 from .config import DeviceConfig
 from .drivers.base import Driver
 
@@ -50,6 +51,7 @@ class Device:
         self.driver = driver
         self.series_id = series_id or cfg.id
         self.state = DeviceState(offline_since=time.time())
+        self.auto_values: dict = {}      # Werte des Treibers vor der Zuordnung eigener Datenpunkte
         self._ready = False
         self._next_setup = 0.0
         self.sp: dict[str, _Setpoint] = {}
@@ -170,7 +172,12 @@ class Device:
             vals = await self.driver.read()
             if self.kind == "meter" and vals.get("power") is None and vals.get("grid_power") is not None:
                 vals["power"] = vals["grid_power"]
+            self.auto_values = vals
+            if self.cfg.points:
+                vals = apply_points(self.kind, self.cfg.points, vals, self.driver.last,
+                                    getattr(self.driver, "point_meta", None) or {})
             if self.cfg.invert_grid:
+                vals = dict(vals)
                 for k in ("power", "grid_power", "power_l1", "power_l2", "power_l3"):
                     if vals.get(k) is not None and (k != "power" or self.kind == "meter"):
                         vals[k] = -vals[k]
@@ -284,6 +291,7 @@ class Device:
             "flow_pv": self.cfg.flow_pv,
             "flow_battery": self.cfg.flow_battery,
             "pv_excludes": self.cfg.pv_excludes,
+            "points": {k: v.model_dump() for k, v in self.cfg.points.items()},
             "role": self.cfg.meter.role if self.kind == "meter" or self.cfg.grid_meter else None,
             "parent_meter": self.cfg.parent_meter,
             "capabilities": sorted(self.driver.capabilities),

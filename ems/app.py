@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
+from . import assign
 from .auth import Auth
 from .config import SETTINGS_SECTIONS, Config, DeviceConfig
 from .control.controller import Controller
@@ -377,6 +378,7 @@ class EmsApp:
         # Anfrage. Erst nach Prüfung von Werten und Verbindung: Energiefluss, dann Regelung freigeben.
         dc.function = "monitor"
         dc.control.active = False
+        dc.points = {}                       # Datenpunkte gehören zum Gerät: neu zuordnen (Geräte → Zuordnung)
         series_id = dev_id
         async with self.ctrl.lock:
             if replace_id:
@@ -418,6 +420,7 @@ class EmsApp:
         dc = self.validate_device(data, dev_id)
         if dc.driver != row["config"].get("driver"):
             dc.values_confirmed = False       # anderes Profil: Bestätigung gilt nicht mehr
+            dc.points = {}                    # und die Datenpunkte heißen anders
         async with self.ctrl.lock:
             self.db.update_device(dev_id, dc.model_dump(exclude_none=True))
             rt = self._runtime(dev_id)
@@ -466,6 +469,37 @@ class EmsApp:
             name = cfg.get("name") or dev_id
             self.alerts.event("info", f"{name}: {'nur Monitoring' if function == 'monitor' else 'im Energiefluss'}",
                               "", dev_id, notify=False)
+
+    def assignments(self) -> dict:
+        """Geräte → Zuordnung: alle Geräte mit Datenpunkten und den Funktionen, für die sie zählen."""
+        return {"devices": [assign.view(r, self._runtime(r["id"])) for r in self.db.list_devices()],
+                "site": self.ctrl.site, "warnings": self.ctrl.flow_warnings(), "smart1": self.smart1.info()}
+
+    async def save_assignments(self, changes: list[dict]) -> None:
+        """Zuordnungen mehrerer Geräte speichern – erst alle prüfen, dann übernehmen."""
+        rows = {r["id"]: r for r in self.db.list_devices()}
+        todo = []
+        for ch in changes:
+            row = rows.get(str(ch.get("id")))
+            if not row:
+                raise KeyError(ch.get("id"))
+            rt = self._runtime(row["id"])
+            cfg = assign.change_config(row["kind"] or (rt.kind if rt else ""), row["config"], ch)
+            for ref in (cfg.get("parent_meter"), *(cfg.get("pv_excludes") or [])):
+                if ref and ref not in rows and ref not in (row["config"].get("parent_meter"),
+                                                           *(row["config"].get("pv_excludes") or [])):
+                    raise ValueError("Gerät nicht gefunden")
+            self.validate_device(cfg, row["id"])
+            todo.append((row, cfg))
+        for row, cfg in todo:
+            await self.update_device(row["id"], cfg)
+            rt = self._runtime(row["id"])
+            if rt and cfg.get("function") == "monitor" and row["config"].get("function", "flow") != "monitor":
+                async with self.ctrl.lock:
+                    await rt.release_all()   # zählt nicht mehr im Energiefluss: Vorgaben zurücknehmen
+        if todo:
+            self.alerts.event("info", "Zuordnung geändert", ", ".join(r["name"] or r["id"] for r, _ in todo), None,
+                              notify=False)
 
     async def delete_device(self, dev_id: str) -> None:
         row = self.db.get_device(dev_id)

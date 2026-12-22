@@ -463,8 +463,18 @@ Einspeisung, Laden; oranger Ring: Verbrauch, Netzbezug, Entladen; grau: Ruhe. Ei
 - Zähler mit der Rolle „Unterverteilung“ oder „Einzelverbraucher“ erscheinen unter Verbraucher, abzüglich der Geräte,
   die dahinter schon einzeln gemessen werden. Was übrig bleibt, steht als „Übriger Verbrauch“.
 
+**Geräte → Zuordnung:** Hier steht gesammelt, welcher Datenpunkt zu welcher Funktion gehört.
+- **Netzanschluss, PV-Erzeugung, Speicher, Verbraucher:** Das Häkchen bestimmt, ob ein Gerät für diese Funktion zählt. Ist es
+  nirgends angehakt, steht das Gerät auf „Nur Monitoring“. Ein Fremd-EMS kann so z. B. nur für den Speicher zählen.
+- **Datenpunkt:** „Automatisch“ nimmt den Wert des Geräteprofils. Stattdessen lässt sich jeder Datenpunkt desselben Geräts wählen,
+  bei Netz und Speicher mit einem zweiten zum Abziehen (Bezug − Einspeisung, Laden − Entladen). kW und MW werden umgerechnet.
+  Liefert ein gewählter Datenpunkt nichts, bleibt der Wert leer, es gibt keinen stillen Ersatz.
+- Außerdem: Vorzeichen, Einbauort und übergeordneter Zähler, „Nicht in dieser Summe enthalten“, Aufzeichnung und Kacheln je
+  Datenpunkt sowie die Zähler des smart1-Portals für die Energiestatistik.
+- Bei einem anderen Geräteprofil oder Ersatzgerät werden die gewählten Datenpunkte zurückgesetzt, weil sie dort anders heißen.
+
 **Funktion im EMS – Energiefluss oder nur Monitoring:** Jedes Gerät hat eine Funktion (Geräte → Karte bzw.
-Bearbeiten → „Funktion im EMS“):
+Geräte → Zuordnung):
 - **Energiefluss**: Die Werte zählen in den Anlagenwerten – Übersicht, Energiestatistik,
   Wirtschaftlichkeit, Regelung und Logik-Bausteine mit Anlagenwerten. Steuerbare Geräte können geregelt werden.
 - **Nur Monitoring** (Standard bei neuen Geräten): Das Gerät wird gelesen und aufgezeichnet (Geräteseite, Verlauf, eigene Energiezähler,
@@ -472,13 +482,13 @@ Bearbeiten → „Funktion im EMS“):
 
 Typischer Fall: Ein anderer Energiemanager (z. B. smart1) liefert bereits die Gesamterzeugung, und dieselben
 Wechselrichter sind zusätzlich direkt eingebunden. Dann entweder die Wechselrichter auf „Nur Monitoring“ stellen
-oder beim anderen Energiemanager bzw. Hybrid-Wechselrichter „Erzeugung im Energiefluss zählen“ abwählen
+oder beim anderen Energiemanager bzw. Hybrid-Wechselrichter unter Geräte → Zuordnung das Häkchen bei PV-Erzeugung entfernen
 (Netz und Speicher zählen weiter). Erkennt das EMS eine mögliche Doppelzählung, weist es auf der Übersicht und
 unter Geräte darauf hin.
 
 Fehlt ein Wechselrichter in der PV-Summe des anderen Energiemanagers, wird der Hausverbrauch zu niedrig. Dann den
-Wechselrichter als eigenes Gerät in den Energiefluss aufnehmen und beim Energiemanager unter Bearbeiten →
-**„Nicht in der PV-Summe dieses Geräts enthalten“** ankreuzen: Er zählt zusätzlich, ohne Warnung vor Doppelzählung.
+Wechselrichter als eigenes Gerät in den Energiefluss aufnehmen und beim Energiemanager unter Geräte → Zuordnung
+**„Nicht in dieser Summe enthalten“** ankreuzen: Er zählt zusätzlich, ohne Warnung vor Doppelzählung.
 Steht er noch auf „Nur Monitoring“, meldet das EMS die fehlende Erzeugung. Beim Ersetzen des Wechselrichters geht die
 Zuordnung auf das neue Gerät über.
 
@@ -1036,7 +1046,7 @@ Messungen des EMS werden nie überschrieben; „Import entfernen“ löscht die 
 
 1. Im smart1-Portal unter *Konfiguration → Mein Profil* einen API-Schlüssel erzeugen und speichern.
 2. Unter **API** einfügen und verbinden, Anlage wählen.
-3. Den Zählern eine Verwendung zuordnen (PV-Erzeugung, Netzbezug, Einspeisung, ggf. Hausverbrauch und Speicher);
+3. Unter **Geräte → Zuordnung** den Zählern eine Verwendung zuordnen (PV-Erzeugung, Netzbezug, Einspeisung, ggf. Hausverbrauch und Speicher);
    das EMS schlägt sie anhand der Namen vor. Ohne Verbrauchszähler wird der Verbrauch berechnet.
 4. „Importieren ab“ wählen (leer = letzte 365 Tage) und importieren. Danach lädt das EMS alle 6 h nach.
 

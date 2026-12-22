@@ -111,6 +111,13 @@ class SensorConfig(BaseModel):
     dashboard: bool = False                    # auf dem Dashboard anzeigen
 
 
+class PointMap(BaseModel):
+    """Zuordnung eines Datenpunkts zu einem Gerätewert (Geräte → Zuordnung)."""
+    source: str | None = None                  # None = automatisch (Treiber), "-" = nicht verwenden
+    minus: str | None = None                   # zweiter Datenpunkt, der abgezogen wird (Bezug − Einspeisung)
+    invert: bool = False                       # Vorzeichen umdrehen
+
+
 class DeviceConfig(BaseModel):
     id: str
     name: str | None = None
@@ -142,6 +149,7 @@ class DeviceConfig(BaseModel):
     heatpump: HeatPumpConfig = Field(default_factory=HeatPumpConfig)
     switch: SwitchConfig = Field(default_factory=SwitchConfig)
     sensors: dict[str, SensorConfig] = Field(default_factory=dict)
+    points: dict[str, PointMap] = Field(default_factory=dict)   # Gerätewert → zugeordneter Datenpunkt
     options: dict = Field(default_factory=dict)  # treiberspezifisch (Profil-Parameter)
     values_confirmed: bool = False # Anwender hat die Messwerte eines unbestätigten Profils geprüft
 
