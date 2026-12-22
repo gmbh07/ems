@@ -300,10 +300,38 @@ function DecimalInput({ value, onValue, digits, nullable = true, ...rest }) {
       if (n === null) onValue(nullable ? null : 0); else if (n !== undefined) onValue(digits != null ? Math.round(n * 10 ** digits) / 10 ** digits : n); }} />`;
 }
 
+// „i“ neben einem Feld: Klick öffnet die Erklärung (Escape, erneuter Klick oder Klick daneben schließt)
+function InfoTip({ text, label = "Erklärung" }) {
+  const [open, setOpen] = useState(null);           // null oder Position {left, top} (fixiert, wird nicht abgeschnitten)
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(null);
+    window.addEventListener("scroll", close, true); window.addEventListener("resize", close);
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(null); };
+    const esc = (e) => { if (e.key === "Escape") setOpen(null); };
+    document.addEventListener("mousedown", away); document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc);
+      window.removeEventListener("scroll", close, true); window.removeEventListener("resize", close); };
+  }, [!!open]);
+  const toggle = (e) => {
+    if (open) return setOpen(null);
+    const r = e.currentTarget.getBoundingClientRect(), w = Math.min(340, window.innerWidth * 0.8);
+    const left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8));
+    const below = r.bottom + 6, top = below + 160 > window.innerHeight && r.top > 200 ? null : below;
+    setOpen({ left, width: w, ...(top == null ? { bottom: window.innerHeight - r.top + 6 } : { top }) });
+  };
+  if (!text) return null;
+  const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+  return html`<span class="itip free" ref=${ref}>
+    <button type="button" class="itip-i free" aria-label=${label} aria-expanded=${!!open} title=${label} onClick=${e => { stop(e); toggle(e); }}>i</button>
+    ${open && html`<span class="itip-pop" role="note" style=${Object.entries(open).map(([k, v]) => `${k}:${v}px`).join(";")} onClick=${stop}>${text}</span>`}</span>`;
+}
+
 function Field({ f, value, onChange }) {
   const [path, label, type, o = {}] = f;
   const id = "f_" + path.replace(/\./g, "_");
-  if (type === "bool") return html`<label class="check"><input id=${id} type="checkbox" checked=${!!(value ?? o.dflt)} onChange=${e => onChange(path, e.target.checked)} /><span>${label}${o.help && html` <span class="muted small">– ${o.help}</span>`}</span></label>`;
+  if (type === "bool") return html`<label class="check"><input id=${id} type="checkbox" checked=${!!(value ?? o.dflt)} onChange=${e => onChange(path, e.target.checked)} /><span>${label}${o.info && html` <${InfoTip} text=${o.info} label=${`Erklärung: ${label}`} />`}${o.help && html` <span class="muted small">– ${o.help}</span>`}</span></label>`;
   let input;
   if (type === "sel") input = html`<select id=${id} value=${value ?? ""} onChange=${e => { const v = e.target.value; onChange(path, o.num ? Number(v) : v === "" && o.nullable ? null : v); }}>
     ${o.nullable && html`<option value="">– keine –</option>`}
@@ -315,7 +343,7 @@ function Field({ f, value, onChange }) {
   else if (type === "date") input = html`<input id=${id} type="date" value=${value ?? ""} onChange=${e => onChange(path, e.target.value || (o.nullable ? null : ""))} />`;
   else input = html`<input id=${id} type=${type === "pw" ? "password" : "text"} value=${value ?? ""} autocomplete="off" placeholder=${o.placeholder || ""}
     onInput=${e => onChange(path, e.target.value === "" && o.nullable ? null : e.target.value)} />`;
-  return html`<label class="f" for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
+  return html`<label class="f" for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}${o.info && html` <${InfoTip} text=${o.info} label=${`Erklärung: ${label}`} />`}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
 }
 const resolveHelp = (f, data) => typeof f[3]?.help === "function" ? [f[0], f[1], f[2], { ...f[3], help: f[3].help(data) }] : f;
 const Fields = ({ fields, data, onChange }) => html`<div class="fields">${fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => html`<${Field} key=${f[0]} f=${resolveHelp(f, data)} value=${get(data, f[0])} onChange=${onChange} />`)}</div>`;
@@ -465,6 +493,68 @@ const SETTINGS = {
     ["public_metrics", "Prometheus-Metriken (/metrics) ohne Anmeldung", "bool"],
   ] },
 };
+
+// Ausführliche Erklärungen zu Einstellungen: erscheinen als „i“ neben dem Feld (Abschnitt.Feld → Text)
+const FIELD_INFO = {
+  "site.max_export_w": "Höchstens so viel Leistung darf am Netzanschluss ins Netz fließen – gemessen am Netzzähler. Das EMS hält die Grenze, indem es die Wechselrichter abregelt bzw. den Speicher laden lässt; Eigenverbrauch bleibt immer möglich. Üblich ist die netzwirksame Leistung aus dem Netzanschlusskonzept, 0 bedeutet Nulleinspeisung (netzneutraler Betrieb). Wirkt nur mit der PV-Regelung „Einspeisebegrenzung“.",
+  "site.export_limit_va": "Nennt das NAK die Grenze in kVA (Scheinleistung S), zählt auch die Blindleistung Q, die der Wechselrichter nach Q(U) aufnimmt oder abgibt. Erlaubt ist dann nur Wirkleistung P = √(S² − Q²). Beispiel: 18 kVA bei 7,8 kvar ergeben 16,2 kW. Die Blindleistung kommt vom Netzzähler; liefert er keine, rechnet das EMS mit dem cos φ darunter.",
+  "site.export_pf_min": "Ersatzwert, wenn der Netzzähler keine Blindleistung misst: Wirkleistung = Grenze × cos φ. 0,9 entspricht der größten Blindleistung, die Q(U) nach TOR verlangen kann (0,436 × S) – damit liegt man immer auf der sicheren Seite.",
+  "site.max_import_w": "Peak Shaving: Der Netzbezug soll diese Leistung nicht übersteigen. Dafür entlädt der Speicher, und steuerbare Verbraucher (Wallbox, Heizstab …) werden gedrosselt. Lohnt sich, wenn der Netzbetreiber nach der höchsten Leistung abrechnet.",
+  "site.control_point_w": "Auf diesen kleinen Wert Einspeisung regelt das EMS, statt auf genau 0. Weil Messung und Regelung etwas Zeit brauchen, entsteht so bei Lastsprüngen kein ungewollter Netzbezug. 10–30 W sind üblich.",
+  "site.priority_soc": "Bis zu diesem Ladestand hat der Speicher Vorrang: Er bekommt jeden Überschuss, Wallbox und Heizstab erst, was er nicht mehr aufnehmen kann. Darüber werden die Verbraucher nach Priorität versorgt. 0 % = Verbraucher haben immer Vorrang.",
+  "site.buffer_soc": "Ab diesem Ladestand darf der Speicher eine Wallbox im PV-Modus mit Strom stützen (z. B. wenn eine Wolke kommt). Darunter wird der Speicher nicht ins Auto entladen.",
+  "site.surplus_offset_w": "Ab dem Vorrang-Ladestand wird so viel Überschuss weiterhin eingespeist und nicht an Verbraucher verteilt – etwa um eine Mindesteinspeisung für eine Energiegemeinschaft zu halten.",
+  "site.control_interval_s": "Wie oft das EMS alle Geräte liest und neue Vorgaben rechnet. 2 s sind üblich. Kürzer belastet Modbus und Geräte stärker, länger regelt träger.",
+  "pv_control.mode": "Aus: Die Wechselrichter laufen frei, das EMS schreibt keine Grenzen. Einspeisebegrenzung: Das EMS regelt so ab, dass am Netzanschluss höchstens die Einspeisegrenze ins Netz geht. Feste Grenze: Alle steuerbaren Wechselrichter zusammen erzeugen höchstens den festen Wert. Externe Vorgabe: Die Grenze kommt über API, MQTT oder Modbus von einem anderen System.",
+  "pv_control.failsafe_limit_w": "Fällt der Netzzähler aus, weiß das EMS nicht mehr, wie viel eingespeist wird. Dann begrenzt es die Erzeugung der Wechselrichter auf diesen Wert – so kann die Einspeisung die Grenze auch ohne Verbrauch nicht überschreiten. Leer = Einspeisegrenze.",
+  "pv_control.stop_action": "Was beim Beenden oder Neustart des EMS mit den Wechselrichtern passiert. Freigeben: volle Leistung. Sichere Grenze: Die Erzeugung wird auf die Einspeisegrenze gesetzt – nötig, wenn das NAK eine Begrenzung verlangt. Zusammen mit „Rückfallzeit 0“ in den Geräteeinstellungen hält der Wechselrichter diese Grenze auch, solange das EMS nicht läuft.",
+  "pv_control.gain": "Wie stark der Regler je Durchlauf auf eine Abweichung reagiert: 1 = die ganze Abweichung sofort ausgleichen, 0,5 = die Hälfte. Kleiner regelt ruhiger, aber langsamer; größer schneller, kann aber pendeln.",
+  "pv_control.ramp_up_w": "Um so viel darf die PV-Grenze je Durchlauf über den aktuellen Bedarf steigen, damit Speicher und Verbraucher erkennen, dass mehr Leistung da ist. Zu groß = kurze Einspeisespitzen über der Grenze.",
+  "pv_control.deadband_w": "Ändert sich die berechnete Grenze um weniger als diesen Wert, wird nichts geschrieben. Schont die Wechselrichter und verhindert Pendeln um kleine Werte.",
+  "pv_control.refresh_s": "Auch ohne Änderung wird die Vorgabe spätestens nach dieser Zeit erneut geschrieben. So läuft die Rückfallzeit (Watchdog) im Wechselrichter nicht ab, nach der er die Grenze sonst selbst aufheben würde.",
+  "grid_operator.target": "Worauf sich die Grenze des Netzbetreibers bezieht. Einspeisung: am Netzanschluss darf höchstens der Wert ins Netz, Eigenverbrauch bleibt erlaubt (netzneutraler Betrieb bei 0 %). Erzeugung: die Wechselrichter dürfen insgesamt höchstens den Wert erzeugen, unabhängig vom Verbrauch. Was gilt, steht im Netzzugangsvertrag bzw. in der TOR.",
+  "grid_operator.rated_w": "Worauf sich die Prozentangaben der Stufen beziehen: 30 % sind 30 % dieser Leistung. Laut TOR ist das die Maximalkapazität der Anlage (installierte Wechselrichterleistung). Leer = Summe der Nennleistungen aller Wechselrichter aus den Geräteeinstellungen. Bei einer 0-%-Stufe und bei Stufen in Watt spielt der Wert keine Rolle.",
+  "grid_operator.debounce_s": "Ein Eingang muss so lange unverändert anliegen, bevor die Stufe wechselt. Filtert kurze Schaltflanken oder Prellen des Kontakts.",
+  "grid_operator.release_delay_s": "Strengere Stufen gelten sofort. Eine Lockerung (z. B. 0 % → 100 %) wird erst übernommen, wenn sie so lange anliegt – verhindert schnelles Hin- und Herschalten.",
+  "grid_operator.fallback": "Was gilt, wenn ein Eingang nicht gelesen werden kann (Gerät offline). Letzte Stufe halten ist meist richtig; „freigeben“ hebt eine Abschaltung auf, obwohl der Kontakt vielleicht geschlossen ist.",
+  "grid_operator.check_s": "Liegt die gemessene Leistung länger als diese Zeit über der Vorgabe, erscheint eine Meldung (z. B. wenn ein Wechselrichter die Grenze nicht umsetzt).",
+  "envelope.season": "Automatisch: Das EMS wählt die Kurve nach den Monaten in der Tabelle. Fest: Es gilt immer die gewählte Kurve, bis Sie umstellen – laut Hüllkurvenkonzept gilt ohne Umstellen die Sommerkurve.",
+  "envelope.reference_w": "Die Leistung, die 100 % der Hüllkurve entspricht – in der Regel die netzwirksame Leistung laut NAK. Leer = Wert aus dem Netzanschlusskonzept. Ohne Bezugsgröße wird in den reduzierten Zeiten nichts eingespeist.",
+  "nak.max_capacity_kva": "Summe der Ausgangsleistungen aller Wechselrichter, wie sie im NAK genehmigt ist. Sie bestimmt den Anlagentyp (Typ A bis 250 kW) und ob ein zentraler NA-Schutz nötig ist (über 30 kVA). Eine elektronische Begrenzung ändert die Maximalkapazität nicht.",
+  "nak.contract_kva": "Höchstens so viel darf am Netzanschluss ins Netz eingespeist werden (Vertragsleistung). Ist sie kleiner als die Maximalkapazität, braucht es eine Einspeisebegrenzung – statisch im Wechselrichter oder dynamisch über einen Zähler am Netzanschluss.",
+  "nak.contract_unit": "kVA = Scheinleistung (Wirk- und Blindleistung zusammen), kW = Wirkleistung. Bei kVA zählt auch die Blindleistung nach Q(U) – siehe „Einspeisegrenze als Scheinleistung“ unter Standort.",
+  "nak.relay_required": "Neuere NAKs verlangen, dass der Netzbetreiber die Anlage über einen Kontakt abschalten kann, meist Relais 1 im Smart Meter: Kontakt geschlossen = Einspeisung bzw. Leistung auf 0 %. Das EMS liest den Kontakt über einen Digitaleingang (Regelung → Netzbetreiber).",
+  "nak.inverter_limit": "Zusätzliche Begrenzung direkt im Wechselrichter, mit dessen eigenem Zähler. Sie wirkt auch, wenn das EMS ausfällt oder neu startet – die sicherste Lösung für eine Einspeisebegrenzung laut NAK.",
+  "nak.ev_max_kw": "Ladeleistung, die das NAK für die Ladeeinrichtung genehmigt (z. B. 11 kW). Das EMS prüft, ob die Wallboxen laut Einstellung (Strom × Phasen × Spannung) darunter bleiben.",
+  "nak.ev_contact_required": "Ab 3,68 kVA muss der Netzbetreiber die Ladeleistung reduzieren können. Bis Ende 2024 errichtete Ladestationen dürfen dafür einen potenzialfreien Kontakt nutzen, ab 2025 ist eine digitale Schnittstelle vorgeschrieben. Im EMS: Stufe unter Regelung → Netzbetreiber mit „Laden max. W“ oder „Verbraucher sperren“.",
+  "battery_control.mode": "Aus: Der Speicher regelt sich selbst (eigene Logik des Wechselrichters). Eigenverbrauch optimieren: Das EMS gibt Lade- und Entladeleistung so vor, dass möglichst wenig Netzbezug und Einspeisung entsteht, mit Tarif und Prognose. Feste Leistung: konstant laden bzw. entladen. Externe Vorgabe: Leistung kommt von einem anderen System.",
+  "battery_control.gain": "Wie stark der Speicherregler je Durchlauf auf eine Abweichung reagiert. Kleiner = ruhiger, größer = schneller, kann pendeln.",
+  "battery_control.balance_soc": "Bei mehreren Speichern wird die Leistung so verteilt, dass sich ihre Ladezustände angleichen, statt nach Größe.",
+  "battery_control.deadband_w": "Kleinere Änderungen der Speicherleistung werden nicht geschrieben – schont das Gerät.",
+  "battery_control.refresh_s": "Die Vorgabe wird spätestens nach dieser Zeit erneut geschrieben, damit der Speicher nicht in seine eigene Regelung zurückfällt.",
+  "battery_control.charge_delay_until": "Netzdienliches Laden: Vormittags geht der PV-Strom ins Netz bzw. zu den Verbrauchern, der Speicher lädt erst ab dieser Uhrzeit. So wird die Mittagsspitze abgefangen statt gleich am Morgen voll zu laden – sinnvoll bei einer Einspeisegrenze. Abends ist der Speicher trotzdem voll, wenn die Sonne reicht.",
+  "battery_control.charge_delay_export_w": "Während der Verzögerung lädt der Speicher nur, was über dieser Einspeisung liegt (z. B. 70 % der Anlagenleistung). Leer = Einspeisegrenze des Standorts.",
+  "battery_control.tariff": "Mit einem dynamischen Tarif (Börsenpreis je Stunde) oder festen Niedertarifzeiten kann der Speicher in günstigen Stunden aus dem Netz geladen werden.",
+  "battery_control.grid_charge_hours": "In den so vielen billigsten Stunden der nächsten 24 h wird aus dem Netz geladen. 0 = nur nach Preisgrenze.",
+  "forecast.efficiency_pct": "Anteil der berechneten Modulleistung, der wirklich am Zähler ankommt – Verluste durch Wechselrichter, Kabel, Temperatur, Verschmutzung. Mit „angleichen“ korrigiert das EMS den Wert zusätzlich anhand der Messung.",
+  "forecast.ac_limit_kw": "Die Wechselrichter können nicht mehr abgeben als ihre Nennleistung. Ist die Modulleistung größer (Überdimensionierung), wird die Prognose darauf gekappt.",
+  "forecast.calibrate": "Vergleicht die Prognose der letzten 14 Tage mit der gemessenen PV-Erzeugung und korrigiert sie mit einem Faktor – gleicht Verschattung, Ausrichtung und Wetterdienst-Abweichungen aus.",
+  "forecast.safety_pct": "Für Planungen (Netzladen, Ladeverzögerung) wird nur dieser Anteil der Prognose angesetzt. 80 % = vorsichtig, damit es auch bei schlechterem Wetter reicht.",
+  "external.timeout_s": "Eine Vorgabe über API, MQTT oder Modbus gilt so lange. Kommt keine neue, greift das Rückfallverhalten – so bleibt keine alte Vorgabe hängen, wenn das andere System ausfällt.",
+  "external.fallback": "Was nach Ablauf einer externen Vorgabe gilt: feste Werte aus den Einstellungen, der letzte Wert, oder freigeben.",
+  "mqtt.ha_setpoints_expire": "Vorgaben aus Home Assistant verfallen wie andere externe Vorgaben nach dem Timeout. Home Assistant muss sie dann regelmäßig neu senden (Watchdog).",
+  "mqtt.topic_prefix": "Alle Werte des EMS erscheinen unter diesem MQTT-Topic, z. B. ems/site/grid_power.",
+  "mqtt.ha_prefix": "Topic, unter dem Home Assistant nach neuen Geräten sucht – Standard „homeassistant“.",
+  "prices.grid_import.factor": "Der ermittelte Preis wird damit multipliziert, z. B. 1,2, wenn die Quelle netto ohne 20 % USt. angibt.",
+  "prices.grid_import.add_ct": "Wird zum ermittelten Preis addiert – z. B. Händleraufschlag, Netzentgelte und Abgaben, falls diese nicht automatisch dazugerechnet werden.",
+  "prices.grid_import.grid_auto": "Rechnet je Stunde Netznutzung, Netzverlust, Abgaben und USt. aus den Netzentgelten Ihrer Adresse dazu (Regelung → Netzentgelte). Dann im Aufschlag keine Netzentgelte mehr eintragen.",
+  "prices.grid_export.factor": "Der ermittelte Preis wird damit multipliziert, z. B. 0,9 für einen Abschlag des Abnehmers.",
+  "economy.benefit_before": "Ersparnis aus der Zeit, bevor das EMS aufgezeichnet hat – z. B. aus einem früheren Portal. Wird zur Amortisation dazugezählt.",
+  "economy.expected_benefit": "Für die Prognose der Amortisation. Leer = aus den Messwerten der letzten 365 Tage. Ein eigener Wert ist sinnvoll im ersten Jahr oder nach einer Erweiterung.",
+  "system.public_metrics": "Stellt Messwerte unter /metrics für Prometheus/Grafana bereit, ohne Anmeldung. Nur einschalten, wenn das EMS nicht aus dem Internet erreichbar ist.",
+};
+for (const [sec, def] of Object.entries(SETTINGS))
+  def.fields = def.fields.map(f => FIELD_INFO[`${sec}.${f[0]}`] ? [f[0], f[1], f[2], { ...(f[3] || {}), info: FIELD_INFO[`${sec}.${f[0]}`] }] : f);
 
 // Schutz vor versehentlichen Änderungen: gespeicherte Eingaben sind gesperrt, „Ändern“ gibt sie frei; nach Speichern
 // oder Verwerfen wird wieder gesperrt. Gesperrt: Felder nicht bedienbar, Bearbeiten-Knöpfe ausgeblendet. Reine Aktionen,
@@ -2201,10 +2291,10 @@ function NetPointField({ d, setD, cp }) {
       <div>Abweichung zum Regelpunkt: ${W(Math.abs(dev))} ${dev > 0 ? "zu viel Bezug" : "zu viel Einspeisung"}</div>
       <div>→ der Speicher ${nb >= 0 ? "lädt" : "entlädt"} künftig ca. <strong>${W(Math.abs(nb))}</strong> (innerhalb seiner Leistungs- und SOC-Grenzen).</div>`;
   }
-  return html`<label class="f"><span>Netzregelpunkt <span class="info" tabindex="0" aria-label="Erklärung mit aktuellen Werten">ⓘ<span class="info-pop" role="tooltip">
-      <div>Auf diese Netzleistung regelt der Speicher. <strong>Negativ = Einspeisung</strong>, positiv = Bezug.</div>
-      <div class="muted">Enthält den Regelpunkt aus Übersicht → Anlage (${nf0.format(cp)} W Einspeisung).</div>
-      <div style="margin-top:6px">${ex || html`<span class="muted">Aktuelle Werte noch nicht verfügbar.</span>`}</div></span></span></span>
+  return html`<label class="f"><span>Netzregelpunkt <${InfoTip} label="Erklärung mit aktuellen Werten" text=${html`
+      <span style="display:block">Auf diese Netzleistung regelt der Speicher. <strong>Negativ = Einspeisung</strong>, positiv = Bezug.</span>
+      <span class="muted" style="display:block">Enthält den Regelpunkt aus Übersicht → Anlage (${nf0.format(cp)} W Einspeisung).</span>
+      <span style="display:block;margin-top:6px">${ex || html`<span class="muted">Aktuelle Werte noch nicht verfügbar.</span>`}</span>`} /></span>
     <input type="number" step="any" value=${point} onInput=${e => e.target.value !== "" && setD({ ...d, grid_target_w: Number(e.target.value) + cp })} />
     <span class="help">${point < 0 ? `${nf0.format(-point)} W Einspeisung halten` : point > 0 ? `${nf0.format(point)} W Bezug zulassen` : "genau 0 W am Netz"} · Standard −${nf0.format(cp)} W</span></label>`;
 }
@@ -2660,7 +2750,11 @@ function GridOpEditor({ d, setD, sources, devices }) {
     <div class="row" style="margin:6px 0 14px"><button class="small" disabled=${n >= 8} onClick=${addIn}>+ Eingang</button>
       <span class="small muted">Quelle: Digitaleingang eines Geräts (z. B. Modbus-Discrete-Input, Shelly-Eingang, smart1-Eingang) oder ein Logik-Baustein. Wert ≠ 0 = Kontakt geschlossen.</span></div>
     <h3>Stufen <span class="small muted">(die erste passende gilt, passt keine: keine Einschränkung)</span></h3>
-    <div style="overflow-x:auto"><table class="small"><thead><tr><th>Name</th>${inputs.map(x => html`<th>${x.label || "?"}</th>`)}<th>Wirkleistung %</th><th>oder W</th><th>Bezug max. W</th><th>Laden max. W</th><th>Verbraucher sperren</th><th></th></tr></thead><tbody>
+    <div style="overflow-x:auto"><table class="small"><thead><tr><th>Name</th>${inputs.map(x => html`<th>${x.label || "?"}</th>`)}<th>Wirkleistung % <${InfoTip} text="Grenze in Prozent der Anlagenleistung (Feld „Anlagenleistung (Bezug für %)“ oben). 0 % = Abschaltung bzw. netzneutraler Betrieb, je nach „Wirkleistungsgrenze gilt für“." /></th>
+      <th>oder W <${InfoTip} text="Grenze direkt in Watt. Sind % und W eingetragen, gilt der kleinere Wert." /></th>
+      <th>Bezug max. W <${InfoTip} text="Begrenzt den Netzbezug in dieser Stufe (z. B. bei einer Bezugsreduktion durch den Netzbetreiber). Der Speicher entlädt, steuerbare Verbraucher werden gedrosselt." /></th>
+      <th>Laden max. W <${InfoTip} text="Alle Wallboxen zusammen laden in dieser Stufe höchstens so viel (reduzierte Ladeleistung S_red laut NAK der Ladeeinrichtung). Reicht die Leistung nicht für dreiphasig, wird auf eine Phase umgeschaltet oder pausiert." /></th>
+      <th>Verbraucher sperren <${InfoTip} text="Sperrt steuerbare Verbraucher (Wallboxen, Heizstäbe, Schalter, Wärmepumpe über SG-Ready) – z. B. bei einer EVU-Sperre. Welche Geräte, wählen Sie darunter unter „Gesperrte Verbraucher“; nichts gewählt = alle." /></th><th></th></tr></thead><tbody>
       ${stages.map((st, i) => html`<tr>
         <td><input aria-label="Name Stufe ${i + 1}" style="width:7em" value=${st.label} onInput=${e => upSt(i, { label: e.target.value })} /></td>
         ${inputs.map((_, j) => html`<td><select style="min-width:5.5em" aria-label=${`Stufe ${i + 1} Eingang ${j + 1}`} value=${(st.when || [])[j] || "any"} onChange=${e => { const w = [...(st.when || [])]; while (w.length < n) w.push("any"); w[j] = e.target.value; upSt(i, { when: w }); }}>${GO_WHEN.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></td>`)}

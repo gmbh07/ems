@@ -224,12 +224,6 @@ a.tile.link:hover { border-color: var(--accent); }
   .lb-sum, .lb-quick { padding-left: 12px; }
 }
 
-/* Info-Symbol mit Erklärung beim Überfahren / Antippen */
-.info { position: relative; display: inline-block; cursor: help; color: var(--accent); margin-left: 4px; outline: none; }
-.info-pop { display: none; position: absolute; left: 50%; top: 1.6em; transform: translateX(-50%); z-index: 20; width: min(340px, 80vw);
-  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15);
-  padding: 10px 12px; font-size: .82rem; line-height: 1.45; white-space: normal; text-align: left; }
-.info:hover .info-pop, .info:focus .info-pop, .info:focus-within .info-pop { display: block; }
 /* Einrichtungsassistent */
 .wiz-steps { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 0 0 12px; }
 .wiz-steps li button { padding: 6px 10px; border-radius: 6px; color: var(--text-2); }
@@ -247,3 +241,14 @@ a.tile.link:hover { border-color: var(--accent); }
 .lock.locked select:not(.free):not(.free *) { appearance: none; -webkit-appearance: none; }
 .lock.locked label:not(.free):not(.free *) { cursor: default; }
 .lock.locked button:not(.free):not(.free *) { display: none; }
+
+/* Erklärungs-„i“ neben Feldern */
+.itip { position: relative; display: inline-block; vertical-align: middle; }
+.itip-i { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1px solid var(--axis); background: var(--surface);
+  color: var(--text-2); font: italic 600 11px/16px Georgia, serif; justify-content: center; cursor: pointer; }
+.itip-i:hover, .itip-i[aria-expanded="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.itip-i:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.itip-pop { position: fixed; z-index: 1000; padding: 10px 12px; background: var(--surface);
+  color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15);
+  font: normal 400 13px/1.45 system-ui, sans-serif; white-space: normal; text-align: left; cursor: default; }
+@media (forced-colors: active) { .itip-i { forced-color-adjust: auto; } }
