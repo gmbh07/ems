@@ -7,6 +7,7 @@ Schreibende Anfragen mit Cookie brauchen zusätzlich den Header X-Requested-With
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -22,7 +23,7 @@ import secrets
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
@@ -658,9 +659,13 @@ def create_app(ems: EmsApp) -> FastAPI:
     # ------------------------------------------------------------------ NAK-Prüfung
     @app.get("/api/nak", dependencies=[Depends(viewer)])
     def nak_status():
-        from . import nak as nakmod
+        from . import gridcode, nak as nakmod
+        last = next(iter(_protocols()), None)
         return {"config": ems.cfg.nak.model_dump(), "check": nakmod.check(ems.cfg, ems.ctrl),
-                "docs": nakmod.DOC_LABELS, "settings": nakmod.SETTING_LABELS}
+                "docs": nakmod.DOC_LABELS, "settings": nakmod.SETTING_LABELS, "tor_defaults": gridcode.TOR_TYPE_A,
+                "protocol": {"id": last["id"], "ts": last["ts"],
+                             "devices": [{"name": d["name"], **d.get("summary", {}), "error": d.get("error")}
+                                         for d in last["devices"]]} if last else None}
 
     @app.post("/api/nak/apply", dependencies=[Depends(admin)])
     async def nak_apply(body: dict):
@@ -689,6 +694,61 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise _err(exc)
         ems.alerts.event("info", "NAK-Einstellungen übernommen", ", ".join(changed), notify=False)
         return {"changed": changed}
+
+    def _protocols() -> list:
+        try:
+            return json.loads(ems.db.get_meta("nak_protocols", "[]"))
+        except ValueError:
+            return []
+
+    @app.post("/api/nak/protocol")
+    async def nak_protocol_run(user: dict = Depends(admin)):
+        """Prüfprotokoll: Kennlinien und Abschaltwerte aller Wechselrichter lesen (nur lesend) und vergleichen."""
+        from . import gridcode
+        devs = []
+        for d in list(ems.ctrl.devices):
+            if d.kind not in ("inverter", "hybrid"):
+                continue
+            entry = {"id": d.id, "name": d.name, "driver": d.cfg.driver, "online": d.state.online}
+            if not d.state.online:
+                entry["error"] = "Gerät nicht erreichbar"
+            else:
+                try:
+                    async with ems.ctrl.lock:
+                        entry["read"] = await asyncio.wait_for(d.driver.read_gridcode(), 30)
+                    if entry["read"] is None:
+                        entry["error"] = "Gerät bietet kein SunSpec – Kennlinien nicht über Modbus lesbar"
+                except Exception as exc:
+                    entry["error"] = f"Lesen fehlgeschlagen: {type(exc).__name__}: {exc}"[:300]
+            devs.append(entry)
+        prot = gridcode.protocol(ems.cfg, devs, user.get("username"))
+        lst = _protocols()
+        prot["id"] = (max((p.get("id", 0) for p in lst), default=0) + 1)
+        lst = ([prot] + lst)[:20]
+        ems.db.set_meta("nak_protocols", json.dumps(lst))
+        ems.alerts.event("info", "Prüfprotokoll erstellt", f"{len(devs)} Wechselrichter gelesen", notify=False)
+        return prot
+
+    @app.get("/api/nak/protocols", dependencies=[Depends(viewer)])
+    def nak_protocols():
+        return [{"id": p["id"], "ts": p["ts"], "devices": [{"name": d["name"], **d.get("summary", {}),
+                                                              "error": d.get("error")} for d in p["devices"]]}
+                for p in _protocols()]
+
+    @app.get("/api/nak/protocol/{pid}", dependencies=[Depends(viewer)])
+    def nak_protocol(pid: int, format: str = "json"):
+        from . import gridcode
+        p = next((x for x in _protocols() if x.get("id") == pid), None)
+        if not p:
+            raise HTTPException(404, "Protokoll nicht gefunden")
+        if format == "html":
+            return HTMLResponse(gridcode.render_html(p, ems.cfg))
+        return p
+
+    @app.delete("/api/nak/protocol/{pid}", dependencies=[Depends(admin)])
+    def nak_protocol_delete(pid: int):
+        ems.db.set_meta("nak_protocols", json.dumps([x for x in _protocols() if x.get("id") != pid]))
+        return {"ok": True}
 
     @app.get("/api/grid_operator", dependencies=[Depends(viewer)])
     def grid_operator_status():

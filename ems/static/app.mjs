@@ -363,6 +363,8 @@ const SETTINGS = {
     ["contract_kva", "Netzwirksame Leistung (Einspeisung)", "num", { unit: "kVA / kW" }],
     ["contract_unit", "Einheit im NAK", "sel", { options: [["kVA", "kVA (Scheinleistung)"], ["kW", "kW (Wirkleistung)"]] }],
     ["relay_required", "NAK verlangt Abschaltung über einen Kontakt (z. B. Relais 1 des Smart Meters)", "bool", { help: "üblich bei Netzanschlusskonzepten ab Mitte 2024: Kontakt geschlossen = 0 %" }],
+    ["ev_max_kw", "Ladeeinrichtung: genehmigte Leistung", "num", { unit: "kW", help: "aus dem NAK der Wallbox; leer = kein eigenes NAK für die Ladeeinrichtung" }],
+    ["ev_contact_required", "Ladeeinrichtung: Ansteuerung durch den Netzbetreiber verlangt", "bool", { help: "Laden sperren oder auf reduzierte Leistung begrenzen (potenzialfreier Kontakt bzw. digitale Schnittstelle)" }],
     ["inverter_limit", "Einspeisebegrenzung ist zusätzlich im Wechselrichter eingestellt", "bool", { help: "mit dem Zähler des Wechselrichters (z. B. dynamische Leistungsreduzierung) – gilt auch, wenn das EMS ausfällt" }],
   ] },
   battery_control: { title: "Speicher-Regelung", fields: [
@@ -2652,19 +2654,20 @@ function GridOpEditor({ d, setD, sources, devices }) {
     <div class="row" style="margin:6px 0 14px"><button class="small" disabled=${n >= 8} onClick=${addIn}>+ Eingang</button>
       <span class="small muted">Quelle: Digitaleingang eines Geräts (z. B. Modbus-Discrete-Input, Shelly-Eingang, smart1-Eingang) oder ein Logik-Baustein. Wert ≠ 0 = Kontakt geschlossen.</span></div>
     <h3>Stufen <span class="small muted">(die erste passende gilt, passt keine: keine Einschränkung)</span></h3>
-    <div style="overflow-x:auto"><table class="small"><thead><tr><th>Name</th>${inputs.map(x => html`<th>${x.label || "?"}</th>`)}<th>Wirkleistung %</th><th>oder W</th><th>Bezug max. W</th><th>Verbraucher sperren</th><th></th></tr></thead><tbody>
+    <div style="overflow-x:auto"><table class="small"><thead><tr><th>Name</th>${inputs.map(x => html`<th>${x.label || "?"}</th>`)}<th>Wirkleistung %</th><th>oder W</th><th>Bezug max. W</th><th>Laden max. W</th><th>Verbraucher sperren</th><th></th></tr></thead><tbody>
       ${stages.map((st, i) => html`<tr>
         <td><input aria-label="Name Stufe ${i + 1}" style="width:7em" value=${st.label} onInput=${e => upSt(i, { label: e.target.value })} /></td>
         ${inputs.map((_, j) => html`<td><select style="min-width:5.5em" aria-label=${`Stufe ${i + 1} Eingang ${j + 1}`} value=${(st.when || [])[j] || "any"} onChange=${e => { const w = [...(st.when || [])]; while (w.length < n) w.push("any"); w[j] = e.target.value; upSt(i, { when: w }); }}>${GO_WHEN.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></td>`)}
         <td><${DecimalInput} style="width:5em" aria-label="Wirkleistung in Prozent" value=${st.power_pct} onValue=${v => upSt(i, { power_pct: v == null ? null : Math.max(0, v) })} /></td>
         <td><${DecimalInput} style="width:6em" aria-label="Wirkleistung in Watt" value=${st.power_w} onValue=${v => upSt(i, { power_w: v == null ? null : Math.max(0, v) })} /></td>
         <td><${DecimalInput} style="width:6em" aria-label="Bezugsgrenze in Watt" value=${st.import_w} onValue=${v => upSt(i, { import_w: v == null ? null : Math.max(0, v) })} /></td>
+        <td><${DecimalInput} style="width:6em" aria-label="Wallboxen gesamt höchstens Watt" value=${st.ev_max_w} onValue=${v => upSt(i, { ev_max_w: v == null ? null : Math.max(0, v) })} /></td>
         <td><input type="checkbox" aria-label="steuerbare Verbraucher sperren" checked=${!!st.block_loads} onChange=${e => upSt(i, { block_loads: e.target.checked })} /></td>
         <td style="white-space:nowrap"><button class="small ghost" aria-label="nach oben" onClick=${() => move(i, -1)}>↑</button><button class="small ghost" aria-label="nach unten" onClick=${() => move(i, 1)}>↓</button><button class="small ghost" aria-label="Stufe entfernen" onClick=${() => setD({ ...d, stages: stages.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
     </tbody></table></div>
     ${d.fallback === "stage" && html`<label class="f"><span>Ersatzstufe, wenn ein Eingang nicht lesbar ist</span><select value=${d.fallback_stage || 0} onChange=${e => setD({ ...d, fallback_stage: Number(e.target.value) })}>${stages.map((x, i) => html`<option value=${i}>${x.label || `Stufe ${i + 1}`}</option>`)}</select></label>`}
     <div class="row" style="margin:6px 0 14px"><button class="small" disabled=${stages.length >= 16} onClick=${() => setD({ ...d, stages: [...stages, { label: `Stufe ${stages.length + 1}`, when: inputs.map(() => "any"), power_pct: null, power_w: null, import_w: null, block_loads: false }] })}>+ Stufe</button>
-      <span class="small muted">Leere Felder = keine Grenze. Eine Stufe ohne Grenze gibt frei (z. B. „100 %“).</span></div>
+      <span class="small muted">Leere Felder = keine Grenze. Eine Stufe ohne Grenze gibt frei (z. B. „100 %“). „Laden max. W“: alle Wallboxen zusammen höchstens so viel (reduzierte Ladeleistung S<sub>red</sub>).</span></div>
     ${stages.some(x => x.block_loads) && html`<h3>Gesperrte Verbraucher</h3>
       <p class="small muted" style="margin-top:0">Wallboxen aus, Heizstäbe 0 W, Schalter aus, Wärmepumpe SG-Ready 1 (EVU-Sperre). Nichts gewählt = alle steuerbaren Verbraucher.</p>
       <div class="row" style="flex-wrap:wrap">${loads.map(x => html`<label class="check small"><input type="checkbox" checked=${bd.includes(x.id)} onChange=${e => setD({ ...d, block_devices: e.target.checked ? [...bd, x.id] : bd.filter(y => y !== x.id) })} /><span>${x.name}</span></label>`)}
@@ -2717,11 +2720,16 @@ function ControlGridOperator() {
 const NAK_ICON = { ok: ["good", "erfüllt"], warn: ["warn", "prüfen"], err: ["bad", "fehlt"], todo: ["warn", "offen"], info: ["", "Hinweis"] };
 const NAK_CURVES = [
   ["Q(U): u_a", "qu_ua", "%"], ["Q(U): u_b", "qu_ub", "%"], ["Q(U): u_c", "qu_uc", "%"], ["Q(U): u_d", "qu_ud", "%"], ["Q(U): ±Q/S", "qu_q", ""],
-  ["P(U): u_a", "pu_ua", "%"], ["P(U): u_b", "pu_ub", "%"], ["LFSM-O: Beginn", "lfsm_f", "Hz"], ["LFSM-O: Statik", "lfsm_droop", "%"], ["LFSM-O: Verzögerung", "lfsm_t", "s"]];
+  ["P(U): u_a", "pu_ua", "%"], ["P(U): u_b", "pu_ub", "%"], ["LFSM-O: Beginn", "lfsm_f", "Hz"], ["LFSM-O: Statik", "lfsm_droop", "%"], ["LFSM-O: Verzögerung", "lfsm_t", "s"],
+  ["U>> Wert", "trip_ov2_u", "% Un"], ["U>> Zeit", "trip_ov2_t", "s"], ["U> Wert", "trip_ov1_u", "% Un"], ["U> Zeit", "trip_ov1_t", "s"],
+  ["U< Wert", "trip_uv1_u", "% Un"], ["U< Zeit", "trip_uv1_t", "s"], ["U<< Wert", "trip_uv2_u", "% Un"], ["U<< Zeit", "trip_uv2_t", "s"],
+  ["f> Wert", "trip_of_f", "Hz"], ["f> Zeit", "trip_of_t", "s"], ["f< Wert", "trip_uf_f", "Hz"], ["f< Zeit", "trip_uf_t", "s"]];
 function NakExtra({ d, setD, info }) {
   const docs = d.docs || {}, curves = d.curves || {};
   return html`
-    <h3>Kennlinien laut NAK <span class="small muted">(zur Dokumentation – eingestellt werden sie im Wechselrichter)</span></h3>
+    <h3>Kennlinien und Schutz laut NAK <span class="small muted">(Sollwerte für das Prüfprotokoll – eingestellt werden sie im Wechselrichter)</span></h3>
+    <div class="row small" style="margin-bottom:6px"><button class="small" onClick=${() => setD({ ...d, curves: { ...info.tor_defaults, ...curves } })}>Leere Felder mit Standardwerten TOR Erzeuger Typ A füllen</button>
+      <span class="muted">danach mit dem NAK vergleichen – der Netzbetreiber kann abweichen (z. B. P(U) 108 statt 106 %)</span></div>
     <div class="fields">${NAK_CURVES.map(([l, k, u]) => html`<label class="f"><span>${l}${u ? ` (${u})` : ""}</span>
       <${DecimalInput} aria-label=${l} value=${curves[k] ?? null} onValue=${v => { const c = { ...curves }; if (v == null) delete c[k]; else c[k] = v; setD({ ...d, curves: c }); }} /></label>`)}</div>
     <h3>Im Wechselrichter eingestellt und belegt</h3>
@@ -2729,6 +2737,28 @@ function NakExtra({ d, setD, info }) {
     <h3>Unterlagen für die Betriebserlaubnis</h3>
     ${Object.entries(info.docs).map(([k, l]) => html`<label class="check"><input type="checkbox" checked=${!!docs[k]} onChange=${e => setD({ ...d, docs: { ...docs, [k]: e.target.checked } })} /><span>${l}</span></label>`)}
     <label class="f" style="margin-top:10px"><span>Notizen</span><textarea rows="3" value=${d.notes || ""} onInput=${e => setD({ ...d, notes: e.target.value })}></textarea></label>`;
+}
+function NakProtocol({ admin, last, onDone }) {
+  const [list, reload] = usePoll(() => api("/api/nak/protocols"), 0);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try { const p = await api("/api/nak/protocol", { method: "POST" }); toast("Prüfprotokoll erstellt"); reload(); onDone(); window.open(`/api/nak/protocol/${p.id}?format=html`, "_blank"); }
+    catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const del = async (id) => { if (!confirm("Protokoll löschen?")) return; await api(`/api/nak/protocol/${id}`, { method: "DELETE" }); reload(); onDone(); };
+  const sum = (d) => d.error ? html`<span class="badge"><i class="dot bad"></i>${d.error}</span>`
+    : html`<span class="badge"><i class=${`dot ${d.bad ? "bad" : d.unread ? "warn" : "good"}`}></i>${d.ok} passen · ${d.bad} weichen ab · ${d.unread} nicht lesbar</span>`;
+  return html`<div class="card"><h2>Prüfprotokoll Wechselrichter</h2>
+    <p class="small muted" style="margin-top:0">Liest Q(U), P(U), LFSM-O und die Abschaltwerte über Modbus/SunSpec <strong>nur lesend</strong> aus allen Wechselrichtern und vergleicht sie mit den Sollwerten oben.
+      Werte, die ein Gerät nicht über SunSpec bereitstellt, erscheinen als „nicht lesbar“ – dafür bleibt der Parameterauszug aus der Wechselrichter-Oberfläche.</p>
+    ${admin && html`<button class="primary" disabled=${busy} onClick=${run}>${busy ? "Lese …" : "Wechselrichter jetzt auslesen"}</button>`}
+    ${(list || []).length > 0 && html`<table class="small" style="margin-top:10px"><thead><tr><th>Nr.</th><th>Erstellt</th><th>Ergebnis</th><th></th></tr></thead><tbody>
+      ${list.map(p => html`<tr><td>${p.id}</td><td style="white-space:nowrap">${new Date(p.ts * 1000).toLocaleString("de-AT")}</td>
+        <td>${p.devices.length ? p.devices.map(d => html`<div><strong>${d.name}</strong> ${sum(d)}</div>`) : html`<span class="muted">kein Wechselrichter eingebunden</span>`}</td>
+        <td style="white-space:nowrap"><a class="btn small" href=${`/api/nak/protocol/${p.id}?format=html`} target="_blank" rel="noopener">Ansehen / drucken</a>
+          ${admin && html`<button class="small ghost" aria-label="Protokoll löschen" onClick=${() => del(p.id)}>✕</button>`}</td></tr>`)}</tbody></table>`}
+  </div>`;
 }
 function ControlNak({ user }) {
   const [info, reload] = usePoll(() => api("/api/nak"), 5000);
@@ -2754,6 +2784,7 @@ function ControlNak({ user }) {
           <td style="white-space:nowrap;vertical-align:top"><span class="badge"><i class=${`dot ${NAK_ICON[it.state][0]}`}></i>${NAK_ICON[it.state][1]}</span></td>
           <td><strong>${it.title}</strong><div>${it.text}</div>${fixBtn(it) && html`<div style="margin-top:4px">${fixBtn(it)}</div>`}</td></tr>`)}</tbody></table>
         <p class="small muted">Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.</p></div>
+      <${NakProtocol} admin=${admin} last=${info.protocol} onDone=${reload} />
       <${SettingsCard} section="nak" data=${info.config} onSaved=${reload}
         extra=${(d, setD) => html`<${NakExtra} d=${d} setD=${setD} info=${info} />`} /></div>`}`;
 }

@@ -69,6 +69,10 @@ class SunSpecDriver(Driver):
     def limit_revert_s(self) -> int | None:
         return self.revert_s
 
+    async def read_gridcode(self) -> dict | None:
+        from ..gridcode import read_sunspec
+        return await read_sunspec(self)
+
     async def setup(self):
         bases = [self.options["base"]] if "base" in self.options else [40000, 0, 50000]
         for base in bases:

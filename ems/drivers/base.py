@@ -69,6 +69,10 @@ class Driver(ABC):
         """Steuerbefehl ausführen; params None = freigeben."""
         raise NotImplementedError(name)
 
+    async def read_gridcode(self) -> dict | None:
+        """Netzrelevante Einstellungen (Kennlinien, Abschaltwerte) lesen – None, wenn das Gerät das nicht kann."""
+        return None
+
     def limit_revert_s(self) -> int | None:
         """Nach wie vielen Sekunden ohne EMS der Wechselrichter eine Leistungsgrenze selbst aufhebt
         (0 = hält sie, None = unbekannt)."""

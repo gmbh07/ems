@@ -287,6 +287,7 @@ class GridOperatorStage(BaseModel):
     power_w: float | None = Field(None, ge=0)              # oder als feste Grenze in W
     import_w: float | None = Field(None, ge=0)             # Bezugsgrenze am Netzanschluss
     block_loads: bool = False                              # steuerbare Verbraucher sperren (EVU-Sperre)
+    ev_max_w: float | None = Field(None, ge=0)             # Wallboxen gesamt auf diese Ladeleistung (S_red)
 
 
 class GridOperatorConfig(BaseModel):
@@ -324,8 +325,10 @@ class GridOperatorConfig(BaseModel):
         return self
 
 
-NAK_DOCS = ("schema", "completion", "nak_signed", "install_doc", "inverter_params")
-NAK_CURVES = ("qu_ua", "qu_ub", "qu_uc", "qu_ud", "qu_q", "pu_ua", "pu_ub", "lfsm_f", "lfsm_droop", "lfsm_t")
+NAK_DOCS = ("schema", "completion", "nak_signed", "install_doc", "inverter_params", "ev_techdata")
+NAK_CURVES = ("qu_ua", "qu_ub", "qu_uc", "qu_ud", "qu_q", "pu_ua", "pu_ub", "lfsm_f", "lfsm_droop", "lfsm_t",
+              "trip_ov2_u", "trip_ov2_t", "trip_ov1_u", "trip_ov1_t", "trip_uv1_u", "trip_uv1_t", "trip_uv2_u",
+              "trip_uv2_t", "trip_of_f", "trip_of_t", "trip_uf_f", "trip_uf_t")
 
 
 class NakConfig(BaseModel):
@@ -337,6 +340,9 @@ class NakConfig(BaseModel):
     contract_unit: Literal["kVA", "kW"] = "kVA"
     inverter_limit: bool = False            # Einspeisebegrenzung zusätzlich im Wechselrichter eingestellt
     relay_required: bool = True             # NAK verlangt Abschaltung über einen Kontakt (Smart-Meter-Relais)
+    # Ladeeinrichtung (eigenes NAK für die Wallbox)
+    ev_max_kw: float | None = Field(None, ge=0, le=1000)   # genehmigte Ladeleistung
+    ev_contact_required: bool = False       # Ansteuerung durch den Netzbetreiber (Kontakt bzw. Schnittstelle)
     curves: dict[str, float] = Field(default_factory=dict)          # Kennlinienwerte laut NAK (zur Dokumentation)
     qu_ok: bool = False                     # Q(U) im Wechselrichter eingestellt und belegt
     pu_ok: bool = False                     # P(U)

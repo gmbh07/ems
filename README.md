@@ -669,6 +669,31 @@ prüft dann:
 * **Kennlinien, Schutz und Unterlagen** – Q(U), P(U), LFSM-O und die Schutzeinstellungen stellt der Errichter im
   Wechselrichter ein; das EMS führt sie als Checkliste, ebenso die Unterlagen für die Betriebserlaubnis.
 
+* **Ladeeinrichtung** (eigenes NAK der Wallbox) – genehmigte Ladeleistung gegen die Einstellungen der Wallboxen,
+  Schieflast beim einphasigen Laden (höchstens 16 A je Leiter) und ob eine Stufe unter Regelung → Netzbetreiber das
+  Laden sperrt oder reduziert. Neu in den Stufen: **„Laden max. W“** – alle Wallboxen zusammen höchstens so viel
+  (reduzierte Ladeleistung S<sub>red</sub>); reicht die Leistung nicht für dreiphasig, wird auf eine Phase umgeschaltet
+  bzw. pausiert.
+
+#### Prüfprotokoll der Wechselrichter (nur lesend)
+
+„Wechselrichter jetzt auslesen“ liest über Modbus/SunSpec die netzrelevanten Einstellungen aller Wechselrichter und
+vergleicht sie mit den Sollwerten des NAK (die Schaltfläche „Standardwerte TOR Erzeuger Typ A“ füllt leere Felder vor):
+
+| Einstellung | SunSpec-Modell |
+|---|---|
+| Q(U) Volt-VAR | 126 oder 705 |
+| P(U) Volt-Watt | 132 oder 706 |
+| LFSM-O | 127, 134 oder 711 |
+| Abschaltung Spannung | 129/130 oder 707/708 |
+| Abschaltung Frequenz | 709/710 |
+
+Es wird nichts geschrieben. Das Protokoll enthält Hersteller, Typ, Seriennummer, Firmware und je Prüfpunkt Soll, Ist
+und Ergebnis (Toleranz Spannung ±0,5 %, Leistung ±2 %-Punkte, Frequenz ±0,02 Hz, Abschaltzeit höchstens Sollwert);
+es öffnet sich als druckfertige Seite („Drucken → Als PDF speichern“), die letzten 20 bleiben gespeichert. Werte, die
+ein Gerät nicht über SunSpec anbietet (viele Wechselrichter zeigen nur Messwerte und die Leistungsbegrenzung), stehen
+als „nicht lesbar“ im Protokoll – dafür gilt weiter der Parameterauszug aus der Wechselrichter-Oberfläche.
+
 Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.
 
 ### Vergleich & Analyse (Energie → Vergleich & Analyse)

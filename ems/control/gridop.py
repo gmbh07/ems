@@ -42,8 +42,10 @@ def restrictiveness(stage: dict | None) -> tuple:
         return (0, 0.0, 0.0)
     lim = stage.get("limit_w")
     imp = stage.get("import_w")
+    ev = stage.get("ev_max_w")
     return (1 if stage.get("block_loads") else 0,
             -lim if lim is not None else -1e12,
+            -ev if ev is not None else -1e12,
             -imp if imp is not None else -1e12)
 
 
@@ -102,11 +104,11 @@ class GridOperator:
         if st.power_w is not None:
             limits.append(st.power_w)
         limit = min(limits) if limits else None
-        if limit is None and st.import_w is None and not st.block_loads and not no_rated:
+        if limit is None and st.import_w is None and not st.block_loads and st.ev_max_w is None and not no_rated:
             return {"index": idx, "label": st.label, "limit_w": None, "import_w": None, "block_loads": False,
-                    "target": cfg.target, "pct": st.power_pct, "free": True}
+                    "ev_max_w": None, "target": cfg.target, "pct": st.power_pct, "free": True}
         return {"index": idx, "label": st.label, "limit_w": limit, "import_w": st.import_w,
-                "block_loads": st.block_loads, "target": cfg.target, "pct": st.power_pct, "free": False,
+                "block_loads": st.block_loads, "ev_max_w": st.ev_max_w, "target": cfg.target, "pct": st.power_pct, "free": False,
                 "no_rated": no_rated}
 
     def evaluate(self, cfg, read: Callable[[str], object], rated_w: float | None,

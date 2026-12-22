@@ -15,7 +15,9 @@ DOC_LABELS = {
     "nak_signed": "Netzanschlusskonzept (von Errichter und Kunde unterschrieben)",
     "install_doc": "Installationsdokument für Erzeugungsanlagen Typ A",
     "inverter_params": "Parameterauszug bzw. Fotos der Wechselrichter-Einstellungen (Kennlinien)",
+    "ev_techdata": "Technische Daten der Ladeeinrichtung(en)",
 }
+UNBALANCE_A = 16.0            # TOR: Unsymmetrie je speisendem Leiter höchstens 16 A
 SETTING_LABELS = {
     "qu_ok": "Blindleistungsregelung Q(U)",
     "pu_ok": "Wirkleistungsregelung P(U)",
@@ -189,6 +191,45 @@ def check(cfg, ctrl, today: date | None = None) -> dict:
                            f"Stufe „{st.label}“: " + "; ".join(notes) + ". Mit „Inbetriebnahme“ unter Regelung → Netzbetreiber "
                            "testen und zusätzlich den echten Kontakt schalten lassen."))
 
+    # Ladeeinrichtung
+    wbs = [d for d in devices if d.kind == "wallbox"]
+    if nak.ev_max_kw is not None:
+        def wb_max(d):
+            lp = d.cfg.loadpoint
+            cand = [lp.max_current * lp.phases * lp.voltage]
+            if d.cfg.max_power_w:
+                cand.append(d.cfg.max_power_w)
+            return min(cand)
+        tot = sum(wb_max(d) for d in wbs)
+        mx = nak.ev_max_kw * 1000
+        if not wbs:
+            items.append(_item("ev_power", "Ladeleistung", "info", "Keine Wallbox im EMS eingebunden."))
+        else:
+            items.append(_item("ev_power", "Ladeleistung", "ok" if tot <= mx + 1 else "err",
+                               f"Genehmigt {_kw(mx)}; Wallboxen laut Einstellung (Strom × Phasen × Spannung) zusammen "
+                               f"{_kw(tot)}" + ("." if tot <= mx + 1 else
+                                                 " – Höchststrom oder „Max. Leistung“ im Gerät reduzieren oder ein Lastmanagement einrichten.")))
+        one = [d for d in wbs if d.cfg.loadpoint.phases == 1 or d.cfg.loadpoint.phase_switching]
+        bad = [f"{d.name} ({d.cfg.loadpoint.max_current:g} A)" for d in one if d.cfg.loadpoint.max_current > UNBALANCE_A]
+        if one:
+            items.append(_item("ev_unbalance", "Schieflast beim einphasigen Laden", "warn" if bad else "ok",
+                               (f"Einphasig mehr als {UNBALANCE_A:g} A: " + ", ".join(bad) + " – Höchststrom auf 16 A begrenzen.")
+                               if bad else f"Einphasiges Laden höchstens {UNBALANCE_A:g} A je Leiter."))
+        items.append(_item("ev_discharge", "Entladen ins Netz", "info",
+                           "Das EMS steuert Wallboxen nur zum Laden. Entladen (Energielieferung) braucht beim Netzbetreiber "
+                           "eine eigene Anfrage und gilt als Stromerzeugungsanlage."))
+    if nak.ev_contact_required:
+        st_ev = [st for st in go.stages if st.block_loads or st.ev_max_w is not None] if go.enabled else []
+        if not st_ev:
+            items.append(_item("ev_contact", "Ansteuerung der Wallbox durch den Netzbetreiber", "err",
+                               "Keine Stufe unter Regelung → Netzbetreiber, die Wallboxen sperrt oder die Ladeleistung "
+                               "reduziert (Feld „Laden max. W“ bzw. „Verbraucher sperren“).", "gridop"))
+        else:
+            st = st_ev[0]
+            how = "sperrt die Wallboxen" if st.block_loads else f"reduziert die Ladeleistung auf {_kw(st.ev_max_w)}"
+            items.append(_item("ev_contact", "Ansteuerung der Wallbox durch den Netzbetreiber", "ok" if wbs else "info",
+                               f"Stufe „{st.label}“ {how}." + ("" if wbs else " Keine Wallbox eingebunden.")))
+
     # Einstellungen im Wechselrichter
     missing = [lbl for k, lbl in SETTING_LABELS.items() if not getattr(nak, k)]
     items.append(_item("inverter", "Kennlinien und Schutz im Wechselrichter", "todo" if missing else "ok",
@@ -197,7 +238,8 @@ def check(cfg, ctrl, today: date | None = None) -> dict:
                        if missing else "Alle Kennlinien und Schutzeinstellungen als eingestellt bestätigt."))
 
     # Unterlagen
-    open_docs = [lbl for k, lbl in DOC_LABELS.items() if not nak.docs.get(k)]
+    open_docs = [lbl for k, lbl in DOC_LABELS.items()
+                 if not nak.docs.get(k) and (k != "ev_techdata" or nak.ev_max_kw is not None)]
     items.append(_item("docs", "Unterlagen für die Betriebserlaubnis", "todo" if open_docs else "ok",
                        ("Offen: " + ", ".join(open_docs) + ".") if open_docs else "Alle Unterlagen erledigt."))
 

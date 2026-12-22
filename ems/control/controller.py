@@ -334,6 +334,8 @@ class Controller:
     def _grid_block(self, logic_targets: dict) -> None:
         """Verbrauchersperre: überschreibt Überschussverteilung, Lastmanagement und Logik-Bausteine."""
         gl = self.grid_limit
+        if gl and not gl.get("block_loads") and gl.get("ev_max_w") is not None:
+            self._grid_ev_cap(float(gl["ev_max_w"]), gl["label"], logic_targets)
         if not gl or not gl.get("block_loads"):
             return
         only = set(self.cfg.grid_operator.block_devices)
@@ -368,6 +370,44 @@ class Controller:
                 continue
             logic_targets[d.id] = params(d)          # auch von der Logik gesteuerte Geräte sperren
             d.flex = {**(d.flex or {}), "note": label}
+
+    def _grid_ev_cap(self, cap_w: float, stage: str, logic_targets: dict) -> None:
+        """Reduzierte Ladeleistung (S_red): alle ladenden Wallboxen zusammen höchstens cap_w; die Leistung wird
+        gleichmäßig aufgeteilt, reicht sie nicht für den Mindeststrom, wird auf 1 Phase umgeschaltet oder pausiert."""
+        label = f"Netzbetreiber: Laden reduziert ({stage})"
+        plans = {p.device.id: p for p in self.flex.plans if CONTROL_OF.get(p.device.kind) == "charge"}
+        wbs = [d for d in self.devices if d.kind == "wallbox" and d.state.online and d.cfg.control.active and d.can("charge")]
+        if not wbs:
+            return
+        share = cap_w / len(wbs)
+        for d in wbs:
+            lp = d.cfg.loadpoint
+            p = plans.get(d.id)
+            cur = (p.params if p and p.params is not None else None) or (logic_targets.get(d.id) or (None, None))[1]
+            if p is None and cur is None:
+                continue                                   # nicht vom EMS gesteuert
+            want = dict(cur or {"enabled": True, "amps": lp.max_current, "phases": lp.phases})
+            if not want.get("enabled", True):
+                continue
+            ph = want.get("phases") or lp.phases
+            amps = min(float(want.get("amps") or lp.max_current), share / (ph * lp.voltage))
+            if amps < lp.min_current and ph == 3 and lp.phase_switching and share / lp.voltage >= lp.min_current:
+                ph, amps = 1, min(lp.max_current, share / lp.voltage)
+            new = {**want, "phases": ph, "amps": round(amps, 1)} if amps >= lp.min_current else \
+                {"enabled": False, "amps": lp.min_current, "phases": 0}
+            planned = 0.0 if not new.get("enabled", True) else new["amps"] * new["phases"] * lp.voltage
+            if p is None and new == want:
+                continue
+            if p is not None:
+                before = p.planned_w if (p.params is not None or p.planned_w != p.current_w) else p.current_w
+                if p.params is not None and new == want:
+                    continue                                # liegt schon darunter
+                p.control, p.params, p.note = "charge", new, label
+                p.planned_w = planned
+                self.flex.delta_w += planned - before
+            else:
+                logic_targets[d.id] = ("charge", new)
+            d.flex = {**(d.flex or {}), "planned_w": round(planned), "note": label}
 
     def _grid_check(self) -> None:
         """Wird die Vorgabe eingehalten? Einspeisung bzw. Erzeugung gegen die Grenze prüfen."""
