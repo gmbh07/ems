@@ -659,10 +659,12 @@ def create_app(ems: EmsApp) -> FastAPI:
     # ------------------------------------------------------------------ NAK-Prüfung
     @app.get("/api/nak", dependencies=[Depends(viewer)])
     def nak_status():
-        from . import gridcode, nak as nakmod
+        from . import envelope, gridcode, nak as nakmod
         last = next(iter(_protocols()), None)
         return {"config": ems.cfg.nak.model_dump(), "check": nakmod.check(ems.cfg, ems.ctrl),
                 "docs": nakmod.DOC_LABELS, "settings": nakmod.SETTING_LABELS, "tor_defaults": gridcode.TOR_TYPE_A,
+                "envelope": {"config": ems.cfg.envelope.model_dump(), "now": envelope.evaluate(ems.cfg)
+                             if ems.cfg.envelope.enabled else None},
                 "protocol": {"id": last["id"], "ts": last["ts"],
                              "devices": [{"name": d["name"], **d.get("summary", {}), "error": d.get("error")}
                                          for d in last["devices"]]} if last else None}

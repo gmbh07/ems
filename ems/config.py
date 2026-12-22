@@ -325,6 +325,52 @@ class GridOperatorConfig(BaseModel):
         return self
 
 
+_HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
+
+
+class EnvelopeSeason(BaseModel):
+    months: list[int] = Field(default_factory=list)
+    a: str | None = Field(None, pattern=_HHMM)   # ab hier wird die Einspeisung reduziert
+    b: str | None = Field(None, pattern=_HHMM)   # ab hier gilt Pmax,Tag
+    c: str | None = Field(None, pattern=_HHMM)   # ab hier steigt die Einspeisung wieder
+    d: str | None = Field(None, pattern=_HHMM)   # ab hier wieder volle Einspeisung
+    day_pct: float = Field(100.0, ge=0, le=100)  # Pmax,Tag in % der netzwirksamen Leistung
+
+    @field_validator("months")
+    @classmethod
+    def _months(cls, v):
+        return sorted({int(m) for m in v if 1 <= int(m) <= 12})
+
+    @model_validator(mode="after")
+    def _order(self):
+        t = [self.a, self.b, self.c, self.d]
+        if all(t) and not (t[0] <= t[1] <= t[2] <= t[3]):
+            raise ValueError("Zeitpunkte müssen in der Reihenfolge a ≤ b ≤ c ≤ d liegen")
+        return self
+
+
+def _env_default() -> dict:
+    return {"summer": EnvelopeSeason(months=[4, 5, 6, 7, 8, 9], a="06:00", b="08:00", c="16:00", d="18:00", day_pct=0),
+            "trans1": EnvelopeSeason(months=[3, 10], a="07:00", b="09:00", c="15:00", d="17:00", day_pct=33),
+            "trans2": EnvelopeSeason(months=[2, 11], a="09:00", b="11:00", c="14:00", d="16:00", day_pct=67),
+            "winter": EnvelopeSeason(months=[1, 12], day_pct=100)}
+
+
+class EnvelopeConfig(BaseModel):
+    """Hüllkurve des Netzbetreibers: Einspeisegrenze nach Tageszeit und Jahreszeit."""
+    enabled: bool = False
+    season: Literal["auto", "summer", "trans1", "trans2", "winter"] = "auto"   # auto = nach Monat umschalten
+    reference_w: float | None = Field(None, ge=0)   # 100 % = diese Leistung (leer: netzwirksame Leistung aus dem NAK)
+    seasons: dict[str, EnvelopeSeason] = Field(default_factory=_env_default)
+
+    @field_validator("seasons")
+    @classmethod
+    def _seasons(cls, v):
+        base = _env_default()
+        base.update({k: x for k, x in v.items() if k in base})
+        return base
+
+
 NAK_DOCS = ("schema", "completion", "nak_signed", "install_doc", "inverter_params", "ev_techdata")
 NAK_CURVES = ("qu_ua", "qu_ub", "qu_uc", "qu_ud", "qu_q", "pu_ua", "pu_ub", "lfsm_f", "lfsm_droop", "lfsm_t",
               "trip_ov2_u", "trip_ov2_t", "trip_ov1_u", "trip_ov1_t", "trip_uv1_u", "trip_uv1_t", "trip_uv2_u",
@@ -785,6 +831,7 @@ class Config(BaseModel):
     grid_fees: GridFeeConfig = Field(default_factory=GridFeeConfig)
     grid_operator: GridOperatorConfig = Field(default_factory=GridOperatorConfig)
     nak: NakConfig = Field(default_factory=NakConfig)
+    envelope: EnvelopeConfig = Field(default_factory=EnvelopeConfig)
     profile_dirs: list[str] = Field(default_factory=list)  # zusätzliche Profilverzeichnisse
     database: str = "/var/lib/ems/ems.db"
     devices: list[DeviceConfig] = Field(default_factory=list)
@@ -794,8 +841,8 @@ class Config(BaseModel):
         ids = [d.id for d in self.devices]
         if len(ids) != len(set(ids)):
             raise ValueError("Geräte-IDs müssen eindeutig sein")
-        if self.pv_control.mode == "export_limit" and self.site.max_export_w is None:
-            raise ValueError("pv_control.mode=export_limit benötigt site.max_export_w")
+        if self.pv_control.mode == "export_limit" and self.site.max_export_w is None and not self.envelope.enabled:
+            raise ValueError("pv_control.mode=export_limit benötigt site.max_export_w oder die Hüllkurve")
         return self
 
 
@@ -805,6 +852,7 @@ SETTINGS_SECTIONS = {
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
     "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
     "grid_operator": GridOperatorConfig, "nak": NakConfig,
+    "envelope": EnvelopeConfig,
 }
 
 

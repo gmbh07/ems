@@ -675,6 +675,20 @@ prüft dann:
   (reduzierte Ladeleistung S<sub>red</sub>); reicht die Leistung nicht für dreiphasig, wird auf eine Phase umgeschaltet
   bzw. pausiert.
 
+#### Hüllkurve (zeitabhängige Einspeisegrenze)
+
+Manche Netzbetreiber schließen neue Anlagen wegen Engpässen im vorgelagerten Netz nur noch netzneutral an und
+erlauben die Einspeisung nur in den Randzeiten nach einer **Hüllkurve** je Umspannwerk. Je Jahreszeit (Sommer,
+Übergang 1, Übergang 2, Winter) gibt es vier Zeitpunkte a–d und eine Tagesleistung Pmax,Tag: vor a und ab d volle
+Einspeisung, von a bis b fällt sie gleichmäßig auf Pmax,Tag, von b bis c gilt Pmax,Tag, von c bis d steigt sie
+wieder auf 100 %. 100 % entsprechen der netzwirksamen Leistung aus dem NAK (oder einem eigenen Wert).
+
+Die Karte „Hüllkurve“ unter Regelung → Netzanschlusskonzept nimmt die Werte auf und zeigt die Kurven. Die Jahreszeit
+schaltet nach dem Monat um oder bleibt fest eingestellt. Die Grenze wirkt wie die Einspeisegrenze (PV-Begrenzung
+„Einspeisebegrenzung“ mit Netzzähler); ist zusätzlich eine feste Einspeisegrenze eingestellt, gilt die strengere.
+Ohne Bezugsgröße wird in den reduzierten Zeiten nichts eingespeist (sichere Seite). Ein Batteriespeicher nimmt den
+Überschuss zu Mittag auf; die NAK-Prüfung meldet, wenn Speicher, Netzzähler oder die Bezugsgröße fehlen.
+
 #### Prüfprotokoll der Wechselrichter (nur lesend)
 
 „Wechselrichter jetzt auslesen“ liest über Modbus/SunSpec die netzrelevanten Einstellungen aller Wechselrichter und

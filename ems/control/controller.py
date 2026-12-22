@@ -24,6 +24,7 @@ import asyncio
 import logging
 import time
 
+from .. import envelope
 from ..config import Config
 from ..device import Device
 from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv
@@ -106,6 +107,7 @@ class Controller:
         self.import_limit_w: float | None = None              # in diesem Zyklus erlaubter Bezug (Peak Shaving)
         self.gridop = GridOperator()                          # Netzbetreibervorgaben (höchste Priorität)
         self.grid_limit: dict | None = None                   # aktive Netzbetreibervorgabe in diesem Zyklus
+        self.envelope: dict | None = None                     # Hüllkurve: aktuelle Einspeisegrenze
         self.on_grid_violation = None                         # Meldung: Vorgabe wird nicht eingehalten
 
     # ------------------------------------------------------------------ Laufzeit
@@ -131,9 +133,10 @@ class Controller:
         Erzeugungsgrenze – so kann die Einspeisung sie auch ohne Verbrauch nicht überschreiten."""
         pc, site = self.cfg.pv_control, self.cfg.site
         limits = []
-        if pc.mode == "export_limit" and site.max_export_w is not None:
+        lim = self.site_export_limit()
+        if pc.mode == "export_limit" and lim is not None:
             limits.append(pc.failsafe_limit_w if pc.failsafe_limit_w is not None
-                          else self.export_p_limit(site.max_export_w, measured=False))
+                          else self.export_p_limit(lim, measured=False))
         gl = self.grid_limit
         if gl and gl.get("limit_w") is not None:
             limits.append(gl["limit_w"])
@@ -168,6 +171,11 @@ class Controller:
         self.quarter.tz = self.cfg.site.timezone
         self.quarter.update(self.site.get("grid_power"), self.site.get("load_power"))
         self.grid_limit = self._grid_operator()
+        self.envelope = envelope.evaluate(self.cfg)
+        if self.envelope and self.envelope.get("limit_w") is not None:
+            self.targets["envelope_w"] = self.envelope["limit_w"]
+        else:
+            self.targets.pop("envelope_w", None)
         self.import_limit_w = self._import_limit()
         gl = self.grid_limit
         if gl and gl.get("import_w") is not None:
@@ -614,7 +622,7 @@ class Controller:
                                  f"({plan['next_surplus'] / 1000:.1f} kWh Überschuss erwartet)")
         if total > 0 and (self._charge_delayed(soc) or fc_delay):
             self._delay_active = True
-            limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.export_p_limit(self.cfg.site.max_export_w)
+            limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.export_p_limit(self.site_export_limit())
             export_without = -grid + actual          # Einspeisung, wenn der Speicher nicht lädt
             allowed = max(0.0, export_without - limit) if limit is not None else 0.0
             note = fc_delay if fc_delay and not self._charge_delayed(soc) else f"Laden verzögert bis {bc.charge_delay_until}"
@@ -685,9 +693,9 @@ class Controller:
         # Einspeisegrenze: übernimmt die Batterie nur, wenn keine PV-Abregelung die Grenze halten kann
         pv_handles_export = (self.cfg.pv_control.mode == "export_limit"
                              and any(d.can_limit_pv for d in self.devices))
-        if (self.cfg.site.max_export_w is not None and grid is not None
+        if (self.site_export_limit() is not None and grid is not None
                 and bc.mode != "self_consumption" and not pv_handles_export):
-            over = -(grid + (total - actual)) - self.export_p_limit(self.cfg.site.max_export_w)
+            over = -(grid + (total - actual)) - self.export_p_limit(self.site_export_limit())
             if over > 0:
                 total += over
 
@@ -751,7 +759,8 @@ class Controller:
                 limits.append(pc.fixed_limit_w)
         elif pc.mode == "export_limit":
             max_export = self.external.get("export_limit_w", ext_to)
-            max_export = self.export_p_limit(self.cfg.site.max_export_w if max_export is None else max_export)
+            max_export = self.export_p_limit(self.site_export_limit() if max_export is None
+                                             else self._min_none(max_export, self._envelope_w()))
             grid = self.site.get("grid_power")
             if grid is None:
                 # Netzzähler ausgefallen -> sichere Grenze
@@ -830,8 +839,21 @@ class Controller:
                 obj, attr = mapping[k]
                 setattr(obj, attr, v)
                 log.info("Einstellung geändert: %s = %s", k, v)
-        if pc.mode == "export_limit" and site.max_export_w is None:
+        if pc.mode == "export_limit" and site.max_export_w is None and not self.cfg.envelope.enabled:
             site.max_export_w = 0.0
+
+    @staticmethod
+    def _min_none(*vals):
+        v = [x for x in vals if x is not None]
+        return min(v) if v else None
+
+    def _envelope_w(self) -> float | None:
+        env = self.envelope
+        return None if not env else env.get("limit_w")
+
+    def site_export_limit(self) -> float | None:
+        """Einspeisegrenze am Netzanschluss: feste Grenze und Hüllkurve, die strengere gilt."""
+        return self._min_none(self.cfg.site.max_export_w, self._envelope_w())
 
     def status(self) -> dict:
         return {
@@ -849,6 +871,7 @@ class Controller:
             "quarter": self.quarter.status(self.site.get("grid_power")),
             "external": self.external.to_dict(self.cfg.external.timeout_s),
             "grid_operator": self.grid_status() if self.cfg.grid_operator.enabled else None,
+            "envelope": self.envelope,
             "battery_note": self.battery_note,
             "forecast": self.forecast_info,
             "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,

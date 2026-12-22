@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import date
 
+from . import envelope
+
 TYPE_A_NO_NA_KVA = 30.0       # Typ A bis 30,0 kVA Maximalkapazität ohne zentralen NA-Schutz
 DOC_LABELS = {
     "schema": "Anlagenschema",
@@ -92,6 +94,8 @@ def check(cfg, ctrl, today: date | None = None) -> dict:
     if cw is not None and not no_limit:
         unit = nak.contract_unit
         lim = site.max_export_w
+        if lim is None and cfg.envelope.enabled:
+            lim = envelope.reference_w(cfg)            # Hüllkurve: 100 % = netzwirksame Leistung
         if pc.mode != "export_limit" or lim is None:
             items.append(_item("export", "Einspeisegrenze im EMS", "err",
                                f"Netzwirksame Leistung {nak.contract_kva:g} {unit}, im EMS ist keine Einspeisebegrenzung aktiv.",
@@ -190,6 +194,26 @@ def check(cfg, ctrl, today: date | None = None) -> dict:
         items.append(_item("gridop", "Abschaltung durch den Netzbetreiber", state,
                            f"Stufe „{st.label}“: " + "; ".join(notes) + ". Mit „Inbetriebnahme“ unter Regelung → Netzbetreiber "
                            "testen und zusätzlich den echten Kontakt schalten lassen."))
+
+    # Hüllkurve
+    if cfg.envelope.enabled:
+        ev = envelope.evaluate(cfg)
+        batts = [d for d in devices if d.kind in ("battery", "hybrid")]
+        meter = any(d.cfg.grid_meter for d in devices)
+        probs = []
+        if pc.mode != "export_limit":
+            probs.append("PV-Begrenzung ist nicht auf „Einspeisebegrenzung“ gestellt")
+        if not meter:
+            probs.append("kein Netzzähler (dynamische Regelung am Netzanschlusspunkt)")
+        if not envelope.reference_w(cfg):
+            probs.append("keine Bezugsgröße für 100 % – in den Übergangszeiten wird deshalb nichts eingespeist")
+        if not batts:
+            probs.append("kein Batteriespeicher (Voraussetzung laut Hüllkurvenkonzept)")
+        now = f"Jetzt: {ev['label']}, {ev['pct']:g} %" + (f" = {_kw(ev['limit_w'])}" if ev["limit_w"] is not None else "")
+        items.append(_item("envelope", "Hüllkurve", "warn" if probs else "ok",
+                           (now + ". " + "; ".join(probs) + ".") if probs else
+                           now + (". Jahreszeit wird nach dem Monat umgeschaltet." if cfg.envelope.season == "auto"
+                                  else ". Jahreszeit fest eingestellt – bei Wechsel von Hand umstellen."), "envelope"))
 
     # Ladeeinrichtung
     wbs = [d for d in devices if d.kind == "wallbox"]

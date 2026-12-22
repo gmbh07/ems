@@ -356,6 +356,11 @@ const SETTINGS = {
     ["fallback", "Wenn ein Eingang nicht lesbar ist", "sel", { options: [["hold", "letzte Stufe halten"], ["stage", "Ersatzstufe aktivieren"], ["release", "freigeben (keine Einschränkung)"]] }],
     ["check_s", "Melden, wenn Grenze überschritten länger als", "num", { unit: "s" }],
   ] },
+  envelope: { title: "Hüllkurve (zeitabhängige Einspeisegrenze)", fields: [
+    ["enabled", "Hüllkurve aktiv", "bool", { help: "begrenzt die Einspeisung am Netzanschluss nach Tages- und Jahreszeit; braucht PV-Begrenzung „Einspeisebegrenzung“ und einen Netzzähler" }],
+    ["season", "Jahreszeit", "sel", { options: [["auto", "automatisch nach Monat"], ["summer", "immer Sommer"], ["trans1", "immer Übergang 1"], ["trans2", "immer Übergang 2"], ["winter", "immer Winter"]] }],
+    ["reference_w", "100 % entsprechen", "num", { unit: "W", nullable: true, help: "leer = netzwirksame Leistung aus dem NAK" }],
+  ] },
   nak: { title: "Netzanschlusskonzept", fields: [
     ["enabled", "NAK-Prüfung aktiv", "bool", { help: "zeigt das Ergebnis auch in der Regelungs-Übersicht" }],
     ["valid_until", "Gültig bis", "date", { nullable: true }],
@@ -2173,6 +2178,7 @@ function Control() {
       ${tile("#/control-loads", "Verbraucher", `${flexDevs.filter(d => d.flex?.mode && d.flex.mode !== "off").length} / ${flexDevs.length}`, "aktiv geregelt")}
       ${tile("#/control-logic", "Logik & Regeln", lg ? `${lg.blocks} Bausteine` : "–", lg ? (lg.enabled ? `${Object.keys(lg.controlled).length} Gerät(e) gesteuert` : "ausgeschaltet") : "")}
       ${nkc?.enabled && tile("#/control-nak", "Netzanschluss (NAK)", nkBad ? `${nkBad} Punkt${nkBad > 1 ? "e" : ""} prüfen` : nkc.state === "todo" ? "Checkliste offen" : "erfüllt", "Prüfung gegen das Netzanschlusskonzept")}
+      ${st?.envelope && tile("#/control-nak", "Hüllkurve", `${nf0.format(st.envelope.pct)} %`, st.envelope.limit_w != null ? `${st.envelope.label} · Einspeisung bis ${W(st.envelope.limit_w)}` : st.envelope.label)}
       ${st?.grid_operator && tile("#/control-gridop", "Netzbetreiber", st.grid_operator.active && !st.grid_operator.active.free ? st.grid_operator.active.label : "frei", st.grid_operator.active?.limit_w != null ? `Grenze ${W(st.grid_operator.active.limit_w)}` : st.grid_operator.note || "keine Einschränkung")}
     </div>
     <div class="grid g2">${["site", "external"].map(k => html`<${SettingsCard} section=${k} data=${s[k]} onSaved=${reload} />`)}</div>`;
@@ -2760,6 +2766,53 @@ function NakProtocol({ admin, last, onDone }) {
           ${admin && html`<button class="small ghost" aria-label="Protokoll löschen" onClick=${() => del(p.id)}>✕</button>`}</td></tr>`)}</tbody></table>`}
   </div>`;
 }
+const ENV_SEASONS = [["summer", "Sommer"], ["trans1", "Übergang 1"], ["trans2", "Übergang 2"], ["winter", "Winter"]];
+const envMin = (t) => { if (!t) return null; const [h, m] = t.split(":"); return +h * 60 + +m; };
+function envPct(s, m) {
+  const [a, b, c, d] = [s.a, s.b, s.c, s.d].map(envMin), day = +s.day_pct;
+  if (day >= 100 || [a, b, c, d].some(x => x == null) || m < a || m >= d) return 100;
+  if (m < b) return 100 + (day - 100) * (m - a) / Math.max(1, b - a);
+  if (m < c) return day;
+  return day + (100 - day) * (m - c) / Math.max(1, d - c);
+}
+function EnvelopeChart({ seasons, active }) {
+  const W = 560, H = 170, L = 38, R = 8, T = 8, B = 24, x = (h) => L + (W - L - R) * h / 24, y = (p) => T + (H - T - B) * (1 - p / 100);
+  const [hov, setHov] = useState(null);
+  const now = new Date(), nm = now.getHours() * 60 + now.getMinutes();
+  const pts = (s) => Array.from({ length: 97 }, (_, i) => [i / 4, envPct(s, i * 15)]);
+  const move = (e) => { const r = e.currentTarget.getBoundingClientRect(); const h = Math.round(((e.clientX - r.left) * W / r.width - L) / (W - L - R) * 96) / 4; setHov(h >= 0 && h <= 24 ? h : null); };
+  return html`<div style="position:relative"><svg viewBox=${`0 0 ${W} ${H}`} style="width:100%;max-width:${W}px" role="img" aria-label="Erlaubte Einspeisung je Tageszeit und Jahreszeit"
+      onMouseMove=${move} onMouseLeave=${() => setHov(null)}>
+    ${[0, 50, 100].map(p => html`<line x1=${L} x2=${W - R} y1=${y(p)} y2=${y(p)} stroke="var(--grid)" /><text x=${L - 6} y=${y(p) + 4} text-anchor="end" font-size="11" fill="var(--text-2)">${p} %</text>`)}
+    ${[0, 6, 12, 18, 24].map(h => html`<text x=${x(h)} y=${H - 6} text-anchor=${h === 24 ? "end" : h === 0 ? "start" : "middle"} font-size="11" fill="var(--text-2)">${h}:00</text>`)}
+    ${ENV_SEASONS.map(([k], i) => html`<polyline fill="none" stroke=${`var(--s${i + 1})`} stroke-width=${k === active ? 2.5 : 1.5} stroke-opacity=${k === active ? 1 : 0.55}
+      stroke-linejoin="round" points=${pts(seasons[k]).map(([h, p]) => `${x(h)},${y(p) - i * 1.2}`).join(" ")} />`)}
+    <line x1=${x(nm / 60)} x2=${x(nm / 60)} y1=${T} y2=${H - B} stroke="var(--text-2)" stroke-dasharray="3 3" />
+    ${hov != null && html`<line x1=${x(hov)} x2=${x(hov)} y1=${T} y2=${H - B} stroke="var(--axis)" />`}
+  </svg>
+  ${hov != null && html`<div class="small" style="position:absolute;top:4px;right:8px;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:4px 8px">
+    <strong>${String(Math.floor(hov)).padStart(2, "0")}:${String(Math.round((hov % 1) * 60)).padStart(2, "0")}</strong>
+    ${ENV_SEASONS.map(([k, l], i) => html`<div><i class="dot" style=${`background:var(--s${i + 1})`}></i> ${l}: ${Math.round(envPct(seasons[k], hov * 60))} %</div>`)}</div>`}
+  <div class="row small" style="gap:14px">${ENV_SEASONS.map(([k, l], i) => html`<span><i class="dot" style=${`background:var(--s${i + 1})`}></i> ${l}${k === active ? " (jetzt)" : ""}</span>`)}
+    <span class="muted">gestrichelt: jetzt</span></div></div>`;
+}
+function EnvelopeExtra({ d, setD, now }) {
+  const up = (k, patch) => setD({ ...d, seasons: { ...d.seasons, [k]: { ...d.seasons[k], ...patch } } });
+  const t = (k, f) => html`<input type="time" step="900" aria-label=${`${k} ${f}`} value=${d.seasons[k][f] || ""} onInput=${e => up(k, { [f]: e.target.value || null })} />`;
+  const active = d.season !== "auto" ? d.season : ENV_SEASONS.find(([k]) => d.seasons[k].months.includes(new Date().getMonth() + 1))?.[0] || "summer";
+  return html`<p class="small muted">Vor <b>a</b> und ab <b>d</b> volle Einspeisung, von a bis b fällt sie gleichmäßig auf <b>Pmax,Tag</b>, von b bis c gilt Pmax,Tag, von c bis d steigt sie wieder auf 100 %.
+    Die Werte stehen im Hüllkurvenkonzept des Netzbetreibers für Ihr Umspannwerk. Leere Zeiten oder 100 % = keine Begrenzung in dieser Jahreszeit.</p>
+    <table class="small"><thead><tr><th></th><th>Monate</th><th>a</th><th>b</th><th>c</th><th>d</th><th>Pmax,Tag</th></tr></thead><tbody>
+    ${ENV_SEASONS.map(([k, l]) => html`<tr><td><strong>${l}</strong></td>
+      <td><input style="width:10em" aria-label=${`${l} Monate`} value=${d.seasons[k].months.join(", ")}
+        onChange=${e => up(k, { months: e.target.value.split(/[ ,;]+/).map(Number).filter(m => m >= 1 && m <= 12) })} /></td>
+      <td>${t(k, "a")}</td><td>${t(k, "b")}</td><td>${t(k, "c")}</td><td>${t(k, "d")}</td>
+      <td><${DecimalInput} style="width:4.5em" aria-label=${`${l} Pmax Tag in Prozent`} value=${d.seasons[k].day_pct} onValue=${v => up(k, { day_pct: Math.max(0, Math.min(100, v ?? 100)) })} /> %</td></tr>`)}
+    </tbody></table>
+    <${EnvelopeChart} seasons=${d.seasons} active=${active} />
+    ${now && html`<p class="small">Jetzt erlaubt: <strong>${now.pct} %</strong>${now.limit_w != null ? html` = <strong>${nf1.format(now.limit_w / 1000)} kW</strong>` : ""} (${now.label})
+      ${now.no_reference ? html` – <span style="color:var(--critical-text)">keine Bezugsgröße für 100 %: netzwirksame Leistung im NAK oder „100 % entsprechen“ eintragen</span>` : ""}</p>`}`;
+}
 function ControlNak({ user }) {
   const [info, reload] = usePoll(() => api("/api/nak"), 5000);
   const [busy, setBusy] = useState(false);
@@ -2771,6 +2824,7 @@ function ControlNak({ user }) {
   };
   const fixBtn = (it) => !admin || !it.fix ? null
     : it.fix === "gridop" ? html`<a class="btn small" href="#/control-gridop">Netzbetreibervorgaben einrichten</a>`
+    : it.fix === "envelope" ? html`<a class="btn small" href="#/control-nak" onClick=${() => setTimeout(() => document.getElementById("envelope-card")?.scrollIntoView({ behavior: "smooth" }), 50)}>Hüllkurve einstellen</a>`
     : it.fix === "export" ? html`<button class="small" disabled=${busy} onClick=${() => apply("export")}>Einspeisegrenze laut NAK übernehmen</button>`
     : html`<button class="small" disabled=${busy} onClick=${() => apply("failsafe")}>Sichere Grenze beim Beenden + Rückfallzeit 0</button>`;
   const c = info?.check;
@@ -2786,7 +2840,9 @@ function ControlNak({ user }) {
         <p class="small muted">Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.</p></div>
       <${NakProtocol} admin=${admin} last=${info.protocol} onDone=${reload} />
       <${SettingsCard} section="nak" data=${info.config} onSaved=${reload}
-        extra=${(d, setD) => html`<${NakExtra} d=${d} setD=${setD} info=${info} />`} /></div>`}`;
+        extra=${(d, setD) => html`<${NakExtra} d=${d} setD=${setD} info=${info} />`} />
+      <div id="envelope-card"><${SettingsCard} section="envelope" data=${info.envelope.config} onSaved=${reload}
+        extra=${(d, setD) => html`<${EnvelopeExtra} d=${d} setD=${setD} now=${info.envelope.now} />`} /></div></div>`}`;
 }
 
 function ControlLogic({ user }) {
