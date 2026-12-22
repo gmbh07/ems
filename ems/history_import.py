@@ -908,27 +908,53 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
                                                 "interval_s": info["interval_s"]}, replace, now)
 
 
+ESTIMATE_S = 3600     # Importe mit gröberen Werten (Tag, Monat) wurden auf Stunden verteilt → nur geschätzt
+
+
+def estimated_hours(db, key: str, lo: int, hi: int) -> set[int]:
+    """Stunden eines Schlüssels, deren aktueller Wert aus einem Import mit Tages-/Monatswerten stammt (auf Stunden
+    verteilt, also geschätzt). Maßgeblich ist jeweils der zuletzt schreibende Import."""
+    last: dict[int, float] = {}
+    for r in db.query("SELECT r.ts, r.import_id, i.info FROM import_rows r JOIN imports i ON i.id = r.import_id "
+                      "WHERE r.tbl='energy' AND r.key=? AND r.ts>=? AND r.ts<=? ORDER BY r.import_id", (key, lo, hi)):
+        last[r["ts"]] = r["info"]
+    out, cache = set(), {}
+    for ts, info in last.items():
+        if info not in cache:
+            try:
+                cache[info] = float(json.loads(info or "{}").get("interval_s") or 0) > ESTIMATE_S
+            except (ValueError, TypeError):
+                cache[info] = False
+        if cache[info]:
+            out.add(ts)
+    return out
+
+
 def write_import(db, hours: dict[str, dict[int, float]], fine: dict[str, dict[int, float]], name: str, meta0: dict,
-                 replace: bool = False, now: float | None = None) -> dict:
+                 replace: bool = False, now: float | None = None, replace_estimates: bool = False) -> dict:
     """Stundenenergie (site:<schlüssel>) und Verlaufswerte schreiben, jede Änderung für „Rückgängig“ protokollieren.
-    Stunden mit eigenen EMS-Werten bzw. früheren Importen bleiben unverändert (außer replace)."""
+    Stunden mit eigenen EMS-Werten bzw. früheren Importen bleiben unverändert (außer replace). replace_estimates:
+    Stunden, die nur aus Tages-/Monatswerten geschätzt sind, durch die genaueren Werte ersetzen."""
     ensure_schema(db)
     now = time.time() if now is None else now
     limit = int(now // 3600 * 3600) - 3600                 # laufende Stunde gehört dem EMS
     cur = db.execute("INSERT INTO imports(ts, name, info) VALUES(?,?,?)", (now, name, "{}"))
     iid = cur.lastrowid
-    stats = {"energy": 0, "skipped": 0, "series": 0, "keys": {}, "written": {}, "skipped_keys": {}}
+    stats = {"energy": 0, "skipped": 0, "series": 0, "keys": {}, "written": {}, "skipped_keys": {}, "estimates": 0}
     log = []
     for k, vals in hours.items():
         key = f"site:{k}"
         lo, hi = min(vals), max(vals)
         have = {r["bucket"]: r["wh"] for r in db.query(
             "SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<=?", (key, lo, hi))}
+        est = estimated_hours(db, key, lo, hi) if replace_estimates and not replace else set()
         rows, kwh = [], 0.0
         for ts, wh in vals.items():
             if ts > limit:
                 continue
-            if ts in have and not replace:                 # schon vorhanden (EMS-Messung oder früherer Import)
+            if ts in have and ts in est:
+                stats["estimates"] += 1
+            elif ts in have and not replace:               # schon vorhanden (EMS-Messung oder früherer Import)
                 stats["skipped"] += 1
                 stats["skipped_keys"][k] = stats["skipped_keys"].get(k, 0) + 1
                 continue
@@ -969,6 +995,17 @@ def undo(db, iid: int) -> int:
     rows = db.query("SELECT tbl, key, ts, old FROM import_rows WHERE import_id=?", (iid,))
     if not rows and not db.one("SELECT 1 FROM imports WHERE id=?", (iid,)):
         raise KeyError(iid)
+    # Werte, die ein späterer Import ersetzt hat, gehören jetzt diesem: dort nur den ursprünglichen Vorwert hinterlegen,
+    # damit dessen „Rückgängig“ den Zustand vor beiden Importen herstellt
+    later: dict[tuple, int] = {}
+    for r in db.query("SELECT b.rowid AS rid, b.import_id, a.tbl, a.key, a.ts FROM import_rows a JOIN import_rows b "
+                      "ON b.tbl=a.tbl AND b.key=a.key AND b.ts=a.ts AND b.import_id>a.import_id WHERE a.import_id=? "
+                      "ORDER BY b.import_id DESC", (iid,)):
+        later[(r["tbl"], r["key"], r["ts"])] = r["rid"]             # niedrigste spätere import_id gewinnt
+    if later:
+        db.executemany("UPDATE import_rows SET old=? WHERE rowid=?",
+                       [(r["old"], later[(r["tbl"], r["key"], r["ts"])]) for r in rows if (r["tbl"], r["key"], r["ts"]) in later])
+        rows = [r for r in rows if (r["tbl"], r["key"], r["ts"]) not in later]
     db.executemany("DELETE FROM energy WHERE key=? AND bucket=?",
                    [(r["key"], r["ts"]) for r in rows if r["tbl"] == "energy" and r["old"] is None])
     db.executemany("UPDATE energy SET wh=? WHERE key=? AND bucket=?",

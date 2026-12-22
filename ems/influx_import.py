@@ -48,28 +48,66 @@ FACTOR = {"W": 1.0, "kW": 1000.0, "Wh": 1.0, "kWh": 1000.0, "%": 1.0}
 
 
 # ---------------------------------------------------------------------------------------------- Einstellungen
+# {"connections": [{"id", "name", "url", "org", "token"}],
+#  "mapping": [{"conn", "bucket", "measurement", "role", "unit", "invert"}]}
 def load_cfg(db) -> dict:
     raw = db.get_meta(META_KEY)
     try:
         cfg = json.loads(raw) if raw else {}
     except ValueError:
         cfg = {}
-    return {"url": "", "org": "", "bucket": "", "token": "", "mapping": [], **cfg}
+    if "connections" not in cfg:                       # alte Form: eine Verbindung mit einem Bucket
+        conns, mapping = [], []
+        if cfg.get("url"):
+            conns.append({"id": "1", "name": "InfluxDB", "url": cfg["url"], "org": cfg.get("org", ""),
+                          "token": cfg.get("token", "")})
+            mapping = [{**m, "conn": "1", "bucket": cfg.get("bucket", "")} for m in cfg.get("mapping") or []]
+        cfg = {"connections": conns, "mapping": mapping}
+    cfg.setdefault("mapping", [])
+    return cfg
 
 
 def public_cfg(cfg: dict) -> dict:
-    return {**{k: v for k, v in cfg.items() if k != "token"}, "token_set": bool(cfg.get("token"))}
+    return {"connections": [{**{k: v for k, v in c.items() if k != "token"}, "token_set": bool(c.get("token"))}
+                            for c in cfg["connections"]], "mapping": cfg["mapping"]}
 
 
-def clean_mapping(rows) -> list[dict]:
+def conn_of(cfg: dict, cid: str) -> dict:
+    for c in cfg["connections"]:
+        if c["id"] == str(cid):
+            return c
+    raise ValueError("Verbindung nicht gefunden")
+
+
+def upsert_conn(cfg: dict, body: dict) -> dict:
+    """Verbindung anlegen oder ändern; leerer Token = gespeicherten behalten."""
+    cid = str(body.get("id") or "")
+    cur = next((c for c in cfg["connections"] if c["id"] == cid), None) if cid else None
+    if cur is None:
+        ids = [int(c["id"]) for c in cfg["connections"] if str(c["id"]).isdigit()]
+        cur = {"id": str(max(ids, default=0) + 1), "token": ""}
+        cfg["connections"].append(cur)
+    for k in ("name", "url", "org"):
+        if k in body:
+            cur[k] = str(body.get(k) or "").strip()[:300]
+    if body.get("token"):
+        cur["token"] = str(body["token"]).strip()[:500]
+    cur["name"] = cur.get("name") or f"InfluxDB {cur['id']}"
+    return cur
+
+
+def clean_mapping(rows, conns=None) -> list[dict]:
+    ids = {c["id"] for c in conns} if conns is not None else None
     out = []
     for r in rows or []:
         m, role = str(r.get("measurement") or "").strip(), str(r.get("role") or "")
-        if not m or role not in ROLES:
+        conn, bucket = str(r.get("conn") or ""), str(r.get("bucket") or "").strip()
+        if not m or role not in ROLES or not conn or not bucket or (ids is not None and conn not in ids):
             continue
         units = ROLES[role][2]
         unit = r.get("unit") if r.get("unit") in units else units[0]
-        out.append({"measurement": m[:300], "role": role, "unit": unit, "invert": bool(r.get("invert"))})
+        out.append({"conn": conn, "bucket": bucket[:300], "measurement": m[:300], "role": role, "unit": unit,
+                    "invert": bool(r.get("invert"))})
     return out
 
 
@@ -111,9 +149,9 @@ class InfluxClient:
         url = str(cfg.get("url") or "").strip().rstrip("/")
         if not url.startswith(("http://", "https://")):
             raise ValueError("Adresse der InfluxDB mit http:// oder https:// angeben, z. B. http://192.0.2.10:8086")
-        if not cfg.get("org") or not cfg.get("bucket") or not cfg.get("token"):
-            raise ValueError("Organisation, Bucket und Token angeben")
-        self.url, self.org, self.bucket, self.token = url, cfg["org"], cfg["bucket"], cfg["token"]
+        if not cfg.get("org") or not cfg.get("token"):
+            raise ValueError("Organisation und Token angeben")
+        self.url, self.org, self.token = url, cfg["org"], cfg["token"]
         self._client = client
 
     async def query(self, flux: str) -> list[dict]:
@@ -138,14 +176,18 @@ class InfluxClient:
             raise ValueError(f"InfluxDB: {str(msg)[:300]}")
         return parse_csv(r.text)
 
-    async def measurements(self) -> list[str]:
+    async def buckets(self) -> list[str]:
+        rows = await self.query("buckets()")
+        return sorted({r["name"] for r in rows if r.get("name") and not r["name"].startswith("_")})
+
+    async def measurements(self, bucket: str) -> list[str]:
         rows = await self.query('import "influxdata/influxdb/schema"\n'
-                                f'schema.measurements(bucket: {flux_str(self.bucket)}, start: -30y)')
+                                f'schema.measurements(bucket: {flux_str(bucket)}, start: -30y)')
         return sorted({r["_value"] for r in rows if r.get("_value")})
 
-    async def info(self, measurement: str) -> dict:
+    async def info(self, bucket: str, measurement: str) -> dict:
         """Erster und letzter Eintrag eines Datenpunkts (für die Vorschau)."""
-        base = (f'from(bucket: {flux_str(self.bucket)}) |> range(start: -30y) '
+        base = (f'from(bucket: {flux_str(bucket)}) |> range(start: -30y) '
                 f'|> filter(fn: (r) => r._measurement == {flux_str(measurement)} and r._field == "value")')
         first = await self.query(base + ' |> first() |> keep(columns: ["_time", "_value"])')
         last = await self.query(base + ' |> last() |> keep(columns: ["_time", "_value"])')
@@ -153,8 +195,9 @@ class InfluxClient:
         return {"measurement": measurement, "first": _ts(f.get("_time", "")), "last": _ts(lst.get("_time", "")),
                 "last_value": lst.get("_value")}
 
-    async def series(self, measurement: str, start: float, stop: float, every: str, fn: str) -> list[tuple[float, float]]:
-        flux = (f'from(bucket: {flux_str(self.bucket)})\n'
+    async def series(self, bucket: str, measurement: str, start: float, stop: float, every: str,
+                     fn: str) -> list[tuple[float, float]]:
+        flux = (f'from(bucket: {flux_str(bucket)})\n'
                 f'  |> range(start: {flux_time(start)}, stop: {flux_time(stop)})\n'
                 f'  |> filter(fn: (r) => r._measurement == {flux_str(measurement)} and r._field == "value")\n'
                 f'  |> toFloat()\n'
@@ -255,8 +298,8 @@ def combine(power: dict[str, dict[int, float]], soc: dict[int, float], counters:
     return {k: dict(v) for k, v in hours.items() if v}, fine
 
 
-async def collect(client: InfluxClient, mapping: list[dict], start: float, stop: float, progress=None):
-    """Alle zugeordneten Datenpunkte monatsweise abfragen und umrechnen."""
+async def collect(clients: dict[str, InfluxClient], mapping: list[dict], start: float, stop: float, progress=None):
+    """Alle zugeordneten Datenpunkte (je Verbindung und Bucket) monatsweise abfragen und umrechnen."""
     power: dict[str, dict[int, float]] = {}
     soc: dict[int, float] = {}
     counters: dict[str, dict[int, float]] = {}
@@ -267,7 +310,7 @@ async def collect(client: InfluxClient, mapping: list[dict], start: float, stop:
         pts: list[tuple[float, float]] = []
         for a, b in chunks:
             every, fn = ("1h", "last") if kind == "counter" else ("5m", "mean")
-            pts += await client.series(m["measurement"], a, b, every, fn)
+            pts += await clients[m["conn"]].series(m["bucket"], m["measurement"], a, b, every, fn)
             done += 1
             if progress:
                 progress(done, total, m["measurement"])

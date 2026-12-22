@@ -1680,42 +1680,54 @@ def create_app(ems: EmsApp) -> FastAPI:
     def influx_get():
         return _influx_state()
 
-    @app.put("/api/history/influx", dependencies=[Depends(admin)])
-    async def influx_put(body: dict):
-        """Verbindung (Token wird nie zurückgegeben; leer = behalten) und Zuordnung speichern; Verbindung wird geprüft."""
+    @app.put("/api/history/influx/connections", dependencies=[Depends(admin)])
+    async def influx_conn_put(body: dict):
+        """Verbindung anlegen/ändern (Token wird nie zurückgegeben; leer = behalten); die Verbindung wird geprüft."""
         from . import influx_import as ix
         cfg = ix.load_cfg(db)
-        for k in ("url", "org", "bucket"):
-            if k in body:
-                cfg[k] = str(body.get(k) or "").strip()[:300]
-        if body.get("token"):
-            cfg["token"] = str(body["token"]).strip()[:500]
-        if "mapping" in body:
-            cfg["mapping"] = ix.clean_mapping(body.get("mapping"))
-        if any(k in body for k in ("url", "org", "bucket", "token")):
-            try:
-                n = len(await ix.InfluxClient(cfg).measurements())
-            except ValueError as exc:
-                raise HTTPException(400, str(exc))
-            cfg["measurements"] = n
+        cur = ix.upsert_conn(cfg, body)
+        try:
+            cur["buckets"] = len(await ix.InfluxClient(cur).buckets())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        db.set_meta(ix.META_KEY, json.dumps(cfg))
+        return {**_influx_state(), "saved": cur["id"]}
+
+    @app.delete("/api/history/influx/connections/{cid}", dependencies=[Depends(admin)])
+    def influx_conn_delete(cid: str):
+        from . import influx_import as ix
+        cfg = ix.load_cfg(db)
+        cfg["connections"] = [c for c in cfg["connections"] if c["id"] != cid]
+        cfg["mapping"] = [m for m in cfg["mapping"] if m.get("conn") != cid]
         db.set_meta(ix.META_KEY, json.dumps(cfg))
         return _influx_state()
 
-    @app.get("/api/history/influx/measurements", dependencies=[Depends(admin)])
-    async def influx_measurements():
+    @app.put("/api/history/influx/mapping", dependencies=[Depends(admin)])
+    def influx_mapping_put(body: dict):
+        from . import influx_import as ix
+        cfg = ix.load_cfg(db)
+        cfg["mapping"] = ix.clean_mapping(body.get("mapping"), cfg["connections"])
+        db.set_meta(ix.META_KEY, json.dumps(cfg))
+        return _influx_state()
+
+    async def _influx_call(conn: str, fn):
         from . import influx_import as ix
         try:
-            return await ix.InfluxClient(ix.load_cfg(db)).measurements()
+            return await fn(ix.InfluxClient(ix.conn_of(ix.load_cfg(db), conn)))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
+    @app.get("/api/history/influx/buckets", dependencies=[Depends(admin)])
+    async def influx_buckets(conn: str):
+        return await _influx_call(conn, lambda c: c.buckets())
+
+    @app.get("/api/history/influx/measurements", dependencies=[Depends(admin)])
+    async def influx_measurements(conn: str, bucket: str):
+        return await _influx_call(conn, lambda c: c.measurements(bucket))
+
     @app.get("/api/history/influx/info", dependencies=[Depends(admin)])
-    async def influx_info(measurement: str):
-        from . import influx_import as ix
-        try:
-            return await ix.InfluxClient(ix.load_cfg(db)).info(measurement)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+    async def influx_info(conn: str, bucket: str, measurement: str):
+        return await _influx_call(conn, lambda c: c.info(bucket, measurement))
 
     @app.post("/api/history/influx/run", dependencies=[Depends(admin)])
     async def influx_run(body: dict):
@@ -1738,7 +1750,11 @@ def create_app(ems: EmsApp) -> FastAPI:
         b = min(b, time.time())
         if b <= a:
             raise HTTPException(400, "„bis“ muss nach „von“ liegen")
-        client = ix.InfluxClient(cfg)
+        try:
+            clients = {c["id"]: ix.InfluxClient(c) for c in cfg["connections"]
+                       if any(m["conn"] == c["id"] for m in cfg["mapping"])}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         replace = bool(body.get("replace"))
         job = ems._influx_job = {"running": True, "done": 0, "total": 0, "current": "", "started": time.time(),
                                  "result": None, "error": None}
@@ -1748,15 +1764,18 @@ def create_app(ems: EmsApp) -> FastAPI:
 
         async def work():
             try:
-                hours, fine = await ix.collect(client, cfg["mapping"], a, b, progress)
+                hours, fine = await ix.collect(clients, cfg["mapping"], a, b, progress)
                 if not hours and not fine:
                     raise ValueError("Im gewählten Zeitraum keine Werte gefunden")
-                name = f"InfluxDB {cfg['bucket']}"
+                names = {c["id"]: c["name"] for c in cfg["connections"]}
+                srcs = sorted({f"{names.get(m['conn'], '?')}/{m['bucket']}" for m in cfg["mapping"]})
+                name = "InfluxDB " + ", ".join(srcs)[:180]
                 meta = {"start": datetime.fromtimestamp(a, tz).isoformat(timespec="minutes")[:16],
                         "end": datetime.fromtimestamp(b, tz).isoformat(timespec="minutes")[:16], "interval_s": ix.SLOT,
                         "source": "influx"}
-                res = await db.run(hi.write_import, db, hours, fine, name, meta, replace)
-                job["result"] = {k: res[k] for k in ("id", "energy", "skipped", "series", "keys", "skipped_keys")}
+                res = await db.run(hi.write_import, db, hours, fine, name, meta, replace, None, True)
+                job["result"] = {k: res[k] for k in ("id", "energy", "skipped", "series", "keys", "skipped_keys",
+                                                     "estimates")}
                 ems.alerts.event("info", "Historische Daten aus InfluxDB importiert",
                                  f"{res['energy']} Stundenwerte, {res['series']} Verlaufswerte", notify=False)
             except ValueError as exc:

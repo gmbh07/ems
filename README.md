@@ -680,7 +680,7 @@ mit Daten sind markiert.
 - letzte 12 Monate gegenüber den 12 davor, Speicherpotenzial (Energie, die an Tagen mit Einspeisung und Bezug
   verschoben werden könnte, mit Wert zu heutigen Preisen), Speicher-Wirkungsgrad, Anteil des Winterbezugs, bester Monat
 
-### Historische Daten importieren (Energie → „Historische Daten importieren“)
+### Historische Daten importieren (Energie → Datenimport)
 
 Ältere Werte, etwa aus **Fronius Solar.web** oder vom **Netzbetreiber**, lassen sich als Datei übernehmen, damit Statistik, Wirtschaftlichkeit und Netzentgelte auch die Zeit vor dem EMS abdecken.
 
@@ -705,20 +705,24 @@ mit Daten sind markiert.
 
 ### Historische Daten aus InfluxDB 2.x (z. B. ioBroker)
 
-Unter Energie → „Historische Daten aus InfluxDB 2.x übernehmen“ fragt das EMS eine InfluxDB im Heimnetz direkt ab
-(Flux-API, Token mit Leserecht auf den Bucket; der Token wird nie angezeigt). ioBroker speichert je Datenpunkt eine
-Measurement mit der Objekt-ID, z. B. `fronius.0.powerflow.P_Grid`.
+Unter Energie → Datenimport fragt das EMS InfluxDB-Server im Heimnetz direkt ab (Flux-API, je Server ein Token mit
+Leserecht; Tokens werden nie angezeigt). Es lassen sich **mehrere Verbindungen** (Server) anlegen, und jeder
+Datenpunkt kommt aus einem frei wählbaren **Bucket** – z. B. PV aus dem Bucket des einen ioBroker, Netz aus dem eines
+anderen Servers. ioBroker speichert je Datenpunkt eine Measurement mit der Objekt-ID, z. B. `fronius.0.powerflow.P_Grid`.
 
 - **Zuordnen:** Leistungen (Netz, PV, Speicher, Verbrauch in W/kW), Ladestand (%) und Zählerstände (Bezug,
-  Einspeisung, PV, Verbrauch, Speicher in kWh/Wh). „Vorschläge“ erkennt übliche Namen (Fronius powerflow, SOC).
-  Vorzeichen wie im EMS (Netz + Bezug, Speicher + laden), sonst „umkehren“ – bei Fronius `P_Akku` und `P_Load`.
-  Mehrere Datenpunkte derselben Rolle werden addiert.
+  Einspeisung, PV, Verbrauch, Speicher in kWh/Wh). „Vorschläge“ erkennt in einem gewählten Bucket übliche Namen
+  (Fronius powerflow, SOC). Vorzeichen wie im EMS (Netz + Bezug, Speicher + laden), sonst „umkehren“ – bei Fronius
+  `P_Akku` und `P_Load`. Mehrere Datenpunkte derselben Rolle werden addiert, auch über Buckets und Server hinweg.
 - **Verlauf:** 5-Minuten-Mittelwerte; da ioBroker meist nur Änderungen speichert, gilt ein Wert bis zum nächsten,
   höchstens eine Stunde. Daraus auch die Viertelstunden-Leistung für die Netzentgelte.
 - **Energie:** Stundenwerte aus Zählerständen (genauer, Vorrang) bzw. aus den Leistungen; ohne Verbrauch aus der Bilanz.
-- Abgefragt wird monatsweise im Hintergrund mit Fortschrittsanzeige. Wie beim Dateiimport bleiben Stunden mit eigenen
-  EMS-Werten unverändert (außer „überschreiben“); der Import steht unter „Bisherige Importe“ und lässt sich rückgängig
-  machen.
+- **Vorrang:** Gemessene Stunden (EMS, Smart-Meter-Viertelstunden des Netzbetreibers) bleiben. Stunden, die nur aus
+  Tages- oder Monatswerten auf Stunden verteilt wurden (z. B. Solar.web-Tagesexport), werden durch die genaueren
+  InfluxDB-Werte ersetzt. „Auch gemessene Stunden überschreiben“ ersetzt alles.
+- Abgefragt wird monatsweise im Hintergrund mit Fortschrittsanzeige. Der Import steht unter „Bisherige Importe“ und
+  lässt sich rückgängig machen – auch in beliebiger Reihenfolge mit anderen Importen: wird ein älterer Import entfernt,
+  bleiben die Werte eines späteren, der sie ersetzt hat.
 
 ### PV-Prognose (Regelung → Prognose)
 

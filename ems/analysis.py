@@ -251,8 +251,8 @@ def _findings(days, months, years, today: date, planes, price, tz) -> list[dict]
         show = ", ".join(f"{MONTHS[int(k[5:]) - 1]} {k[:4]} ({_de(months[k]['coverage_pct'])} %)" for k in gaps[:8])
         out.append(_f("warn", "Datenlücken", f"In {len(gaps)} Monat{'en' if len(gaps) > 1 else ''} fehlen Werte für mehr "
                       f"als ein Fünftel der Tage: {show}{' …' if len(gaps) > 8 else ''}. Vergleiche und Jahressummen "
-                      "sind dort zu niedrig – fehlende Zeiträume lassen sich unter Energie → „Historische Daten "
-                      "importieren“ nachtragen."))
+                      "sind dort zu niedrig – fehlende Zeiträume lassen sich unter Energie → Datenimport "
+                      "nachtragen."))
     # 2. auffällig schwache PV-Monate gegenüber demselben Monat anderer Jahre (spezifisch je kWp, sonst absolut)
     good = {k: m for k, m in months.items() if m["complete"] and m["coverage_pct"] >= 90 and m["pv"] > 0}
 
