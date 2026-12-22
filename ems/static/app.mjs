@@ -446,25 +446,46 @@ const SETTINGS = {
   ] },
 };
 
-function SettingsCard({ section, data, onSaved, children, extra, top, confirmSave, afterSave, title, fields }) {
+// Schutz vor versehentlichen Änderungen: gespeicherte Eingaben sind gesperrt, „Ändern“ gibt sie frei; nach Speichern
+// oder Verwerfen wird wieder gesperrt. Gesperrt: Felder nicht bedienbar, Bearbeiten-Knöpfe ausgeblendet. Reine Aktionen,
+// die nichts an den Eingaben ändern (z. B. „jetzt abrufen“, „alle anzeigen“), stehen in einem Element mit class="free".
+function useLock(start = true) {
+  const [locked, setLocked] = useState(start);
+  return [locked, setLocked];
+}
+const lockTarget = (t) => t?.closest && t.closest("input, select, textarea, button, label") && !t.closest(".free");
+const lockBlock = (e) => { if (lockTarget(e.target)) { e.preventDefault(); e.stopPropagation(); } };
+const LockBox = ({ locked, children }) => locked
+  ? html`<div class="lock locked" title="Gesperrt – zum Bearbeiten „Ändern“ drücken" onClickCapture=${lockBlock} onMouseDownCapture=${lockBlock}
+      onKeyDownCapture=${e => e.key !== "Tab" && lockBlock(e)} onBeforeInputCapture=${lockBlock} onPasteCapture=${lockBlock} onDropCapture=${lockBlock}
+      onChangeCapture=${lockBlock} onInputCapture=${lockBlock}>${children}</div>`
+  : html`<div class="lock">${children}</div>`;
+const UnlockBtn = ({ onClick, label = "Ändern" }) => html`<button class="primary" onClick=${onClick} title="Eingaben zum Bearbeiten freigeben">✎ ${label}</button>`;
+const LockBtn = ({ onClick }) => html`<button class="ghost" onClick=${onClick} title="Eingaben wieder sperren">🔒 Sperren</button>`;
+
+function SettingsCard({ section, data, onSaved, children, extra, top, confirmSave, afterSave, title, fields, empty }) {
   const [d, setD] = useState(data);
   const [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useLock(!empty);     // empty: noch nichts eingetragen → gleich bearbeitbar
   useEffect(() => setD(data), [data]);
   const dirty = JSON.stringify(d) !== JSON.stringify(data);
   const save = async () => {
     const warn = confirmSave ? confirmSave(data, d) : [];
     if (warn.length && !confirm(`Folgende Tarife werden geändert bzw. gelöscht:\n\n• ${warn.join("\n• ")}\n\nDie Wirtschaftlichkeit wird damit rückwirkend neu berechnet. Wirklich speichern?`)) return;
     setBusy(true);
-    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); afterSave && afterSave(data, d); onSaved && onSaved(section, r); }
+    try { const r = await api(`/api/settings/${section}`, { method: "PUT", body: d }); toast("Gespeichert"); setLocked(true); afterSave && afterSave(data, d); onSaved && onSaved(section, r); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
+  const discard = () => { if (!confirmSave || !confirmSave(data, d).length || confirm("Alle ungespeicherten Änderungen verwerfen?")) { setD(data); setLocked(true); } };
   const f = fields || SETTINGS[section].fields;
-  return html`<div class="card"><h2>${title || SETTINGS[section].title}</h2>
+  return html`<div class=${`card${locked ? " is-locked" : ""}`}><h2>${title || SETTINGS[section].title}</h2>
+    <${LockBox} locked=${locked}>
     ${top && top(d, setD)}
     ${f.length > 0 && html`<${Fields} fields=${f} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />`}
     ${extra && extra(d, setD)}
-    <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
-      ${dirty && html`<button class="ghost" onClick=${() => (!confirmSave || !confirmSave(data, d).length || confirm("Alle ungespeicherten Änderungen verwerfen?")) && setD(data)}>Verwerfen</button>`}${children}</div></div>`;
+    </${LockBox}>
+    <div class="row">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
+      ${dirty ? html`<button class="ghost" onClick=${discard}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}${children}</div></div>`;
 }
 
 function Dialog({ title, onClose, children, footer }) {
@@ -1575,11 +1596,12 @@ function Smart1Card({ st, reload }) {
   const energy = (st.counters || []).filter(c => !c.type || c.type.toLowerCase() === "energy");
   const used = Object.values(map);
   const dirty = JSON.stringify(map) !== JSON.stringify(st.mapping || {}) || from !== (st.import_from || "");
+  const [locked, setLocked] = useLock(!!st.connected && Object.keys(st.mapping || {}).length > 0);
   return html`<div class="card"><h2>smart1-Portal</h2>
     <p class="muted small">Liest über die CSV-Export-API des smart1-Portals die 5-Minuten-Werte deiner Zähler (PV-Erzeugung, Bezug, Einspeisung …) und übernimmt sie als Stundenenergie in Energie- und Wirtschaftlichkeitsauswertung – für alle Tage, an denen das EMS selbst noch nicht gemessen hat (z. B. die Jahre vor dem EMS). Eigene Messungen des EMS und Viertelstundenwerte des Netzbetreibers werden nie überschrieben; Tageswerte aus einem Datei-Import (z. B. Solar.web) ersetzt smart1 durch die genaueren 5-Minuten-Werte. Nur lesend.</p>
     ${st.connected ? html`
       <p class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ ${st.error}` : `✓ verbunden${st.last_import ? ` · zuletzt importiert ${fmtTs(st.last_import)}` : ""} · ${st.imported_days || 0} Tage übernommen${st.imported_range ? ` (${st.imported_range[0]} bis ${st.imported_range[1]})` : ""}`}</p>
-      <div class="grid g2" style="gap:10px;margin:8px 0">
+      <${LockBox} locked=${locked}><div class="grid g2" style="gap:10px;margin:8px 0">
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Anlage
           <select aria-label="smart1 Anlage" value=${st.plant || ""} disabled=${!!busy} onChange=${e => put({ plant: e.target.value }, "Anlage gewechselt")}>${(st.plants || []).map(p => html`<option value=${p.id}>${p.name} (${p.uid || p.id})</option>`)}</select></label>
         <label class="small" style="display:flex;flex-direction:column;gap:2px">Importieren ab
@@ -1590,10 +1612,11 @@ function Smart1Card({ st, reload }) {
             <option value="">nicht verwenden</option>${Object.entries(st.roles || {}).map(([r, n]) => html`<option value=${r}>${n}</option>`)}</select>
             ${map[c.id] === "home" && /eigenverbrauch/i.test(c.name) && html`<div class="small" style="color:var(--critical-text)">⚠ „Eigenverbrauch“ ist der selbst genutzte PV-Strom, nicht der Hausverbrauch</div>`}
             ${map[c.id] && used.filter(x => x === map[c.id]).length > 1 && html`<div class="small muted">wird mit den anderen „${st.roles?.[map[c.id]]}“-Zählern addiert</div>`}</td></tr>`)}
-        ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table>
+        ${energy.length === 0 && html`<tr><td colspan="2" class="muted">Keine Energiezähler in dieser Anlage gefunden.</td></tr>`}</tbody></table></${LockBox}>
       <p class="muted small">Mehrere Zähler mit derselben Verwendung werden addiert – z. B. zwei PV-Anlagen (nur, wenn ein Gesamtzähler die zweite nicht schon enthält). Ohne eigenen Hausverbrauchs-Zähler wird der Verbrauch aus PV + Bezug − Einspeisung (± Speicher) berechnet. Nach einer geänderten Zuordnung werden beim nächsten Import alle übernommenen Tage neu geholt.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
-        <button class="primary" disabled=${!dirty || !!busy} onClick=${() => put({ mapping: map, import_from: from })}>Speichern</button>
+        ${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || !!busy} onClick=${() => { put({ mapping: map, import_from: from }); setLocked(true); }}>Speichern</button>
+          ${dirty ? html`<button class="ghost" onClick=${() => { setMap(st.mapping || {}); setFrom(st.import_from || ""); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}
         <button disabled=${dirty || !!busy || !Object.keys(st.mapping || {}).length} onClick=${() => run("import", () => api("/api/integrations/smart1/sync", { method: "POST" }), r => `smart1 importiert – ${r.imported_days} Tage in der Statistik`)}>${busy === "import" ? "Importiere … (kann bei mehreren Jahren einige Minuten dauern)" : "Jetzt importieren"}</button>
         <label class="small row" style="gap:6px"><input type="checkbox" checked=${st.auto} onChange=${e => put({ auto: e.target.checked })} /> automatisch alle 6 h nachladen</label>
         <span style="flex:1"></span>
@@ -1618,15 +1641,17 @@ function ModbusServer() {
   const [rows, setRows] = useState(null);        // Registerliste (Entwurf, null = keine Änderungen)
   const [busy, setBusy] = useState(false), [q, setQ] = useState(""), [pick, setPick] = useState(null);
   const [host, setHost] = useState(location.hostname);
+  const [lockCfg, setLockCfg] = useLock(), [lockRegs, setLockRegs] = useLock();
   useEffect(() => { if (d && !cfg) setCfg(d.config); }, [d]);
   if (!d || !cfg) return html`<h1>Modbus-Server</h1><p class="muted">Lade …</p>`;
   const st = d.status, live = Object.fromEntries(d.registers.map(r => [r.source, r]));
   const list = rows ?? d.registers;
+  const regsLocked = lockRegs && d.registers.length > 0;      // leere Liste: gleich bearbeitbar
   const dirtyCfg = JSON.stringify(cfg) !== JSON.stringify(d.config);
   const save = async (over = {}) => {
     setBusy(true);
     try { const r = await api("/api/modbus-server", { method: "PUT", body: { ...cfg, ...over, registers: (rows ?? d.registers).map(({ value, raw, orphan, ...x }) => x) } });
-      setRows(null); setCfg(r.config); toast(r.status.error ? r.status.error : "Gespeichert", !!r.status.error); reload(); }
+      setRows(null); setCfg(r.config); setLockCfg(true); setLockRegs(true); toast(r.status.error ? r.status.error : "Gespeichert", !!r.status.error); reload(); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
   const auto = async (mode, sources) => {
@@ -1658,7 +1683,7 @@ function ModbusServer() {
       <div class="row" style="margin-bottom:10px">${st.running ? html`<span class="badge"><i class="dot good"></i>aktiv auf Port ${st.port}</span>` : st.error ? html`<span class="badge"><i class="dot bad"></i>Fehler</span>` : html`<span class="badge"><i class="dot off"></i>aus</span>`}
         ${st.running && html`<span class="muted small">${st.requests.toLocaleString("de-DE")} Anfragen · ${st.clients.length ? `abgefragt von ${st.clients.map(c => c.addr).join(", ")}` : "noch keine Abfrage in den letzten 5 Minuten"}</span>`}</div>
       ${st.error && html`<div class="alert err small">${st.error}</div>`}
-      <${Fields} data=${cfg} onChange=${(p, v) => setCfg(c => ({ ...c, [p]: v }))} fields=${[
+      <${LockBox} locked=${lockCfg}><${Fields} data=${cfg} onChange=${(p, v) => setCfg(c => ({ ...c, [p]: v }))} fields=${[
         ["enabled", "Modbus-Server einschalten", "bool"],
         ["port", "Port", "num", { digits: 0, nullable: false, help: "Standard 502. Falls belegt oder nicht erlaubt: z. B. 1502" }],
         ["unit_id", "Unit-ID (Slave-ID)", "num", { digits: 0, nullable: false }],
@@ -1667,20 +1692,22 @@ function ModbusServer() {
         ["unavailable", "Wert nicht verfügbar (Gerät offline)", "sel", { options: [["zero", "0 senden"], ["nan", "Kennwert senden (0x8000… bzw. NaN)"]] }],
         ["write", "Externe Vorgaben per Modbus annehmen", "bool", { help: "Funktion 6 und 16 auf die Register der Gruppe „Externe Vorgaben (schreibbar)“. Wirkt nur in der Betriebsart „Externe Vorgabe“ (Regelung → Speicher bzw. PV). Modbus hat keine Anmeldung – möglichst auf bestimmte Adressen beschränken" }],
         ["write_hosts", "Schreiben nur von diesen Adressen", "text", { placeholder: "z. B. 192.0.2.20, 192.0.2.21 – leer = alle", help: "IP-Adressen der Steuerungen (Loxone, SPS …), durch Komma getrennt", show: c => c.write }],
-      ]} />
+      ]} /></${LockBox}>
       ${cfg.write && html`<p class="small muted">Die Vorgabe verfällt nach der Zeit unter Regelung → Externe Vorgaben (dann gilt die dort eingestellte Rückfallebene) und muss deshalb regelmäßig neu geschrieben werden. Den Kennwert „nicht verfügbar“ (0x8000 bzw. 0x80000000, NaN) schreiben = Vorgabe löschen. 32-Bit-Werte immer in einem Befehl (Funktion 16) schreiben.
         ${!d.registers.some(r => r.source.startsWith("ext:")) && html`<br/><strong>Noch keine Vorgabe-Register</strong> – unter „Werte auswählen …“ die Gruppe „Externe Vorgaben (schreibbar)“ hinzufügen.`}</p>`}
       ${st.last_write && html`<p class="small">Letzte Vorgabe per Modbus: ${st.last_write.label || st.last_write.source} = ${st.last_write.value == null ? "gelöscht" : st.last_write.value.toLocaleString("de-DE")} von ${st.last_write.peer}, ${fmtTs(st.last_write.ts)} (${st.writes.toLocaleString("de-DE")} ${st.writes === 1 ? "Schreibbefehl" : "Schreibbefehle"})</p>`}
-      <div class="row" style="margin-top:10px"><button class="primary" disabled=${busy || !dirtyCfg} onClick=${() => save()}>Einstellungen speichern</button>
-        ${dirtyCfg && html`<button class="ghost" onClick=${() => setCfg(d.config)}>Verwerfen</button>`}</div></div>
+      <div class="row" style="margin-top:10px">${lockCfg ? html`<${UnlockBtn} onClick=${() => setLockCfg(false)} />` : html`<button class="primary" disabled=${busy || !dirtyCfg} onClick=${() => save()}>Einstellungen speichern</button>
+        ${dirtyCfg ? html`<button class="ghost" onClick=${() => { setCfg(d.config); setLockCfg(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLockCfg(true)} />`}`}</div></div>
 
     <div class="card"><h2>Register</h2>
       <p class="muted small">Adressen 0-basiert (wie im Modbus-Telegramm; manche Programme zählen ab 1 – dann Adresse + 1). Rohwert = Wert × Faktor, der Empfänger teilt durch den Faktor. Automatische Vergabe in festen Blöcken: 0 System · 100 Anlage · 200 Energie der Anlage · 300 Logik · 400 externe Vorgaben (schreibbar) · ab 1000 je Gerät 100 Register. „Ergänzen“ behält alle bestehenden Adressen.</p>
+      <${LockBox} locked=${regsLocked}>
       <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
+        ${regsLocked && html`<span class="free"><${UnlockBtn} onClick=${() => setLockRegs(false)} /></span>`}
         <button class="primary" disabled=${busy} onClick=${() => auto("append")}>${d.registers.length ? "Automatisch ergänzen" : "Automatisch vergeben"}</button>
         <button disabled=${busy} onClick=${() => setPick({})}>Werte auswählen …</button>
         ${d.registers.length > 0 && html`<button class="ghost" disabled=${busy} onClick=${() => auto("rebuild")}>Alles neu vergeben</button>`}
-        <span style="flex:1"></span><input type="search" aria-label="Register filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:200px" /></div>
+        <span style="flex:1"></span><input type="search" class="free" aria-label="Register filtern" placeholder="Filtern …" value=${q} onInput=${e => setQ(e.target.value)} style="max-width:200px" /></div>
       ${rows && html`<div class="alert warn small row" style="justify-content:space-between">Ungespeicherte Änderungen an der Registerliste${clash.size ? " – doppelt belegte Register sind rot markiert" : ""}
         <span class="row"><button class="small primary" disabled=${busy || clash.size > 0} onClick=${() => save()}>Speichern</button><button class="small ghost" onClick=${() => setRows(null)}>Verwerfen</button></span></div>`}
       ${list.length === 0 ? html`<p>Noch keine Register. Mit <strong>Automatisch vergeben</strong> werden alle Werte übernommen, mit <strong>Werte auswählen</strong> nur die gewünschten.</p>` : html`
@@ -1696,7 +1723,8 @@ function ModbusServer() {
         <td class="r">${l ? fmtVal(l.value) : "–"}</td>
         <td class="muted">${l?.raw ? l.raw.join(" ") : ""}</td>
         <td><button class="ghost small" aria-label=${`${r.label} entfernen`} onClick=${() => del(i)}>✕</button></td></tr>`; })}
-      </tbody></table></div>`}</div>
+      </tbody></table></div>`}
+      ${!regsLocked && !rows && d.registers.length > 0 && html`<div class="row" style="margin-top:8px"><${LockBtn} onClick=${() => setLockRegs(true)} /></div>`}</${LockBox}></div>
 
     <div class="card"><h2>Export & Vorlagen</h2>
       <p class="muted small">Registerliste für die Dokumentation oder als fertige Vorlage zum Import. Die Vorlagen enthalten Adresse, Datentyp und Faktor – nach Änderungen an der Liste neu exportieren.</p>
@@ -2013,11 +2041,12 @@ const WB_FIELDS = (phaseSwitch) => [
 function WallboxControlCard({ dev, live, admin, onSaved }) {
   const [d, setD] = useState(dev.config);
   const [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useLock();
   useEffect(() => setD(dev.config), [JSON.stringify(dev.config)]);
   const dirty = JSON.stringify(d) !== JSON.stringify(dev.config);
   const lp = d.loadpoint || {};
   const save = async (cfg = d, msg = "Gespeichert") => { setBusy(true);
-    try { await api(`/api/devices/${dev.id}`, { method: "PUT", body: { config: cfg } }); toast(msg); onSaved(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+    try { await api(`/api/devices/${dev.id}`, { method: "PUT", body: { config: cfg } }); toast(msg); if (cfg === d) setLocked(true); onSaved(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
   const v = live?.values || {}, fx = live?.flex || {};
   const V = lp.voltage || 230, ph = lp.phases || 3;
   return html`<div class="card">
@@ -2035,9 +2064,9 @@ function WallboxControlCard({ dev, live, admin, onSaved }) {
     ${fx.vehicle && fx.mode && fx.mode !== lp.mode && fx.mode !== "logic" && html`<p class="small">Das Fahrzeugprofil lädt gerade mit <strong>${Object.fromEntries(MODES.wallbox)[fx.mode] || fx.mode}</strong>; die Einstellung der Wallbox gilt wieder, wenn kein Fahrzeug erkannt ist.</p>`}
     <p class="muted small">Ladeleistung ${W(lp.min_current * V * ph)} bis ${W(lp.max_current * V * ph)}${lp.phase_switching ? ` (einphasig ab ${W(lp.min_current * V)})` : ""}.</p>
     ${admin ? html`<details><summary>Einstellungen</summary>
-      <${Fields} fields=${WB_FIELDS(dev.live?.phase_switch ?? live?.phase_switch)} data=${d} onChange=${(p, val) => setD(set(d, p, val))} />
-      <label class="check"><input type="checkbox" checked=${!!d.control?.active} onChange=${e => setD(set(d, "control.active", e.target.checked))} /><span>EMS darf die Wallbox steuern</span></label>
-      <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${() => save()}>Speichern</button>${dirty && html`<button class="ghost" onClick=${() => setD(dev.config)}>Verwerfen</button>`}</div></details>` : ""}
+      <${LockBox} locked=${locked}><${Fields} fields=${WB_FIELDS(dev.live?.phase_switch ?? live?.phase_switch)} data=${d} onChange=${(p, val) => setD(set(d, p, val))} />
+      <label class="check"><input type="checkbox" checked=${!!d.control?.active} onChange=${e => setD(set(d, "control.active", e.target.checked))} /><span>EMS darf die Wallbox steuern</span></label></${LockBox}>
+      <div class="row">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${() => save()}>Speichern</button>${dirty ? html`<button class="ghost" onClick=${() => { setD(dev.config); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}</div></details>` : ""}
   </div>`;
 }
 
@@ -2119,11 +2148,12 @@ function ControlGridFees({ user }) {
   const [addr, setAddr] = useState("");
   const [busy, setBusy] = useState("");
   const [hint, setHint] = useState("");
+  const [locked, setLocked] = useLock();
   useEffect(() => { if (g) { setD(g.config); setAddr(a => a || g.address || ""); } }, [g]);
   if (!g || !d) return html`<h1>Netzentgelte</h1><${ControlTabs} active="control-gridfees" /><p class="muted">Lade …</p>`;
   const dirty = JSON.stringify(d) !== JSON.stringify(g.config);
   const area = g.areas.find(a => a.id === d.area);
-  const save = async () => { setBusy("save"); try { await api("/api/settings/grid_fees", { method: "PUT", body: d }); toast("Gespeichert"); reload(); reloadM(); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
+  const save = async () => { setBusy("save"); try { await api("/api/settings/grid_fees", { method: "PUT", body: d }); toast("Gespeichert"); setLocked(true); reload(); reloadM(); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
   const detect = async () => { setBusy("detect"); try { const r = await api("/api/gridfees/detect", { method: "POST", body: { address: addr } }); setD({ ...d, postcode: r.postcode, area: r.area, enabled: true }); setHint(`${r.postcode}: ${r.area_name} – ${r.hint}`); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
   const refresh = async () => { setBusy("refresh"); try { const r = await api("/api/gridfees/refresh", { method: "POST" }); toast(r.ok ? (r.changed ? `Neue Tarifwerte (${r.version})` : "Tarifwerte sind aktuell") : r.error, !r.ok); reload(); reloadM(); } catch (e) { toast(e.message, true); } finally { setBusy(""); } };
   const tf = g.tariff, cur = "€";
@@ -2132,7 +2162,7 @@ function ControlGridFees({ user }) {
     <${QuarterTiles} q=${st?.quarter || g.quarter} t=${st?.targets} limit=${s?.site?.max_import_w} />
     ${g.table.status && g.table.status !== "endgültig" && html`<div class="alert warn">Tarifwerte: ${g.table.status} (${g.table.version}). Sobald die endgültige Tarifverordnung veröffentlicht ist, kommen die Werte automatisch – eigene Werte von der Netzrechnung haben immer Vorrang.</div>`}
     <div class="grid g2">
-      <div class="card"><h2>Anschluss</h2>
+      <div class="card"><h2>Anschluss</h2><${LockBox} locked=${locked && admin}>
         <label class="check"><input type="checkbox" checked=${d.enabled} disabled=${!admin} onChange=${e => setD({ ...d, enabled: e.target.checked })} /><span>Netzentgelte berechnen (Österreich, Netzebene 7)</span></label>
         <div class="fields"><label class="f" for="gf-addr"><span>Adresse oder Postleitzahl</span>
           <div class="row" style="gap:8px"><input id="gf-addr" style="flex:1" value=${addr} placeholder="z. B. Hauptplatz 1, 8010 Graz" onInput=${e => setAddr(e.target.value)} />
@@ -2141,8 +2171,8 @@ function ControlGridFees({ user }) {
         <${Fields} fields=${GF_FIELDS(g.areas)} data=${d} onChange=${(p, v) => admin && setD(set(d, p, v))} />
         ${area && html`<p class="muted small">Übergangszeit ${area.name}: bis ${fmtDate(area.transition_end)}${d.new_system ? ` · neue Netzentgelte ab ${fmtDate(d.new_system_from || g.planned_new_from)}` : ""}</p>`}
         <details><summary>Eigene Werte von der Netzrechnung (netto)</summary><p class="muted small">Leer = Wert aus der Tariftabelle.</p>
-          <${Fields} fields=${GF_OWN} data=${d} onChange=${(p, v) => admin && setD(set(d, p, v))} /></details>
-        ${admin && html`<div class="row"><button class="primary" disabled=${!dirty || busy === "save"} onClick=${save}>Speichern</button>${dirty && html`<button class="ghost" onClick=${() => setD(g.config)}>Verwerfen</button>`}</div>`}</div>
+          <${Fields} fields=${GF_OWN} data=${d} onChange=${(p, v) => admin && setD(set(d, p, v))} /></details></${LockBox}>
+        ${admin && html`<div class="row">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy === "save"} onClick=${save}>Speichern</button>${dirty ? html`<button class="ghost" onClick=${() => { setD(g.config); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}</div>`}</div>
       <div class="card"><h2>Gültige Werte</h2>
         ${!tf ? html`<p class="muted">${!g.config.enabled ? "Netzentgelt-Berechnung ist aus." : !g.config.area ? "Netzbereich wählen." : "Keine Werte für diesen Tag."}</p>` : html`
         <p class="small">${tf.area_name} · ${tf.system === "new" ? "neue Netzentgelte (Leistungspreis für alle)" : tf.system === "old" ? "bisherige Netzentgelte (SNE-V 2018)" : "Übergangszeit"} · Stand ${fmtDate(g.tariff_day)}</p>
@@ -2715,10 +2745,10 @@ function ExportMonths({ d, setD, e, reload }) {
     <${Fields} fields=${[
       ["market_url", "Link zum Marktpreis (E-Control)", "text", { help: "wird zyklisch abgerufen; neue Quartale werden automatisch übernommen" }],
       ["market_check_hours", "Online-Tarife abrufen alle", "num", { unit: "h", nullable: false, help: "Marktpreis, Börsenpreise und Tarifseiten" }]]} data=${d} onChange=${(pp, v) => setD(set(d, pp, v))} />
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Online-Tarife jetzt abrufen"}</button>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button class="free" disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Online-Tarife jetzt abrufen"}</button>
       <span class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ Marktpreis: ${st.error}` : st.checked ? `Marktpreis zuletzt geprüft ${fmtTs(st.checked)}${st.latest ? ` · ${st.latest.quarter}: ${nf2.format(st.latest.ct)} ct/kWh` : ""}` : "Marktpreis noch nicht abgerufen"}
       ${on.spot?.ok === false ? html` · <span style="color:var(--critical-text)">⚠ Börse: ${on.spot.error}</span>` : ""}${on.url?.ok === false ? html` · <span style="color:var(--critical-text)">⚠ Tarifseite: ${on.url.error}</span>` : ""}</span></div>
-    <${OemagStatements} reload=${reload} />
+    <div class="free"><${OemagStatements} reload=${reload} /></div>
     <h3 class="small" style="margin-top:12px">Einspeisevergütung je Monat</h3>
     ${!months.length ? html`<p class="muted small">Die Monate erscheinen nach dem Speichern bzw. dem ersten Abruf.</p>` : html`<div class="scroll"><table><thead><tr><th>Monat</th><th>Tarif</th><th class="r">Marktpreis Quartal</th><th class="r">gerechnet</th><th class="r">OeMAG</th><th class="r">von Hand</th><th class="r">verwendet</th><th class="r" title="Einspeisung laut OeMAG-Gutschrift / gemessen abzüglich der Einspeisung an Energiegemeinschaften">kWh OeMAG / gemessen ohne EEG</th></tr></thead><tbody>
       ${months.slice(0, all ? undefined : 12).map(m => html`<tr style=${m.quarter_first ? "border-bottom:2px solid var(--axis)" : ""}>
@@ -2731,7 +2761,7 @@ function ExportMonths({ d, setD, e, reload }) {
         <td class="r"><strong>${nf2.format(act[m.start] ?? m.used_ct ?? 0)}</strong></td>
         <td class="r small" title=${m.measured_kwh != null ? `gemessen ${nf0.format(m.measured_kwh)} kWh${m.community_kwh ? `, davon an Energiegemeinschaften ${nf0.format(m.community_kwh)} kWh` : ""}` : ""}>${m.oemag ? nf0.format(m.oemag.kwh) : "–"} / ${m.rest_kwh != null ? nf0.format(m.rest_kwh) : "–"}${m.oemag && m.oemag.full && !m.oemag.split && m.measured_kwh > 0 && Math.abs(m.oemag.kwh - m.rest_kwh) > Math.max(5, 0.05 * m.oemag.kwh) ? html` <span title="Gutschrift und Messung (ohne Energiegemeinschaften) weichen um mehr als 5 % ab" style="color:var(--critical-text)">⚠</span>` : ""}</td></tr>`)}
       </tbody></table></div>
-      ${months.length > 12 && html`<button class="ghost small" onClick=${() => setAll(!all)}>${all ? "Nur die letzten 12 Monate" : `Alle ${months.length} Monate anzeigen`}</button>`}
+      ${months.length > 12 && html`<button class="ghost small free" onClick=${() => setAll(!all)}>${all ? "Nur die letzten 12 Monate" : `Alle ${months.length} Monate anzeigen`}</button>`}
       <p class="muted small">Alle Werte in ct/kWh. „gerechnet“ kommt aus dem Tarif des Monats (Marktpreis × Anteil, Monatsmittel der Börse, Tarifseite oder fester Preis). Gibt es eine OeMAG-Gutschrift, gilt deren Tarif (* = aus einer Jahresabrechnung nach Tagen aufgeteilt). Ohne Tarif und noch ohne Gutschrift wird ab der ersten Gutschrift geschätzt: Marktpreis des Quartals × Anteil, den die OeMAG im selben Monat des Vorjahres bezahlt hat; ein Wert „von Hand“ hat Vorrang – nach dem Speichern wird rückwirkend neu gerechnet.</p>`}`;
 }
 
@@ -3072,14 +3102,14 @@ function Economy({ user }) {
 function EconomyInvest({ user }) {
   const { admin, s, onSaved } = useEconomy(user, false);
   return html`<h1>Investitionen</h1><${EcoTabs} active="economy-invest" admin=${admin} />
-    <${EcoSettings} s=${s} onSaved=${onSaved} top=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
+    <${EcoSettings} s=${s} onSaved=${onSaved} empty=${!s?.economy?.investments?.length} top=${(d, setD) => html`<${InvestEditor} list=${d.investments} onChange=${l => setD({ ...d, investments: l })} />
       <h3 style="margin-top:16px">Laufende Kosten und Annahmen</h3>`} />`;
 }
 
 function EconomyTariffs({ user }) {
   const { admin, s, onSaved } = useEconomy(user, false);
   return html`<h1>Tarife</h1><${EcoTabs} active="economy-tariffs" admin=${admin} />
-    <${EcoSettings} s=${s} onSaved=${onSaved} title="Einspeise- und Stromtarife" fields=${[]} extra=${(d, setD) => html`
+    <${EcoSettings} s=${s} onSaved=${onSaved} empty=${!s?.economy?.import_tariffs?.length && !s?.economy?.export_tariffs?.length} title="Einspeise- und Stromtarife" fields=${[]} extra=${(d, setD) => html`
       <h3>Einspeisetarife</h3>
       <p class="muted small">Eigene Angabe nur für die Wirtschaftlichkeit – wird nicht aus Regelung → Strompreise übernommen. Mehrere Tarife mit Zeitraum lassen sich mischen, z. B. 4 Monate OeMAG, 2 Monate Börse, 1 Monat Fixpreis. Die Werte je Monat, OeMAG-Gutschriften und tatsächlich ausbezahlte Beträge stehen unter <a href="#/economy-feedin">Einspeisevergütung</a>.</p>
       <${PlanEditor} dir="export" saved=${s?.economy?.export_tariffs} list=${d.export_tariffs || []} onChange=${l => setD({ ...d, export_tariffs: l })} />
@@ -3135,7 +3165,7 @@ function EconomyCommunities({ user }) {
   const { admin, e, s, cur, onSaved } = useEconomy(user);
   return html`<h1>Energiegemeinschaften</h1><${EcoTabs} active="economy-communities" admin=${admin} />
     ${e && html`<${SplitTable} e=${e} />`}
-    ${admin && html`<${EcoSettings} s=${s} onSaved=${onSaved} title="Gemeinschaften, Preise und Monatswerte" fields=${[]}
+    ${admin && html`<${EcoSettings} s=${s} onSaved=${onSaved} empty=${!s?.economy?.communities?.length} title="Gemeinschaften, Preise und Monatswerte" fields=${[]}
       extra=${(d, setD) => html`<${CommunityEditor} list=${d.communities || []} onChange=${l => setD({ ...d, communities: l })} />`} />`}
     ${admin && s && e && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
     <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
@@ -3709,6 +3739,7 @@ function Colors({ onDemo }) {
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
   const [d, setD] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useLock();
   useEffect(() => { if (s) setD({ ...(s.system.colors || {}) }); }, [s]);
   if (!s || !d) return html`<p class="muted">Lade …</p>`;
   const std = (k) => cssVar(COLOR[k]);
@@ -3716,7 +3747,7 @@ function Colors({ onDemo }) {
   const dirty = JSON.stringify(d) !== JSON.stringify(s.system.colors || {});
   const save = async (colors) => {
     setBusy(true);
-    try { await api("/api/settings/system", { method: "PUT", body: { ...s.system, colors } }); toast("Farben gespeichert"); reload(); onDemo(); }
+    try { await api("/api/settings/system", { method: "PUT", body: { ...s.system, colors } }); toast("Farben gespeichert"); setLocked(true); reload(); onDemo(); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
   const set1 = (k, v) => { const n = { ...d }; if (!v || v.toLowerCase() === std(k).toLowerCase()) delete n[k]; else n[k] = v.toLowerCase(); setD(n); };
@@ -3725,15 +3756,15 @@ function Colors({ onDemo }) {
   return html`<h1>Farben</h1><${SysTabs} active="colors" />
     <p class="muted">Farben der Datenpunkte in Übersicht, Energie, Verlauf und Energiefluss. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
     <div class="grid g2">
-      <div class="card"><h2>Datenpunkte</h2>
+      <div class="card"><h2>Datenpunkte</h2><${LockBox} locked=${locked}>
         <div class="scroll"><table><thead><tr><th>Datenpunkt</th><th>Farbe</th><th></th></tr></thead><tbody>
           ${COLOR_POINTS.map(([k, n]) => html`<tr><td><span class="swatch" style=${`background:${cur(k)};margin-right:8px`}></span>${n}</td>
             <td><input type="color" aria-label=${`Farbe ${n}`} value=${cur(k)} onInput=${e => set1(k, e.target.value)} /> <code class="small">${cur(k)}</code></td>
             <td class="r">${d[k] ? html`<button class="ghost small" onClick=${() => set1(k, null)}>Standard</button>` : html`<span class="muted small">Standard</span>`}</td></tr>`)}
-        </tbody></table></div>
-        <div class="row" style="margin-top:12px"><button class="primary" disabled=${!dirty || busy} onClick=${() => save(d)}>Speichern</button>
-          ${dirty && html`<button class="ghost" onClick=${() => setD({ ...(s.system.colors || {}) })}>Verwerfen</button>`}
-          ${Object.keys(s.system.colors || {}).length > 0 && html`<button class="ghost" disabled=${busy} onClick=${() => confirm("Alle Farben auf Standard zurücksetzen?") && save({})}>Alle auf Standard</button>`}</div></div>
+        </tbody></table></div></${LockBox}>
+        <div class="row" style="margin-top:12px">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${() => save(d)}>Speichern</button>
+          ${dirty ? html`<button class="ghost" onClick=${() => { setD({ ...(s.system.colors || {}) }); setLocked(true); }}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}
+          ${Object.keys(s.system.colors || {}).length > 0 && html`<button class="ghost" disabled=${busy} onClick=${() => confirm("Alle Farben auf Standard zurücksetzen?") && save({})}>Alle auf Standard</button>`}`}</div></div>
       <div class="card"><h2>Vorschau</h2>
         <h3 class="small">Verbrauch gedeckt aus</h3>${bar([["grid_import", "Netzbezug"], ["pv_direct", "PV direkt"], ["battery_discharge", "Speicher-Entladung"]])}
         <h3 class="small" style="margin-top:12px">Überschuss geht in</h3>${bar([["grid_export", "Einspeisung"], ["battery_charge", "Speicher-Ladung"]])}

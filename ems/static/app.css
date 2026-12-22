@@ -240,3 +240,10 @@ a.tile.link:hover { border-color: var(--accent); }
 /* Tarife je Jahr */
 .plan-year { margin: 6px 0; }
 .plan-year > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+
+/* Gesperrte Eingaben (Schutz vor versehentlichen Änderungen): Werte gut lesbar, Bearbeiten-Knöpfe ausgeblendet */
+.lock.locked :is(input, select, textarea):not(.free):not(.free *) { pointer-events: none; color: var(--text); -webkit-text-fill-color: var(--text);
+  background: var(--surface-2); border-color: transparent; }
+.lock.locked select:not(.free):not(.free *) { appearance: none; -webkit-appearance: none; }
+.lock.locked label:not(.free):not(.free *) { cursor: default; }
+.lock.locked button:not(.free):not(.free *) { display: none; }

@@ -317,6 +317,11 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
 
 ## Inbetriebnahme – wichtig
 
+**Eingaben sind gesperrt:** Gespeicherte Einstellungen, Tarife, Investitionen, Gemeinschaften usw. stehen schreibgeschützt
+da, damit nichts versehentlich verändert wird. „✎ Ändern“ gibt die Karte frei; nach „Speichern“ oder „Verwerfen“ ist sie
+wieder gesperrt („🔒 Sperren“ sperrt ohne Änderung). Leere Listen sind gleich bearbeitbar. Reine Aktionen wie „jetzt
+abrufen“ bleiben auch gesperrt bedienbar, ebenso Schalter für den laufenden Betrieb (Lademodus, Betriebsart).
+
 1. **Erst nur lesen**: Regelung bleibt aus (**Regelung → PV-Begrenzung / Speicher: Betriebsart „Aus“**). In der Geräteübersicht prüfen, ob alle
    Werte plausibel sind und die Vorzeichen stimmen (Netz: + Bezug, Speicher: + Laden). Falls nicht, beim Zähler
    „Vorzeichen umdrehen“ wählen. Geräte mit noch nicht am echten Gerät geprüftem Profil zeigen einen Hinweis;
