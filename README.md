@@ -444,15 +444,20 @@ der nächsten 24 h oder unter einer Preisgrenze mit der eingestellten Leistung a
 Mit festen Niedertarifzeiten (z. B. `22:00-06:00`) wird in diesen Zeiten geladen. Der aktuelle Preis erscheint
 als Kachel auf der Übersicht. Die aWATTar-Abfrage ist ohne Live-Test umgesetzt (Format nach öffentlicher API-Doku).
 
-**Neue Geräte nur lesend:** Ein neu hinzugefügtes Gerät liefert sofort Messwerte, das EMS gibt ihm aber erst etwas vor,
-wenn unter Geräte **„Regelung freigeben“** gedrückt wird (oder Bearbeiten → „Regelung durch das EMS freigegeben“).
-„Regelung sperren“ nimmt laufende Vorgaben sofort zurück. Bestehende Geräte bleiben freigegeben.
+**Neue Geräte starten als „Nur Monitoring“:** Jedes neu hinzugefügte Gerät (auch aus der Suche, der
+smart1-Konfiguration oder als Ersatz für ein altes) wird zuerst nur gelesen und aufgezeichnet. Es zählt nicht im
+Energiefluss und wird nicht geregelt – so lassen sich Werte und Verbindung in Ruhe prüfen. Danach unter Geräte:
+1. **„In Energiefluss aufnehmen“** – die Werte zählen in Übersicht, Statistik und Regelung,
+2. **„Regelung freigeben“** – erst jetzt gibt das EMS dem Gerät etwas vor („Regelung sperren“ nimmt es sofort zurück).
+
+Beim Ersetzen fehlen die Werte des alten Geräts im Energiefluss, bis das neue aufgenommen ist (z. B. Netzzähler).
+Bestehende Geräte, die Demo-Geräte und Geräte aus einer `config.yaml` beim ersten Start behalten ihre Einstellung.
 
 **Funktion im EMS – Energiefluss oder nur Monitoring:** Jedes Gerät hat eine Funktion (Geräte → Karte bzw.
 Bearbeiten → „Funktion im EMS“):
-- **Energiefluss** (Standard): Die Werte zählen in den Anlagenwerten – Übersicht, Energiestatistik,
+- **Energiefluss**: Die Werte zählen in den Anlagenwerten – Übersicht, Energiestatistik,
   Wirtschaftlichkeit, Regelung und Logik-Bausteine mit Anlagenwerten. Steuerbare Geräte können geregelt werden.
-- **Nur Monitoring**: Das Gerät wird gelesen und aufgezeichnet (Geräteseite, Verlauf, eigene Energiezähler,
+- **Nur Monitoring** (Standard bei neuen Geräten): Das Gerät wird gelesen und aufgezeichnet (Geräteseite, Verlauf, eigene Energiezähler,
   Modbus-Server, Prüfprotokoll), zählt aber nirgends mit und bekommt keine Vorgaben.
 
 Typischer Fall: Ein anderer Energiemanager (z. B. smart1) liefert bereits die Gesamterzeugung, und dieselben

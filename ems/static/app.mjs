@@ -691,8 +691,9 @@ function Overview({ user }) {
   return html`
     ${(st.flow_warnings || []).map(w => html`<div class="alert warn">⚠ ${w} <a href="#/devices">Geräte</a></div>`)}
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
+    ${devs.length > 0 && devs.every(d => d.function === "monitor") && html`<div class="alert">Alle Geräte sind auf „Nur Monitoring“ – die Übersicht bleibt leer, bis geprüfte Geräte in den Energiefluss aufgenommen werden. <a href="#/devices">Geräte</a></div>`}
     ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
-    ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid") ? "der Netzzähler antwortet nicht." : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
+    ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid" && d.function !== "monitor") ? "der Netzzähler antwortet nicht." : devs.some(d => d.role === "grid") ? html`der Netzzähler ist auf „Nur Monitoring“. <a href="#/devices">In Energiefluss aufnehmen</a>` : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
     <div class="tiles">
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
         <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
@@ -1470,7 +1471,7 @@ function Devices({ user }) {
           ${admin && html`<div class="row" style="margin-top:6px"><button class="small" disabled=${!live.online} title=${live.online ? "" : "Gerät ist offline"} onClick=${() => confirmValues(d)}>Werte stimmen – bestätigen</button></div>`}</div>`}
         <div class="row small" style="margin-top:8px;justify-content:space-between;gap:6px">
           ${(d.config.function || "flow") === "monitor"
-            ? html`<span class="badge"><i class="dot off"></i>Nur Monitoring</span>`
+            ? html`<span class="badge"><i class="dot off"></i>Nur Monitoring${live?.controllable ? " · keine Regelung" : ""}</span>`
             : html`<span class="badge"><i class="dot good"></i>Energiefluss${d.config.flow_pv === false ? " ohne Erzeugung" : ""}${d.config.flow_battery === false ? " ohne Speicher" : ""}</span>`}
           <${InfoTip} text="Energiefluss: zählt in Übersicht, Energiestatistik, Wirtschaftlichkeit und Regelung. Nur Monitoring: Messwerte nur auf der Geräteseite und im Verlauf, zählt nirgends mit und wird nicht geregelt – z. B. wenn ein anderes Gerät (smart1, Fremd-EMS) dieselben Werte schon als Summe liefert. Genauer einstellen: Gerät bearbeiten → Funktion im EMS." />
           ${admin && html`<button class="small" style="margin-left:auto" onClick=${() => setFunction(d, (d.config.function || "flow") === "monitor" ? "flow" : "monitor")}>${(d.config.function || "flow") === "monitor" ? "In Energiefluss aufnehmen" : "Nur Monitoring"}</button>`}</div>
@@ -1605,7 +1606,7 @@ function deviceFields(kind, entry, devices, selfId) {
       ["flow_battery", "Speicher dieses Geräts im Energiefluss zählen", "bool", { show: d => (d.function || "flow") === "flow",
         info: "Aus, wenn derselbe Speicher schon über ein anderes Gerät im EMS eingebunden ist." }]] : []),
   ] : [];
-  return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten nur mit Messwerten. Erst wenn das hier an ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
+  return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten ohne Regelung. Erst wenn das hier an ist und die Funktion „Energiefluss“ gewählt ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
 }
 
 function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset }) {
@@ -1631,10 +1632,13 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
     try {
       if (editing) await api(`/api/devices/${dev.id}`, { method: "PUT", body: { config: cfg } });
       else await api("/api/devices", { method: "POST", body: { config: { ...cfg, kind }, replace_id: mode === "replace" ? dev.id : null } });
-      toast(editing ? "Gespeichert" : mode === "replace" ? "Gerät ersetzt – Statistik läuft weiter" : "Gerät hinzugefügt"); onSaved();
+      toast(editing ? "Gespeichert" : mode === "replace" ? "Gerät ersetzt – vorerst nur Monitoring" : "Gerät hinzugefügt – vorerst nur Monitoring"); onSaved();
     } catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  const fields = kind && deviceFields(kind, entry, devices, dev?.id);
+  const allFields = kind && deviceFields(kind, entry, devices, dev?.id);
+  // Neue Geräte starten immer als „Nur Monitoring“ ohne Regelung – Funktion und Freigabe erst nach dem Anlegen
+  const later = ["function", "flow_pv", "flow_battery", "control.active"];
+  const fields = !allFields || editing ? allFields : { ...allFields, specific: allFields.specific.filter(f => !later.includes(f[0])), extra: allFields.extra.filter(f => !later.includes(f[0])) };
   const title = editing ? `${dev.name} bearbeiten` : mode === "replace" ? `${dev.name} ersetzen` : "Gerät hinzufügen";
   const onField = (p, v) => setCfg(c => set(c, p, v));
   const values = test?.values || dev?.live?.values || {};
@@ -1656,6 +1660,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
         <select id="conn-sel" value=${entry.id} onChange=${e => switchVariant(e.target.value)}>
           ${variants(entry, catalog).map(v => html`<option value=${v.id}>${v.protocol_label || v.protocol} – ${v.name.startsWith(v.vendor) ? v.name : `${v.vendor} ${v.name}`}</option>`)}</select>
         <span class="help">Je nach Netzwerk kann eine andere Verbindungsart nötig sein (z. B. MQTT über einen Broker, OCPP wenn sich die Wallbox selbst verbindet).</span></label></div>`}
+      ${!editing && html`<div class="alert small">Neue Geräte starten als <strong>„Nur Monitoring“</strong>: Das EMS liest und zeichnet auf, zählt die Werte aber nicht mit und regelt nichts. Nach der Prüfung unter Geräte „In Energiefluss aufnehmen“ und danach „Regelung freigeben“ wählen.${mode === "replace" ? ` Bis dahin fehlen die Werte von „${dev.name}“ in Energiefluss und Regelung.` : ""}</div>`}
       ${entry?.hint && html`<div class="alert small">${entry.hint}</div>`}
       <${Fields} fields=${fields.common} data=${cfg} onChange=${onField} />
       <h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />
@@ -1708,14 +1713,14 @@ function Smart1ConfigImport({ dev, upload, onClose, onSaved }) {
   };
   const n = sel.devices.size + sel.planes.size + sel.regulations.size;
   const footer = done ? html`<span style="flex:1"></span><button class="primary" onClick=${onSaved}>Schließen</button>`
-    : res && html`<span class="small muted" style="flex:1">Neue Geräte starten mit „nur lesen“ – Regelung erst nach Prüfung der Werte freigeben.</span>
+    : res && html`<span class="small muted" style="flex:1">Neue Geräte starten als „Nur Monitoring“ – erst nach Prüfung der Werte in den Energiefluss aufnehmen und die Regelung freigeben.</span>
       <button onClick=${onClose}>Abbrechen</button><button class="primary" disabled=${busy || !n} onClick=${apply}>${busy ? "Übernehme …" : `${n} Einträge übernehmen`}</button>`;
   const chk = (k, v, dis) => html`<input type="checkbox" aria-label="übernehmen" disabled=${dis} checked=${sel[k].has(v)} onChange=${() => tog(k, v)} />`;
   return html`<${Dialog} title=${dev ? `smart1-Konfiguration – ${dev.name}` : "smart1-Konfiguration übernehmen"} onClose=${onClose} footer=${footer}>
     ${done ? html`<p><strong>Übernommen:</strong> ${done.devices.length} Gerät(e)${done.profiles.length ? `, ${done.profiles.length} eigene(s) Profil(e)` : ""}, ${done.planes} PV-Dachfläche(n), ${done.blocks} Handwert(e) in der Logik.</p>
       ${done.devices.length > 0 && html`<ul class="small">${done.devices.map(d => html`<li>${d.name}</li>`)}</ul>`}
       ${done.errors.length > 0 && html`<div class="alert warn small">${done.errors.map(e => html`<div>${e}</div>`)}</div>`}
-      <p class="small muted">Nächste Schritte: unter Geräte die Messwerte prüfen, Unit-IDs bei Bedarf anpassen, dann die Regelung freigeben. PV-Dachflächen stehen unter Regelung → Prognose (Ausrichtung prüfen: 0° = Süd).</p>`
+      <p class="small muted">Nächste Schritte: unter Geräte die Messwerte prüfen, Unit-IDs bei Bedarf anpassen, dann „In Energiefluss aufnehmen“ und die Regelung freigeben. PV-Dachflächen stehen unter Regelung → Prognose (Ausrichtung prüfen: 0° = Süd).</p>`
     : !res ? html`
       ${upload && html`<p>Im Konfigurationsprogramm des smart1 eine <strong>Sicherung (.s1conf)</strong> speichern und hier auswählen. Die Datei wird nur gelesen; übernommen werden Geräte mit Netzwerkadresse, Speicherdaten, PV-Felder und Handwerte – keine Passwörter oder Lizenzen.</p>
         <input type="file" accept=".s1conf,.s1c,.conf,.tar,.gz" aria-label="Sicherungsdatei" onChange=${e => onFile(e.target.files[0])} />`}
@@ -1854,7 +1859,7 @@ function DiscoveryStep({ catalog, devices, onPick, onManual, onSaved, multi = tr
       try { await api("/api/devices", { method: "POST", body: { config: cfg } }); ok++; } catch (e) { toast(`${r.name || r.host}: ${e.message}`, true); }
     }
     setBusy(false);
-    if (ok) { toast(`${ok} ${ok === 1 ? "Gerät" : "Geräte"} hinzugefügt`); onSaved(); }
+    if (ok) { toast(`${ok} ${ok === 1 ? "Gerät" : "Geräte"} hinzugefügt – vorerst nur Monitoring`); onSaved(); }
   };
   const anyNet = (nets || []).some(n => n.enabled);
   return html`<p>Netze anhaken, in denen gesucht werden soll. Das EMS findet Wechselrichter, Zähler, Wallboxen und Heizstäbe (Modbus TCP, SunSpec, Shelly, go-e, OpenDTU). Wallboxen mit OCPP erscheinen hier, sobald sie sich mit dem EMS verbunden haben.</p>
@@ -2425,7 +2430,8 @@ function WallboxControlCard({ dev, live, admin, onSaved }) {
       <div class="tile"><div class="label">geplant</div><div class="value">${fx.planned_w == null ? "–" : W(fx.planned_w)}</div><div class="sub">Priorität ${fx.priority ?? lp.priority ?? "–"}${fx.vehicle && fx.priority != null && fx.priority !== lp.priority ? " (Fahrzeugprofil)" : ""}</div></div>
       <div class="tile"><div class="label">Fahrzeug</div><div class="value" style="font-size:1.1rem">${fx.vehicle ? html`<a href="#/vehicles">${fx.vehicle}</a>` : "–"}</div><div class="sub">${v.vehicle_soc != null ? `SOC ${pct(v.vehicle_soc)}` : ""}${v.session_energy_wh != null ? ` · Ladung ${kWh(v.session_energy_wh)}` : ""}</div></div>
     </div>
-    ${!d.control?.active ? html`<div class="alert warn">Regelung nicht freigegeben – das EMS liest nur.${admin && html` <button class="small" disabled=${busy} onClick=${() => save({ ...d, control: { ...(d.control || {}), active: true } }, "Regelung freigegeben")}>Regelung freigeben</button>`}</div>`
+    ${d.function === "monitor" ? html`<div class="alert warn">Nur Monitoring – das Gerät zählt nicht im Energiefluss und wird nicht geregelt. Nach Prüfung der Werte unter <a href="#/devices">Geräte</a> „In Energiefluss aufnehmen“.</div>`
+      : !d.control?.active ? html`<div class="alert warn">Regelung nicht freigegeben – das EMS liest nur.${admin && html` <button class="small" disabled=${busy} onClick=${() => save({ ...d, control: { ...(d.control || {}), active: true } }, "Regelung freigegeben")}>Regelung freigeben</button>`}</div>`
       : fx.note && html`<p class="muted small">${fx.note}${fx.mode === "logic" ? html` – <a href="#/control-logic">gesteuert durch Logik</a>` : ""}</p>`}
     <div class="seg" role="group" aria-label="Lademodus" style="margin:6px 0 12px">${MODES.wallbox.map(([m, l]) => html`<button class=${lp.mode === m ? "on" : ""} disabled=${!admin || busy}
       onClick=${() => save({ ...dev.config, loadpoint: { ...(dev.config.loadpoint || {}), mode: m } }, `Lademodus: ${l}`)}>${l}</button>`)}</div>

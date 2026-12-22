@@ -372,8 +372,10 @@ class EmsApp:
         dev_id = self.db.new_id()
         dc = self.validate_device(data, dev_id)
         dc.values_confirmed = False          # neues Gerät: Werte erst prüfen lassen
-        if not (data.get("control") or {}).get("active"):
-            dc.control.active = False        # nur lesen, bis die Regelung ausdrücklich freigegeben wird
+        # Jedes neue Gerät (auch ein Ersatzgerät) startet als „Nur Monitoring“ ohne Regelung – unabhängig von der
+        # Anfrage. Erst nach Prüfung von Werten und Verbindung: Energiefluss, dann Regelung freigeben.
+        dc.function = "monitor"
+        dc.control.active = False
         series_id = dev_id
         async with self.ctrl.lock:
             if replace_id:

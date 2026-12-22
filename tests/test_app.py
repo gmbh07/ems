@@ -91,6 +91,9 @@ async def test_device_lifecycle_keeps_archive(client, ems):
         old = (await client.post("/api/devices", json={"config": cfg}, headers=H)).json()["id"]
         assert (await client.post("/api/devices", json={"config": {**cfg, "driver": "gibtsnicht"}}, headers=H)).status_code == 400
         await asyncio.sleep(1.5)
+        assert ems.ctrl.site["grid_power"] is None            # neu: nur Monitoring, zählt noch nicht
+        assert (await client.put(f"/api/devices/{old}/function", json={"function": "flow"}, headers=H)).status_code == 200
+        await asyncio.sleep(1.5)
         assert ems.ctrl.site["grid_power"] is not None
         series_old = ems.db.get_device(old)["series_id"]
         # Ersetzen: neues Gerät übernimmt die Messreihe, altes ist archiviert
@@ -330,12 +333,17 @@ async def test_short_history_uses_fine_resolution(client, ems, monkeypatch):
 
 async def test_new_device_reads_only_until_control_enabled(client, ems):
     await login_admin(client)
-    cfg = {"name": "Neuer WR", "driver": "sunspec", "host": "127.0.0.9", "kind": "hybrid"}
+    cfg = {"name": "Neuer WR", "driver": "sunspec", "host": "127.0.0.9", "kind": "hybrid",
+           "function": "flow", "control": {"active": True}}          # Anfrage kann das nicht umgehen
     dev_id = (await client.post("/api/devices", json={"config": cfg}, headers=H)).json()["id"]
     row = ems.db.get_device(dev_id)
-    assert row["config"]["control"]["active"] is False
+    assert row["config"]["control"]["active"] is False and row["config"]["function"] == "monitor"
     rt = next(d for d in ems.devices if d.id == dev_id)
-    assert not rt.cfg.control.active
+    assert not rt.cfg.control.active and not rt.in_flow
+    # auch ein Ersatzgerät startet als Monitoring
+    new_id = (await client.post("/api/devices", json={"config": cfg, "replace_id": dev_id}, headers=H)).json()["id"]
+    assert ems.db.get_device(new_id)["config"]["function"] == "monitor"
+    dev_id = new_id
     assert (await client.put(f"/api/devices/{dev_id}/control", json={"active": True}, headers=H)).status_code == 200
     assert ems.db.get_device(dev_id)["config"]["control"]["active"] is True
     assert next(d for d in ems.devices if d.id == dev_id).cfg.control.active
