@@ -145,7 +145,7 @@ class Controller:
     async def stop(self) -> None:
         self._stop.set()
         fs = self.failsafe_pv_w() if self.cfg.pv_control.stop_action == "failsafe" else None
-        ctrl = [d for d in self.devices if d.can_limit_pv] if fs is not None else []
+        ctrl = [d for d in self.flow_devices if d.can_limit_pv] if fs is not None else []
         if ctrl:
             log.info("Setze sichere PV-Grenze %.0f W, gebe übrige Vorgaben frei ...", fs)
             units = [PvUnit(d.id, d.rated_power or 0, d.pv_basis, d.pv_sp.value) for d in ctrl]
@@ -186,7 +186,7 @@ class Controller:
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
         logic = self.logic if self.logic is not None and self.logic.enabled else None
-        self.flex = self.flex_ctl.compute(self.devices, self.site, self.cfg.site, self._curtailed(),
+        self.flex = self.flex_ctl.compute(self.flow_devices, self.site, self.cfg.site, self._curtailed(),
                                           battery_headroom_w=self._batt_charge_reserve,
                                           exclude=set(logic.controlled) if logic else None,
                                           import_limit_w=self.import_limit_w,
@@ -203,7 +203,7 @@ class Controller:
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
         pc, bc = self.cfg.pv_control, self.cfg.battery_control
         jobs = []
-        for d in self.devices:
+        for d in self.flow_devices:
             if d.id in pv_targets:
                 jobs.append(d.apply_pv_limit(pv_targets[d.id], pc.deadband_w, pc.refresh_s))
             if d.id in batt_targets:
@@ -217,7 +217,7 @@ class Controller:
                 if p.device.kind == "heater" and p.device.cfg.heater and not p.device.cfg.heater.stages_w:
                     db = max(0.0, p.device.cfg.heater.deadband_w)
                 jobs.append(p.device.apply(p.control, p.params, db if isinstance(main, (int, float)) else 0.0))
-        by_id = {d.id: d for d in self.devices}
+        by_id = {d.id: d for d in self.flow_devices}
         if logic:
             for dev_id, bid in logic.controlled.items():
                 if dev_id in by_id:
@@ -247,7 +247,7 @@ class Controller:
     def _curtailed(self) -> float:
         """Geschätzte abgeregelte PV-Leistung (Wechselrichter, die an ihrer Vorgabe anliegen)."""
         total = 0.0
-        for d in self.devices:
+        for d in self.flow_devices:
             lim = d.pv_sp.value if d.can_limit_pv else None
             rated = d.rated_power
             if lim is None or not rated or lim >= rated * 0.98:
@@ -257,14 +257,35 @@ class Controller:
         return total
 
     # ------------------------------------------------------------------ Anlagenwerte
+    @property
+    def flow_devices(self) -> list[Device]:
+        """Geräte im Energiefluss (ohne Nur-Monitoring-Geräte): nur sie zählen in Anlagenwerten und Regelung."""
+        return [d for d in self.devices if d.in_flow]
+
+    def flow_warnings(self) -> list[str]:
+        """Hinweise auf doppelt gezählte Werte (z. B. Gesamterzeugung eines Fremd-EMS und dieselben Wechselrichter)."""
+        out = []
+        fl = self.flow_devices
+        ems_pv = [d.name for d in fl if d.kind == "ems" and d.flow_pv]
+        inv_pv = [d.name for d in fl if d.kind in ("inverter", "hybrid") and d.flow_pv]
+        if ems_pv and inv_pv:
+            out.append(f"Erzeugung wird möglicherweise doppelt gezählt: {', '.join(ems_pv)} (Werte eines anderen EMS) "
+                       f"und {', '.join(inv_pv)}. Ein Gerät auf „Nur Monitoring“ stellen oder dessen Erzeugung abwählen.")
+        ems_b = [d.name for d in fl if d.kind == "ems" and d.flow_battery and d.v("battery_power") is not None]
+        oth_b = [d.name for d in fl if d.kind != "ems" and d.kind != "meter" and d.flow_battery
+                 and d.v("battery_power") is not None]
+        if ems_b and oth_b:
+            out.append(f"Speicher wird möglicherweise doppelt gezählt: {', '.join(ems_b)} und {', '.join(oth_b)}.")
+        return out
+
     def _site_values(self) -> dict:
-        online = [d for d in self.devices if d.state.online]
+        online = [d for d in self.flow_devices if d.state.online]
         meters = [d for d in online if d.cfg.grid_meter and d.meter_power is not None]
-        configured_meters = [d for d in self.devices if d.cfg.grid_meter]
+        configured_meters = [d for d in self.flow_devices if d.cfg.grid_meter]
         grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
         qs = [d.v("reactive_power") for d in meters]
         grid_q = sum(qs) if grid is not None and qs and all(q is not None for q in qs) else None
-        gens = [d for d in online if d.kind in ("inverter", "hybrid", "ems")]   # ems: Erzeugung aus einem Fremd-EMS
+        gens = [d for d in online if d.kind in ("inverter", "hybrid", "ems") and d.flow_pv]   # ems: Fremd-EMS
         # Werte ohne passendes Gerät bleiben None (keine Nullreihen in Anzeige und Aufzeichnung)
         loads = {k: sum(d.load_power for d in online if d.kind == k) if any(d.kind == k for d in online) else None
                  for k in ("wallbox", "heater", "switch", "heatpump")}
@@ -273,10 +294,10 @@ class Controller:
         pv = sum(d.v("pv_power") if d.v("pv_power") is not None
                  else (d.v("ac_power") or 0) if d.kind == "inverter" else 0 for d in gens)
         ac = sum(d.v("ac_power") or 0 for d in gens)
-        batts = [d for d in online if d.v("battery_power") is not None and d.kind != "meter"]
+        batts = [d for d in online if d.v("battery_power") is not None and d.kind != "meter" and d.flow_battery]
         batt = sum(d.v("battery_power") for d in batts)
         socs = [(d.v("battery_soc"), d.cfg.battery.capacity_wh or d.max_charge or 1)
-                for d in online if d.v("battery_soc") is not None]
+                for d in online if d.v("battery_soc") is not None and d.flow_battery]
         soc = sum(s * w for s, w in socs) / sum(w for _, w in socs) if socs else None
         return {
             "grid_power": grid,
@@ -290,7 +311,7 @@ class Controller:
             "heater_power": heat,                                   # Heizung gesamt (Heizstab + Wärmepumpe)
             "heatpump_power": loads["heatpump"],
             "switch_power": loads["switch"],
-            "devices_online": len(online),
+            "devices_online": sum(1 for d in self.devices if d.state.online),
             "devices_total": len(self.devices),
             "timestamp": time.time(),
         }
@@ -321,7 +342,7 @@ class Controller:
         go = self.cfg.grid_operator
         if go.rated_w:
             return float(go.rated_w)
-        total = sum(d.rated_power or 0 for d in self.devices if d.kind in ("inverter", "hybrid"))
+        total = sum(d.rated_power or 0 for d in self.devices if d.kind in ("inverter", "hybrid"))   # auch Monitoring-Geräte
         return float(total) or None
 
     def _grid_operator(self) -> dict | None:
@@ -372,7 +393,7 @@ class Controller:
             p.planned_w = 0.0 if c != "sg_ready" else min(p.current_w, p.planned_w)
             self.flex.delta_w += p.planned_w - before
             p.device.flex = {**(p.device.flex or {}), "planned_w": round(p.planned_w), "note": label}
-        for d in self.devices:
+        for d in self.flow_devices:
             if (d.kind not in FLEX_KINDS or d.id in planned or (only and d.id not in only)
                     or not d.state.online or not d.cfg.control.active or not d.can(CONTROL_OF[d.kind])):
                 continue
@@ -384,7 +405,7 @@ class Controller:
         gleichmäßig aufgeteilt, reicht sie nicht für den Mindeststrom, wird auf 1 Phase umgeschaltet oder pausiert."""
         label = f"Netzbetreiber: Laden reduziert ({stage})"
         plans = {p.device.id: p for p in self.flex.plans if CONTROL_OF.get(p.device.kind) == "charge"}
-        wbs = [d for d in self.devices if d.kind == "wallbox" and d.state.online and d.cfg.control.active and d.can("charge")]
+        wbs = [d for d in self.flow_devices if d.kind == "wallbox" and d.state.online and d.cfg.control.active and d.can("charge")]
         if not wbs:
             return
         share = cap_w / len(wbs)
@@ -438,7 +459,7 @@ class Controller:
     def grid_status(self) -> dict:
         st = self.gridop.status(self.cfg.grid_operator)
         st["rated_w"] = self.grid_rated_w()
-        st["controllable"] = [d.name for d in self.devices if d.can_limit_pv]
+        st["controllable"] = [d.name for d in self.flow_devices if d.can_limit_pv]
         st["pv_limit_w"] = self.targets.get("pv_limit_total_w")
         gl = self.grid_limit
         warn = []
@@ -475,7 +496,7 @@ class Controller:
         if self.cfg.battery_control.mode == "off":
             return 0.0
         out = 0.0
-        for d in self.devices:
+        for d in self.flow_devices:
             if not d.can_control_battery:
                 continue
             soc = d.v("battery_soc")
@@ -494,7 +515,7 @@ class Controller:
         (falls vom Gerät unterstützt), 0 halten.
         """
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
-        devs = [d for d in self.devices if d.cfg.control.active and d.cfg.control.battery and d.battery_mode_only]
+        devs = [d for d in self.flow_devices if d.cfg.control.active and d.cfg.control.battery and d.battery_mode_only]
         if not devs:
             return {}
         total: float | None = None
@@ -545,7 +566,7 @@ class Controller:
     def _battery_energy(self) -> dict | None:
         """Kapazität, Energie bis max_soc und über min_soc der steuerbaren Speicher (Wh)."""
         cap = free = usable = 0.0
-        for d in self.devices:
+        for d in self.flow_devices:
             if not d.can_control_battery:
                 continue
             c, soc = d.cfg.battery.capacity_wh or 0.0, d.v("battery_soc")
@@ -556,9 +577,9 @@ class Controller:
             usable += max(0.0, soc - d.cfg.battery.min_soc) / 100 * c
         if cap <= 0:
             return None
-        min_soc = sum(d.cfg.battery.min_soc * (d.cfg.battery.capacity_wh or 0) for d in self.devices
+        min_soc = sum(d.cfg.battery.min_soc * (d.cfg.battery.capacity_wh or 0) for d in self.flow_devices
                       if d.can_control_battery) / cap
-        max_soc = sum(d.cfg.battery.max_soc * (d.cfg.battery.capacity_wh or 0) for d in self.devices
+        max_soc = sum(d.cfg.battery.max_soc * (d.cfg.battery.capacity_wh or 0) for d in self.flow_devices
                       if d.can_control_battery) / cap
         return {"capacity_wh": cap, "free_wh": free, "usable_wh": usable, "min_soc": min_soc, "max_soc": max_soc}
 
@@ -633,8 +654,8 @@ class Controller:
     def _battery_targets(self, flex_delta: float = 0.0, block_discharge: bool = False
                          ) -> tuple[dict[str, float | None], float]:
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
-        ctrl = [d for d in self.devices if d.can_control_battery]
-        all_batt = [d for d in self.devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
+        ctrl = [d for d in self.flow_devices if d.can_control_battery]
+        all_batt = [d for d in self.flow_devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
         release = {d.id: None for d in all_batt}
         self._batt_charge_reserve = 0.0
         self.battery_note = None
@@ -692,7 +713,7 @@ class Controller:
                 total -= excess
         # Einspeisegrenze: übernimmt die Batterie nur, wenn keine PV-Abregelung die Grenze halten kann
         pv_handles_export = (self.cfg.pv_control.mode == "export_limit"
-                             and any(d.can_limit_pv for d in self.devices))
+                             and any(d.can_limit_pv for d in self.flow_devices))
         if (self.site_export_limit() is not None and grid is not None
                 and bc.mode != "self_consumption" and not pv_handles_export):
             over = -(grid + (total - actual)) - self.export_p_limit(self.site_export_limit())
@@ -708,7 +729,7 @@ class Controller:
         if go_export is not None and grid is not None:
             over = -(grid + (total - actual)) - go_export
             if over > 0:
-                total += over if not any(d.can_limit_pv for d in self.devices) else min(over, max(0.0, -total))
+                total += over if not any(d.can_limit_pv for d in self.flow_devices) else min(over, max(0.0, -total))
 
         units = [BatteryUnit(d.id, d.v("battery_soc"), d.cfg.battery.min_soc, d.cfg.battery.max_soc,
                              d.max_charge, d.max_discharge) for d in ctrl]
@@ -726,8 +747,8 @@ class Controller:
     # ------------------------------------------------------------------ PV
     def _pv_targets(self, batt_delta: float) -> dict[str, float | None]:
         pc, ext_to = self.cfg.pv_control, self.cfg.external.timeout_s
-        ctrl = [d for d in self.devices if d.can_limit_pv]
-        all_pv = [d for d in self.devices if "pv_limit" in d.driver.capabilities and d.cfg.control.pv_limit]
+        ctrl = [d for d in self.flow_devices if d.can_limit_pv]
+        all_pv = [d for d in self.flow_devices if "pv_limit" in d.driver.capabilities and d.cfg.control.pv_limit]
         release = {d.id: None for d in all_pv}
         gl = self.grid_limit if self.grid_limit and self.grid_limit.get("limit_w") is not None else None
         if (pc.mode == "off" and gl is None) or not ctrl:
@@ -773,7 +794,7 @@ class Controller:
         # Netzbetreibervorgabe: höchste Priorität, als zusätzliche Obergrenze (min) – nichts kann sie lockern
         if gl is not None:
             ctrl_ids = {d.id for d in ctrl}
-            uncontrolled = sum(d.pv_basis for d in self.devices
+            uncontrolled = sum(d.pv_basis for d in self.flow_devices
                                if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids)
             gen_cap = max(0.0, gl["limit_w"] - uncontrolled)
             if gl["target"] == "feed_in" and self.site.get("grid_power") is not None:
@@ -872,6 +893,7 @@ class Controller:
             "external": self.external.to_dict(self.cfg.external.timeout_s),
             "grid_operator": self.grid_status() if self.cfg.grid_operator.enabled else None,
             "envelope": self.envelope,
+            "flow_warnings": self.flow_warnings(),
             "battery_note": self.battery_note,
             "forecast": self.forecast_info,
             "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,

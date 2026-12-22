@@ -99,12 +99,27 @@ class Device:
                                                  "switch", "sg_ready"})
 
     @property
+    def in_flow(self) -> bool:
+        """Zählt das Gerät im Energiefluss? Nur-Monitoring-Geräte liefern Messwerte, werden aber weder
+        summiert noch geregelt."""
+        return self.cfg.function != "monitor"
+
+    @property
+    def flow_pv(self) -> bool:
+        return self.in_flow and self.cfg.flow_pv
+
+    @property
+    def flow_battery(self) -> bool:
+        return self.in_flow and self.cfg.flow_battery
+
+    @property
     def can_limit_pv(self) -> bool:
-        return self.state.online and self.cfg.control.active and self.cfg.control.pv_limit and self.can("pv_limit")
+        return (self.in_flow and self.state.online and self.cfg.control.active and self.cfg.control.pv_limit
+                and self.can("pv_limit"))
 
     @property
     def can_control_battery(self) -> bool:
-        return (self.state.online and self.cfg.control.active and self.cfg.control.battery
+        return (self.in_flow and self.state.online and self.cfg.control.active and self.cfg.control.battery
                 and self.can("battery_power"))
 
     @property
@@ -265,6 +280,9 @@ class Device:
             "error": self.state.error,
             "last_update": self.state.last_update,
             "grid_meter": self.cfg.grid_meter,
+            "function": self.cfg.function,
+            "flow_pv": self.cfg.flow_pv,
+            "flow_battery": self.cfg.flow_battery,
             "role": self.cfg.meter.role if self.kind == "meter" or self.cfg.grid_meter else None,
             "parent_meter": self.cfg.parent_meter,
             "capabilities": sorted(self.driver.capabilities),

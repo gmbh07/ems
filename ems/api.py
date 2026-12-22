@@ -40,6 +40,12 @@ STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "ems_session"
 
 
+class DeviceFunctionIn(BaseModel):
+    function: Literal["flow", "monitor"]
+    flow_pv: bool | None = None
+    flow_battery: bool | None = None
+
+
 class DocMeta(BaseModel):
     title: str | None = Field(None, max_length=200)
     issued: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -356,6 +362,17 @@ def create_app(ems: EmsApp) -> FastAPI:
         except (ValueError, ValidationError) as exc:
             raise _err(exc)
         return {"ok": True}
+
+    @app.put("/api/devices/{dev_id}/function", dependencies=[Depends(admin)])
+    async def device_function(dev_id: str, body: DeviceFunctionIn):
+        """Funktion im EMS: flow = Energiefluss, monitor = nur Messwerte am Gerät."""
+        try:
+            await ems.set_device_function(dev_id, body.function, body.flow_pv, body.flow_battery)
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+        except (ValueError, ValidationError) as exc:
+            raise _err(exc)
+        return {"ok": True, "warnings": ems.ctrl.flow_warnings()}
 
     @app.put("/api/devices/{dev_id}/mode", dependencies=[Depends(admin)])
     async def device_mode(dev_id: str, body: ModeIn):

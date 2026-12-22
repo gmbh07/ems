@@ -448,6 +448,19 @@ als Kachel auf der Übersicht. Die aWATTar-Abfrage ist ohne Live-Test umgesetzt 
 wenn unter Geräte **„Regelung freigeben“** gedrückt wird (oder Bearbeiten → „Regelung durch das EMS freigegeben“).
 „Regelung sperren“ nimmt laufende Vorgaben sofort zurück. Bestehende Geräte bleiben freigegeben.
 
+**Funktion im EMS – Energiefluss oder nur Monitoring:** Jedes Gerät hat eine Funktion (Geräte → Karte bzw.
+Bearbeiten → „Funktion im EMS“):
+- **Energiefluss** (Standard): Die Werte zählen in den Anlagenwerten – Übersicht, Energiestatistik,
+  Wirtschaftlichkeit, Regelung und Logik-Bausteine mit Anlagenwerten. Steuerbare Geräte können geregelt werden.
+- **Nur Monitoring**: Das Gerät wird gelesen und aufgezeichnet (Geräteseite, Verlauf, eigene Energiezähler,
+  Modbus-Server, Prüfprotokoll), zählt aber nirgends mit und bekommt keine Vorgaben.
+
+Typischer Fall: Ein anderer Energiemanager (z. B. smart1) liefert bereits die Gesamterzeugung, und dieselben
+Wechselrichter sind zusätzlich direkt eingebunden. Dann entweder die Wechselrichter auf „Nur Monitoring“ stellen
+oder beim anderen Energiemanager bzw. Hybrid-Wechselrichter „Erzeugung im Energiefluss zählen“ abwählen
+(Netz und Speicher zählen weiter). Erkennt das EMS eine mögliche Doppelzählung, weist es auf der Übersicht und
+unter Geräte darauf hin.
+
 **Strompreise, Kosten und Ersparnis** (Regelung → Strompreise): Bezugs- und Einspeisepreis je als
 - fester Preis (ct/kWh brutto),
 - **Link zur Tarifseite**, z. B. eines Floater-Tarifs mit monatlichem Preis: Das EMS ruft die Seite alle N Stunden ab

@@ -655,13 +655,14 @@ function Overview({ user }) {
   if (!st) return html`<p class="muted">Lade …</p>`;
   const s = st.site, admin = user.role === "admin";
   const devs = st.devices;
-  const loads = devs.filter(d => ["wallbox", "heater", "heatpump", "switch"].includes(d.kind));
+  const loads = devs.filter(d => ["wallbox", "heater", "heatpump", "switch"].includes(d.kind) && d.function !== "monitor");
   const limits = Object.entries(st.flex?.limits || {});
   const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
   const series = hist ? Object.entries(hist.series).map(([k, v]) => ({ key: k.slice(5), label: METRIC[k.slice(5)], t: v.t, v: v.avg })) : [];
   const fcDay = fc?.enabled ? fc.series.filter(x => x.t < +addUnit(startOf(new Date(), "day"), "day", 1) / 1000) : [];
   if (fcDay.length && series.length) series.push({ key: "pv", label: "PV-Prognose", t: fcDay.map(x => x.t + 1800), v: fcDay.map(x => x.pv_w), dash: [6, 4], span: true });
   return html`
+    ${(st.flow_warnings || []).map(w => html`<div class="alert warn">⚠ ${w} <a href="#/devices">Geräte</a></div>`)}
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
     ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
     ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid") ? "der Netzzähler antwortet nicht." : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
@@ -690,7 +691,7 @@ function Overview({ user }) {
     ${sensors.length > 0 && html`<div class="tiles">${sensors.map(({ d, m, c }) => html`<div class="tile"><div class="label">${c.label || METRIC[m] || d.raw_meta?.[m]?.label || m}</div>
       <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
     <div class="card"><h2>Geräte</h2><div class="scroll"><table><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
-      ${devs.map(d => html`<tr><td>${d.name}<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div></td><td>${KIND[d.kind] || d.kind}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
+      ${devs.map(d => html`<tr><td>${d.name}<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div></td><td>${KIND[d.kind] || d.kind}${d.function === "monitor" ? html`<div class="muted small">nur Monitoring</div>` : ""}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
         <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" || d.kind === "ems" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
           ${d.values.battery_soc != null && html`<div class="muted small">SOC ${pct(d.values.battery_soc)}</div>`}</td>
         <td class="small">${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
@@ -1397,6 +1398,7 @@ function Devices({ user }) {
   const [s1cfg, setS1cfg] = useState(null);  // smart1-Konfiguration übernehmen ({dev} oder {upload: true})
   const [collapsed, setCollapsed] = useState(() => { try { return JSON.parse(localStorage.getItem("ems.devgroups") || "{}"); } catch { return {}; } });
   const toggleGroup = (k) => setCollapsed(c => { const n = { ...c, [k]: !c[k] }; localStorage.setItem("ems.devgroups", JSON.stringify(n)); return n; });
+  const [flowWarn, loadFlow] = usePoll(() => api("/api/status").then(x => x.flow_warnings || []), 5000);
   if (!list || !cat) return html`<p class="muted">Lade …</p>`;
   const active = list.filter(d => !d.deleted_at), archived = list.filter(d => d.deleted_at);
   const confirmValues = async (d) => {
@@ -1407,14 +1409,20 @@ function Devices({ user }) {
     if (on && !confirm(`Regelung für „${d.name}“ freigeben? Das EMS gibt dem Gerät dann Leistungen bzw. Schaltbefehle vor. Bitte vorher die Messwerte prüfen.`)) return;
     try { await api(`/api/devices/${d.id}/control`, { method: "PUT", body: { active: on } }); toast(on ? "Regelung freigegeben" : "Regelung gesperrt – Vorgaben zurückgenommen"); reload(); } catch (e) { toast(e.message, true); }
   };
+  const setFunction = async (d, fn) => {
+    if (fn === "monitor" && !confirm(`„${d.name}“ nur noch zum Monitoring lesen? Seine Werte zählen dann nicht mehr in Energiefluss, Statistik und Regelung, und das EMS gibt ihm nichts mehr vor.`)) return;
+    try { const r = await api(`/api/devices/${d.id}/function`, { method: "PUT", body: { function: fn } }); toast(fn === "monitor" ? "Nur Monitoring" : "Im Energiefluss"); reload(); loadFlow();
+      if (r.warnings?.length) toast(r.warnings[0], true); } catch (e) { toast(e.message, true); }
+  };
   const remove = async () => { try { await api(`/api/devices/${del.id}`, { method: "DELETE" }); toast("Gerät entfernt – Messdaten bleiben erhalten"); setDel(null); reload(); } catch (e) { toast(e.message, true); } };
   return html`<div class="topbar"><h1 style="margin:0">Geräte</h1><span class="spacer"></span>
       ${admin && html`<button onClick=${() => setS1cfg({ upload: true })} title="Geräte, Speicher, PV-Felder und Handwerte aus einer smart1-Sicherungsdatei (.s1conf) übernehmen">smart1-Konfiguration …</button>
         <button class="primary" onClick=${() => setEdit({ mode: "add" })}>+ Gerät hinzufügen</button>`}</div>
+    ${(flowWarn || []).map(w => html`<div class="alert warn small" style="margin-bottom:10px">⚠ ${w}</div>`)}
     ${!active.length && html`<div class="card"><p>Noch keine Geräte eingerichtet.</p>${admin && html`<p>Mit <strong>Gerät hinzufügen</strong> das Netzwerk automatisch durchsuchen oder ein Gerät aus der Liste wählen.</p>`}</div>`}
     ${DEVICE_GROUPS.map(g => { const items = active.filter(d => g.kinds.includes(d.kind)); if (!items.length) return null;
       const online = items.filter(d => d.live?.online).length;
-      const pw = g.power ? items.reduce((a, d) => { const v = d.live?.online ? d.live.values || {} : {}; const k = g.power.find(k => v[k] != null); return a + (k ? Math.max(0, Number(v[k]) || 0) : 0); }, 0) : 0;
+      const pw = g.power ? items.filter(d => (d.config.function || "flow") !== "monitor").reduce((a, d) => { const v = d.live?.online ? d.live.values || {} : {}; const k = g.power.find(k => v[k] != null); return a + (k ? Math.max(0, Number(v[k]) || 0) : 0); }, 0) : 0;
       const closed = !!collapsed[g.key];
       return html`<section class="devgroup" style="margin-bottom:18px">
       <button class="ghost devgroup-h" aria-expanded=${!closed} onClick=${() => toggleGroup(g.key)} style="display:flex;align-items:center;gap:10px;width:100%;padding:6px 2px;margin-bottom:8px;text-align:left">
@@ -1433,7 +1441,13 @@ function Devices({ user }) {
         ${live && !live.verified_profile && !d.config.values_confirmed && html`<div class="alert warn small" style="margin-top:8px">
           ⚠ Profil noch nicht an einem echten Gerät geprüft – bitte die Werte mit der Anzeige am Gerät vergleichen (Leistung, Vorzeichen, Zählerstände).
           ${admin && html`<div class="row" style="margin-top:6px"><button class="small" disabled=${!live.online} title=${live.online ? "" : "Gerät ist offline"} onClick=${() => confirmValues(d)}>Werte stimmen – bestätigen</button></div>`}</div>`}
-        ${live?.controllable && (live.control_active
+        <div class="row small" style="margin-top:8px;justify-content:space-between;gap:6px">
+          ${(d.config.function || "flow") === "monitor"
+            ? html`<span class="badge"><i class="dot off"></i>Nur Monitoring</span>`
+            : html`<span class="badge"><i class="dot good"></i>Energiefluss${d.config.flow_pv === false ? " ohne Erzeugung" : ""}${d.config.flow_battery === false ? " ohne Speicher" : ""}</span>`}
+          <${InfoTip} text="Energiefluss: zählt in Übersicht, Energiestatistik, Wirtschaftlichkeit und Regelung. Nur Monitoring: Messwerte nur auf der Geräteseite und im Verlauf, zählt nirgends mit und wird nicht geregelt – z. B. wenn ein anderes Gerät (smart1, Fremd-EMS) dieselben Werte schon als Summe liefert. Genauer einstellen: Gerät bearbeiten → Funktion im EMS." />
+          ${admin && html`<button class="small" style="margin-left:auto" onClick=${() => setFunction(d, (d.config.function || "flow") === "monitor" ? "flow" : "monitor")}>${(d.config.function || "flow") === "monitor" ? "In Energiefluss aufnehmen" : "Nur Monitoring"}</button>`}</div>
+        ${(d.config.function || "flow") !== "monitor" && live?.controllable && (live.control_active
           ? html`<div class="row small" style="margin-top:8px;justify-content:space-between"><span class="badge"><i class="dot good"></i>Regelung aktiv</span>
               ${admin && html`<button class="small" onClick=${() => setControl(d, false)}>Regelung sperren</button>`}</div>`
           : html`<div class="alert warn small" style="margin-top:8px">Regelung nicht freigegeben – das EMS liest nur die Messwerte und gibt diesem Gerät nichts vor.
@@ -1554,7 +1568,17 @@ function deviceFields(kind, entry, devices, selfId) {
       ["switch.min_on_s", "Mindest-Einschaltzeit", "num", { unit: "s" }], ["switch.min_off_s", "Mindest-Ausschaltzeit", "num", { unit: "s" }],
       ["switch.priority", "Priorität (höher = zuerst)", "num"], parent],
   };
-  return { common, specific: by[kind] || [], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten nur mit Messwerten. Erst wenn das hier an ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
+  const flowKinds = ["inverter", "hybrid", "ems", "meter", "wallbox", "heater", "switch", "heatpump"];
+  const fn = kind && flowKinds.includes(kind) ? [
+    ["function", "Funktion im EMS", "sel", { options: [["flow", "Energiefluss"], ["monitor", "Nur Monitoring"]],
+      info: "Energiefluss: Die Werte des Geräts gehen in die Anlagenwerte ein (Erzeugung, Speicher, Netz, Verbrauch) – damit in Übersicht, Energiestatistik, Wirtschaftlichkeit, Regelung und Logik-Bausteine mit Anlagenwerten; steuerbare Geräte können geregelt werden. Nur Monitoring: Das Gerät wird gelesen und aufgezeichnet, seine Werte erscheinen auf der Geräteseite und im Verlauf, zählen aber nirgends mit und es wird nicht geregelt. Beispiel: Ein anderes EMS (z. B. smart1) liefert schon die Gesamterzeugung – dann die einzelnen Wechselrichter auf „Nur Monitoring“ stellen, oder umgekehrt beim anderen EMS die Erzeugung abwählen." }],
+    ...(kind === "ems" || kind === "hybrid" ? [
+      ["flow_pv", "Erzeugung dieses Geräts im Energiefluss zählen", "bool", { show: d => (d.function || "flow") === "flow",
+        info: "Aus, wenn die Erzeugung schon über andere Geräte (z. B. die einzelnen Wechselrichter) im EMS gezählt wird – dann zählen nur Netz und Speicher dieses Geräts." }],
+      ["flow_battery", "Speicher dieses Geräts im Energiefluss zählen", "bool", { show: d => (d.function || "flow") === "flow",
+        info: "Aus, wenn derselbe Speicher schon über ein anderes Gerät im EMS eingebunden ist." }]] : []),
+  ] : [];
+  return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten nur mit Messwerten. Erst wenn das hier an ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
 }
 
 function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset }) {

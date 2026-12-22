@@ -45,7 +45,7 @@ def check(cfg, ctrl, today: date | None = None, archived: set | None = None) -> 
     nak, site, pc, go = cfg.nak, cfg.site, cfg.pv_control, cfg.grid_operator
     today = today or date.today()
     items = []
-    devices = list(getattr(ctrl, "devices", []))
+    devices = list(getattr(ctrl, "flow_devices", None) or [d for d in getattr(ctrl, "devices", []) if getattr(d, "in_flow", True)])
     gens = [d for d in devices if d.kind in ("inverter", "hybrid")]
     ctrl_pv = [d for d in devices if d.can_limit_pv]
     cw = contract_w(nak)

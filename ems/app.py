@@ -429,6 +429,29 @@ class EmsApp:
         self.alerts.event("info", f"Regelung {'freigegeben' if active else 'gesperrt'}: {name}", "", dev_id,
                           notify=False)
 
+    async def set_device_function(self, dev_id: str, function: str, flow_pv: bool | None = None,
+                                  flow_battery: bool | None = None) -> None:
+        """Funktion im EMS: Energiefluss oder nur Monitoring (Messwerte laufen in beiden Fällen weiter)."""
+        row = self.db.get_device(dev_id)
+        if not row or row["deleted_at"]:
+            raise KeyError(dev_id)
+        cfg = dict(row["config"])
+        old = cfg.get("function", "flow")
+        cfg["function"] = function
+        if flow_pv is not None:
+            cfg["flow_pv"] = bool(flow_pv)
+        if flow_battery is not None:
+            cfg["flow_battery"] = bool(flow_battery)
+        await self.update_device(dev_id, cfg)
+        rt = self._runtime(dev_id)
+        if rt and function == "monitor":
+            async with self.ctrl.lock:
+                await rt.release_all()       # ein Monitoring-Gerät wird nicht geregelt: Vorgaben zurücknehmen
+        if old != function:
+            name = cfg.get("name") or dev_id
+            self.alerts.event("info", f"{name}: {'nur Monitoring' if function == 'monitor' else 'im Energiefluss'}",
+                              "", dev_id, notify=False)
+
     async def delete_device(self, dev_id: str) -> None:
         row = self.db.get_device(dev_id)
         if not row or row["deleted_at"]:

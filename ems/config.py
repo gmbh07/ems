@@ -123,6 +123,11 @@ class DeviceConfig(BaseModel):
     request_delay_ms: float | None = None   # Pause zwischen Anfragen (z. B. Huawei)
     kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch", "heatpump", "ems"] | None = None
     parent_meter: str | None = None         # Zähler, hinter dem dieses Gerät hängt (Bereich)
+    # Funktion im EMS: flow = zählt im Energiefluss (Anzeige, Statistik, Regelung, Logik über Anlagenwerte),
+    # monitor = nur Messwerte am Gerät (z. B. Wechselrichter, deren Summe schon ein anderes Gerät liefert)
+    function: Literal["flow", "monitor"] = "flow"
+    flow_pv: bool = True           # Erzeugung dieses Geräts im Energiefluss zählen
+    flow_battery: bool = True      # Speicher dieses Geräts im Energiefluss zählen
     grid_meter: bool = False       # Kurzform für meter.role = "grid" (Kompatibilität)
     invert_grid: bool = False      # Vorzeichen der Zählerleistung umdrehen
     rated_power_w: float | None = None      # Nennleistung überschreiben
