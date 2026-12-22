@@ -178,7 +178,9 @@ function useWidth(ref) {
   return w || 600;
 }
 
-// Linien-Diagramm (uPlot) mit Fadenkreuz und Werteanzeige für alle Reihen
+// Linien-Diagramm (uPlot) mit Fadenkreuz und Werteanzeige für alle Reihen. Neue Messwerte bauen das Diagramm neu auf:
+// in der Legende abgewählte Reihen bleiben je Seite abgewählt, bis sie wieder angetippt werden oder die Seite neu lädt.
+const hiddenLines = new Set();
 function LineChart({ series, height = 260, unit = "W", range }) {
   const ref = useRef(), plot = useRef();
   const width = useWidth(ref);
@@ -189,15 +191,17 @@ function LineChart({ series, height = 260, unit = "W", range }) {
     const cols = series.map(s => { const a = new Array(ts.length).fill(null); s.t.forEach((t, i) => { a[idx.get(t)] = s.v[i]; }); return a; });
     const fmt = (v) => v == null ? "–" : unit === "W" ? W(v) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`;
     const axis = { stroke: cssVar("--text-2"), grid: { stroke: cssVar("--grid"), width: 1 }, ticks: { stroke: cssVar("--grid"), width: 1 } };
+    const lineKey = (label) => `${location.hash.slice(2) || "overview"}|${unit}|${label}`;
     const opts = {
       width, height,
+      hooks: { setSeries: [(u, i, o) => { if (i && o?.show != null) u.series.forEach((x, k) => { if (k) hiddenLines[x.show ? "delete" : "add"](lineKey(x.label)); }); }] },
       cursor: { points: { size: 8 }, drag: { x: true, y: false } },
       legend: { live: true },
       scales: { x: { time: true, ...(range ? { range: () => [range[0] / 1000, range[1] / 1000] } : {}) } },
       axes: [{ ...axis, values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min) || 1;
         return vals.map(v => { const d = new Date(v * 1000); return span > 800 * 86400 ? String(d.getFullYear()) : span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`) }],
       series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : unit === "€" ? new Date(v * 1000).toLocaleDateString("de-DE", { month: "2-digit", year: "numeric" }) : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
-        ...series.map((s, i) => ({ label: s.label, stroke: s.color || color(s.key, i), width: s.width || 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
+        ...series.map((s, i) => ({ label: s.label, show: !hiddenLines.has(lineKey(s.label)), stroke: s.color || color(s.key, i), width: s.width || 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
     };
     plot.current?.destroy();
     plot.current = new uPlot(opts, [ts, ...cols], ref.current);
