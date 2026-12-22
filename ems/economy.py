@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .config import EconomyConfig
+from .localday import LocalDays
 from .recorder import energy_report
 
 YEAR_S = 365.25 * 86400
@@ -65,7 +66,7 @@ def quarter_start(d: date) -> date:
 
 
 def market_rows(db) -> list[tuple[int, float]]:
-    return [(r["ts"], r["ct"]) for r in db.query("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (MARKET_KEY,))]
+    return db.rows("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (MARKET_KEY,))
 
 
 def spot_key(market: str) -> str:
@@ -78,8 +79,8 @@ def url_key(plan) -> str:
 
 
 def _rows(db, key) -> tuple[list[int], list[float]]:
-    rows = db.query("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (key,))
-    return [r["ts"] for r in rows], [r["ct"] for r in rows]
+    rows = db.rows("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (key,))
+    return [r[0] for r in rows], [r[1] for r in rows]
 
 
 def load_data(db, cfg: EconomyConfig) -> dict:
@@ -136,6 +137,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
     oemag_m = data.get("oemag") or {}
     oemag_est = oemag_estimator(data, tz)
     day_cache: dict = {}
+    local_day = LocalDays(tz)
     missing: dict[str, str] = {}
 
     def last(st, t, max_age=None):
@@ -172,7 +174,7 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
         return 0.0
 
     def fn(key, t):
-        d = datetime.fromtimestamp(t, tz).date()
+        d = local_day(t)
         if key == "grid_export":
             mon = d.replace(day=1).isoformat()
             if mon in actual:                       # tatsächlich ausbezahlt in diesem Monat (von Hand)
@@ -181,9 +183,9 @@ def tariff_price(cfg: EconomyConfig, price, tz_name: str, data: dict | None = No
             if oem and oem.get("ct") is not None:   # laut OeMAG-Gutschrift
                 return oem["ct"]
         ck = (key, d)
-        if ck not in day_cache:
-            day_cache[ck] = active_plan(cfg.export_tariffs if key == "grid_export" else cfg.import_tariffs, d)
-        p = day_cache[ck]
+        p = day_cache.get(ck, day_cache)
+        if p is day_cache:                          # noch nicht ermittelt (None = kein Tarif an diesem Tag)
+            p = day_cache[ck] = active_plan(cfg.export_tariffs if key == "grid_export" else cfg.import_tariffs, d)
         if p is None:
             if key == "grid_export":
                 est = oemag_est(d.replace(day=1))
@@ -462,13 +464,14 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         return datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
 
     # gemessener Vorteil je Monat seit der ersten Investition
-    row = db.one("SELECT MIN(bucket) AS b FROM energy WHERE key LIKE 'site:%'")
-    data_start = row["b"] if row and row["b"] is not None else None
+    starts = [r[0][0] for k in db.keys("energy", "site:")
+              if (r := db.rows("SELECT MIN(bucket) FROM energy WHERE key=?", (k,)))]
+    data_start = min(starts) if starts else None
     measured: dict[str, float] = {}
     measured_total = 0.0
     buckets: dict[str, dict] = {}
     if data_start is not None and now > ts(m0):
-        rep = energy_report(db, ts(m0), now, "month", tz_name, price)
+        rep = energy_report(db, ts(m0), now, "month", tz_name, price, devices=False)
         for b in rep["buckets"]:
             v = b.get("cost_without_pv", 0.0) - b.get("cost_import_cost", 0.0) + b.get("cost_export_revenue", 0.0)
             measured[b["t"]] = v
@@ -528,7 +531,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         w0 = max(float(data_start), now - 365 * 86400)
         days = (now - w0) / 86400
         if days >= 7:
-            rep = energy_report(db, w0, now, "month", tz_name, price)
+            rep = energy_report(db, w0, now, "month", tz_name, price, devices=False)
             eg = 0.0
             for k, v in eg_month.items():                   # Gemeinschaften im Zeitraum (anteilig im 1. Monat)
                 ms_ = date.fromisoformat(k + "-01")

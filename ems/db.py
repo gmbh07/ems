@@ -5,6 +5,9 @@ Archiv-Prinzip:
   * Messreihen hängen an einer series_id, nicht an der Geräte-ID. Ein Ersatzgerät kann die
     series_id seines Vorgängers übernehmen. Die Statistik läuft dann nahtlos weiter.
   * Anlagenwerte (Netz, PV, Batterie, Verbrauch) sind geräteunabhängig gespeichert.
+
+Verbindungen: Geschrieben wird über eine gemeinsame Verbindung (_conn, mit Sperre). Gelesen wird über eigene
+Verbindungen (WAL): Eine große Auswertung hält so weder die Regelung noch das Speichern auf.
 """
 from __future__ import annotations
 
@@ -55,9 +58,12 @@ class Database:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="db")
+        self._read_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-read")
+        self._readers: list[sqlite3.Connection] = []     # freie Leseverbindungen (höchstens so viele wie Threads)
+        self._closed = False
+        self._tx_thread: int | None = None               # Thread mit offener Transaktion (sieht nur dort seine Änderungen)
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
@@ -71,34 +77,91 @@ class Database:
     def executemany(self, sql: str, rows) -> None:
         with self._lock:
             self._conn.execute("BEGIN")
+            self._tx_thread = threading.get_ident()
             try:
                 self._conn.executemany(sql, rows)
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+            finally:
+                self._tx_thread = None
+
+    def _fetch(self, sql: str, params=()) -> tuple[list[str], list[tuple]]:
+        """Lesen: Spaltennamen und Zeilen. Innerhalb einer Transaktion und bei „:memory:“ über die Hauptverbindung."""
+        if self.path == ":memory:" or self._tx_thread == threading.get_ident():
+            with self._lock:
+                cur = self._conn.execute(sql, params)
+                return [d[0] for d in cur.description or ()], cur.fetchall()
+        try:
+            con = self._readers.pop()
+        except IndexError:
+            con = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+            con.execute("PRAGMA query_only=ON")
+        try:
+            cur = con.execute(sql, params)
+            return [d[0] for d in cur.description or ()], cur.fetchall()
+        finally:
+            if self._closed:
+                con.close()
+            else:
+                self._readers.append(con)
 
     def query(self, sql: str, params=()) -> list[dict]:
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        cols, rows = self._fetch(sql, params)
+        return [dict(zip(cols, r)) for r in rows]
+
+    def rows(self, sql: str, params=()) -> list[tuple]:
+        """Wie query, aber als Tupel – für Auswertungen mit vielen Zeilen deutlich schneller."""
+        return self._fetch(sql, params)[1]
+
+    def keys(self, table: str, prefix: str = "") -> list[str]:
+        """Vorhandene Schlüssel von energy bzw. series. Springt im Index von einem zum nächsten (DISTINCT läse die
+        ganze Tabelle)."""
+        out: list[str] = []
+        cur = prefix
+        op = ">="
+        while (r := self.rows(f"SELECT key FROM {table} WHERE key {op} ? ORDER BY key LIMIT 1", (cur,))) \
+                and r[0][0].startswith(prefix):
+            cur, op = r[0][0], ">"
+            out.append(cur)
+        return out
 
     def one(self, sql: str, params=()) -> dict | None:
         rows = self.query(sql, params)
         return rows[0] if rows else None
 
     async def run(self, fn, *args):
-        """Funktion im Datenbank-Thread ausführen (blockiert die Regelung nicht)."""
+        """Funktion im Datenbank-Thread ausführen, der Reihe nach (blockiert die Regelung nicht)."""
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
+    async def read(self, fn, *args):
+        """Auswertung (nur lesen) in einem eigenen Thread: weder das Speichern noch andere Abfragen warten darauf."""
+        return await asyncio.get_running_loop().run_in_executor(self._read_pool, fn, *args)
+
     def close(self) -> None:
+        self._read_pool.shutdown(wait=False, cancel_futures=True)
+        self._pool.shutdown(wait=True)                   # noch wartende Messwerte speichern
+        self._closed = True
+        while self._readers:
+            self._readers.pop().close()
         with self._lock:
             self._conn.close()
-        self._pool.shutdown(wait=False)
 
     def backup(self, target: str) -> None:
-        with self._lock:
-            dst = sqlite3.connect(target)
-            self._conn.backup(dst)
+        """Vollständige Kopie. Eigene Verbindung: Das Kopieren dauert bei großen Datenbanken Sekunden."""
+        dst = sqlite3.connect(target)
+        try:
+            if self.path == ":memory:":
+                with self._lock:
+                    self._conn.backup(dst)
+            else:
+                src = sqlite3.connect(self.path)
+                try:
+                    src.backup(dst)
+                finally:
+                    src.close()
+        finally:
             dst.close()
 
     # ------------------------------------------------------------------ Meta

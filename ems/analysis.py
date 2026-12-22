@@ -13,6 +13,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .localday import LocalDays
 from .recorder import energy_report
 
 KEYS = ("pv", "home", "grid_import", "grid_export", "battery_charge", "battery_discharge")
@@ -59,8 +60,7 @@ def _ratios(s: dict) -> dict:
 
 def daily(db, tz: ZoneInfo, start: float | None = None, end: float | None = None) -> dict[date, dict[str, float]]:
     """Wh je Ortstag und Größe (nur Anlagenwerte)."""
-    q = "SELECT key, bucket, wh FROM energy WHERE key IN (%s)" % ",".join("?" * len(KEYS))
-    args: list = [f"site:{k}" for k in KEYS]
+    q, args = "SELECT bucket, wh FROM energy WHERE key=?", []
     if start is not None:
         q += " AND bucket >= ?"
         args.append(int(start))
@@ -68,13 +68,10 @@ def daily(db, tz: ZoneInfo, start: float | None = None, end: float | None = None
         q += " AND bucket < ?"
         args.append(int(end))
     out: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    cache: dict[int, date] = {}
-    for r in db.query(q, tuple(args)):
-        b = r["bucket"]
-        day = cache.get(b // 3600)
-        if day is None:
-            day = cache[b // 3600] = datetime.fromtimestamp(b, tz).date()
-        out[day][r["key"][5:]] += r["wh"]
+    day = LocalDays(tz)
+    for k in KEYS:
+        for t, wh in db.rows(q + " ORDER BY bucket", (f"site:{k}", *args)):
+            out[day(t)][k] += wh
     return out
 
 
@@ -154,7 +151,7 @@ def compare(db, periods: list[dict], tz_name: str, price=None, group: str | None
         if b <= a:
             raise ValueError(f"Zeitraum „{p.get('label') or p['start']}“: Ende liegt vor dem Beginn")
         ta, tb = _ts(a, tz), _ts(b, tz)
-        rep = energy_report(db, ta, tb, group, tz_name, price)
+        rep = energy_report(db, ta, tb, group, tz_name, price, devices=False)
         costs = None
         if price is not None:
             costs = {bk["t"]: {k: bk.get(f"cost_{k}", 0.0) for k in COSTS} for bk in rep["buckets"]}

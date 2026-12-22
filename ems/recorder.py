@@ -14,9 +14,11 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict, deque
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .db import Database
+from .localday import LocalDays
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +33,7 @@ MAX_GAP_S = 30.0                 # längere Lücken nicht integrieren (z. B. nac
 
 SITE_ENERGY = ("grid_import", "grid_export", "pv", "battery_charge", "battery_discharge",
                "home", "ev", "heater", "switch")
+COST_KEYS = {k: f"site:cost_{k}" for k in ("import_cost", "export_revenue", "pv_savings", "without_pv")}
 
 
 def _pos(v):
@@ -208,7 +211,9 @@ class Recorder:
             self._last_cleanup = time.time()
             cutoff = time.time() - self.history_days * 86400
             # Viertelstunden-Bezug (Netzentgelt-Abrechnung) bleibt erhalten – klein und für Monatsvergleiche nötig
-            self.db.execute("DELETE FROM series WHERE ts < ? AND key NOT LIKE '%\\_q15' ESCAPE '\\'", (cutoff,))
+            for k in self.db.keys("series"):               # je Schlüssel über den Index statt die ganze Tabelle
+                if not k.endswith("_q15"):
+                    self.db.execute("DELETE FROM series WHERE key=? AND ts<?", (k, cutoff))
 
     def flush_async(self, series: bool = False) -> None:
         """Energie speichern (jede Minute); Verläufe nur, wenn das 5-Minuten-Intervall abgeschlossen ist."""
@@ -219,6 +224,10 @@ class Recorder:
             self.db._pool.submit(self._safe_write, energy, series)
         except RuntimeError:
             self._safe_write(energy, series)
+
+    async def save(self) -> None:
+        """Bisherige Energie speichern und darauf warten (vor einer Auswertung), ohne die Regelung aufzuhalten."""
+        await self.db.run(self._safe_write, *self._take(False))      # reiht sich hinter noch laufende Schreibvorgänge
 
     def _safe_write(self, energy, series) -> None:
         try:
@@ -267,49 +276,58 @@ class Recorder:
         return out
 
 
-def _local_bucket(ts: int, group: str, tz: ZoneInfo) -> str:
-    from datetime import datetime
-    dt = datetime.fromtimestamp(ts, tz)
+def _local_labels(hours, group: str, tz: ZoneInfo) -> dict[int, str]:
+    """Beschriftung des Abschnitts (Ortszeit) je Stunde: JJJJ, JJJJ-MM, JJJJ-MM-TT bzw. JJJJ-MM-TTThh:00."""
     if group == "hour":
-        return dt.strftime("%Y-%m-%dT%H:00")
-    if group == "day":
-        return dt.strftime("%Y-%m-%d")
-    if group == "month":
-        return dt.strftime("%Y-%m")
-    return dt.strftime("%Y")
+        return {t: datetime.fromtimestamp(t, tz).strftime("%Y-%m-%dT%H:00") for t in hours}
+    n = {"day": 10, "month": 7}.get(group, 4)
+    day = LocalDays(tz)
+    out: dict[int, str] = {}
+    last, label = None, ""
+    for t in sorted(hours):
+        d = day(t)
+        if d is not last:
+            last, label = d, d.isoformat()[:n]
+        out[t] = label
+    return out
 
 
-def energy_report(db: Database, start: float, end: float, group: str, tz_name: str, price=None) -> dict:
+def energy_report(db: Database, start: float, end: float, group: str, tz_name: str, price=None,
+                  devices: bool = True) -> dict:
     """Energiebilanz im Zeitraum, gruppiert nach Stunde/Tag/Monat/Jahr in lokaler Zeit.
 
-    price(key, ts) -> ct/kWh: mit Preisfunktion zusätzlich Kosten, Einspeiseerlös und Ersparnis."""
+    price(key, ts) -> ct/kWh: mit Preisfunktion zusätzlich Kosten, Einspeiseerlös und Ersparnis.
+    devices=False: nur Anlagenwerte, ohne die einzelnen Geräte."""
     tz = ZoneInfo(tz_name)
-    rows = db.query("SELECT key, bucket, wh FROM energy WHERE bucket >= ? AND bucket < ?",
-                    (int(start // 3600) * 3600, end))
+    # je Schlüssel lesen: der Index (key, bucket) grenzt den Zeitraum so direkt ein
+    first = int(start // 3600) * 3600
+    data = {k: db.rows("SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<?", (k, first, end))
+            for k in db.keys("energy", "" if devices else "site:")}
     buckets: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     totals: dict[str, float] = defaultdict(float)
     hourly: dict[int, dict[str, float]] = defaultdict(dict)
-    seen: dict[int, str] = {}                       # je Stunde nur einmal umrechnen (mehrere Größen je Stunde)
-
-    def local(ts: int) -> str:
-        b = seen.get(ts)
-        if b is None:
-            b = seen[ts] = _local_bucket(ts, group, tz)
-        return b
-    for r in rows:
-        b = local(r["bucket"])
-        buckets[b][r["key"]] += r["wh"]
-        totals[r["key"]] += r["wh"]
-        if r["key"].startswith("site:"):
-            hourly[r["bucket"]][r["key"][5:]] = r["wh"]
+    labels = _local_labels({t for rows in data.values() for t, _ in rows}, group, tz)
+    for key, rows in data.items():
+        if not rows:
+            continue
+        acc: dict[str, float] = defaultdict(float)
+        for t, wh in rows:
+            acc[labels[t]] += wh
+        for b, wh in acc.items():
+            buckets[b][key] = wh
+        totals[key] = sum(acc.values())
+        if price is not None and key.startswith("site:"):
+            name = key[5:]
+            for t, wh in rows:
+                hourly[t][name] = wh
     money = None
     if price is not None:
         from .prices import costs
         per_hour, money = costs(hourly, price)
         for h, c in per_hour.items():
-            b = local(h)
+            bk = buckets[labels[h]]
             for k, v in c.items():
-                buckets[b][f"site:cost_{k}"] += v
+                bk[COST_KEYS[k]] += v
 
     names = db.series_names()
     site = {k: round(totals.get(f"site:{k}", 0.0), 1) for k in SITE_ENERGY}
@@ -323,14 +341,14 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
         "self_consumption": round(100 * min(1.0, max(0.0, 1 - site["grid_export"] / prod)), 1) if prod > 0 else None,
         "self_used_wh": round(self_used, 1),
     }
-    devices: dict[str, dict] = {}
+    devs: dict[str, dict] = {}
     for k, wh in totals.items():
         if not k.startswith("dev:"):
             continue
         _, sid, kind = k.split(":", 2)
         info = names.get(sid, {"name": sid, "kind": None, "deleted": True})
-        e = devices.setdefault(sid, {"series_id": sid, "name": info["name"], "kind": info["kind"],
-                                     "deleted": info["deleted"], "energy": {}})
+        e = devs.setdefault(sid, {"series_id": sid, "name": info["name"], "kind": info["kind"],
+                                  "deleted": info["deleted"], "energy": {}})
         e["energy"][kind] = round(wh, 1)
     return {
         "group": group,
@@ -339,7 +357,7 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
         "site": site,
         "kpi": kpi,
         "costs": money,
-        "devices": sorted(devices.values(), key=lambda d: (d["deleted"], d["name"] or "")),
+        "devices": sorted(devs.values(), key=lambda d: (d["deleted"], d["name"] or "")),
     }
 
 
@@ -354,12 +372,12 @@ def history(db: Database, keys: list[str], start: float, end: float, max_points:
     out = {}
     for k in keys:
         if step == SLOT:
-            rows = db.query("SELECT ts, avg, min, max FROM series WHERE key=? AND ts>=? AND ts<? ORDER BY ts",
-                            (k, start, end))
+            rows = db.rows("SELECT ts, avg, min, max FROM series WHERE key=? AND ts>=? AND ts<? ORDER BY ts",
+                           (k, start, end))
         else:
-            rows = db.query(
-                "SELECT (ts/?)*? AS ts, AVG(avg) AS avg, MIN(min) AS min, MAX(max) AS max FROM series "
+            rows = db.rows(
+                "SELECT (ts/?)*?, AVG(avg), MIN(min), MAX(max) FROM series "
                 "WHERE key=? AND ts>=? AND ts<? GROUP BY ts/? ORDER BY 1", (step, step, k, start, end, step))
-        out[k] = {"t": [r["ts"] for r in rows], "avg": [r["avg"] for r in rows],
-                  "min": [r["min"] for r in rows], "max": [r["max"] for r in rows]}
+        t, avg, mn, mx = map(list, zip(*rows)) if rows else ([], [], [], [])
+        out[k] = {"t": t, "avg": avg, "min": mn, "max": mx}
     return {"step": step, "series": out}

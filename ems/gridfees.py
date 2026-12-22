@@ -26,6 +26,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .localday import LocalDays
+
 log = logging.getLogger(__name__)
 
 BUILTIN = Path(__file__).parent / "data" / "netzentgelte.json"
@@ -109,7 +111,9 @@ class GridFeeService:
         self.builtin = json.loads(BUILTIN.read_text(encoding="utf-8"))
         self.checked: float | None = None
         self.error: str | None = None
-        self._day_cache: dict = {}
+        self._day_cache: dict[date, dict | None] = {}       # Werte je Tag, gültig für _day_for
+        self._day_for: tuple = (None, None, None)
+        self._local = LocalDays("UTC")
         self._table: dict | None = None            # zwischengespeicherte Tariftabelle (Lesen + JSON kostet je Aufruf)
         self._table_at = 0.0
         self.auto_included = lambda: False      # Bezugspreis bekommt die Netzentgelte je kWh automatisch
@@ -247,18 +251,20 @@ class GridFeeService:
     def kwh_ct(self, ts: float) -> float | None:
         """Netzentgelte + Abgaben je kWh brutto zum Zeitpunkt ts (Arbeitspreis bzw. Nieder-Arbeitspreis in
         SNAP/WiNAP, Netzverlust, Abgaben, USt.) – für den Bezugspreis. None = nicht eingerichtet."""
-        cfg = self.cfg_fn()
-        dt = datetime.fromtimestamp(ts, ZoneInfo(self.tz_fn()))
-        key = (dt.date(), cfg.model_dump_json(), self.table.get("version"))
-        tf = self._day_cache.get(key)
-        if key not in self._day_cache:
-            if len(self._day_cache) > 4000:
-                self._day_cache.clear()
-            tf = self._day_cache[key] = self.tariff(dt.date(), cfg)
+        cfg, tz = self.cfg_fn(), self.tz_fn()
+        state = (cfg.__dict__, self.table, tz)
+        if state != self._day_for or len(self._day_cache) > 20000:
+            # Einstellungen oder Tariftabelle geändert (Vergleich mit einer Kopie, auch Änderungen am selben Objekt)
+            self._day_cache, self._local = {}, LocalDays(tz)
+            self._day_for = (dict(cfg.__dict__), self.table, tz)
+        cache, day = self._day_cache, self._local(ts)
+        tf = cache.get(day, cache)
+        if tf is cache:                                     # noch nicht ermittelt (None = keine Werte)
+            tf = cache[day] = self.tariff(day, cfg)
         if tf is None:
             return None
-        ap = tf["ap_low"] if tf["snap"] and low_tariff(dt, tf["windows"]) else tf["ap"]
-        return (ap + tf["loss"] + tf["levies"]) * (1 + tf["vat_pct"] / 100)
+        low = tf["snap"] and low_tariff(datetime.fromtimestamp(ts, self._local.tz), tf["windows"])
+        return ((tf["ap_low"] if low else tf["ap"]) + tf["loss"] + tf["levies"]) * (1 + tf["vat_pct"] / 100)
 
     def kwh_parts(self, ts: float) -> dict | None:
         """Wie kwh_ct, aufgeschlüsselt (je kWh brutto): Netznutzung, Netzverlust, Abgaben."""
@@ -286,9 +292,8 @@ class GridFeeService:
 
     # ------------------------------------------------------------------ Auswertung
     def _hourly(self, key: str, start: float, end: float) -> list[tuple[int, float]]:
-        return [(r["bucket"], r["wh"]) for r in self.db.query(
-            "SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<? ORDER BY bucket", (key, int(start),
-                                                                                                   int(end)))]
+        return self.db.rows("SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<? ORDER BY bucket",
+                            (key, int(start), int(end)))
 
     def _hourly_fn(self, key: str):
         return lambda start, end: self._hourly(key, start, end)
@@ -296,22 +301,15 @@ class GridFeeService:
     def _home_hourly(self, start: float, end: float) -> list[tuple[int, float]]:
         """Verbrauch je Stunde; fehlt er (z. B. nur Netzwerte aus einer Rechnung importiert), Bezug + selbst genutzter
         PV-Strom – wie in der Kostenrechnung."""
-        rows = self.db.query("SELECT key, bucket, wh FROM energy WHERE key IN ('site:home','site:grid_import',"
-                             "'site:grid_export','site:pv','site:battery_charge','site:battery_discharge') "
-                             "AND bucket>=? AND bucket<?", (int(start), int(end)))
-        hours: dict[int, dict[str, float]] = {}
-        for r in rows:
-            hours.setdefault(r["bucket"], {})[r["key"][5:]] = r["wh"]
-        out = []
-        for ts in sorted(hours):
-            e = hours[ts]
-            if "home" in e:
-                out.append((ts, e["home"]))
-            elif "grid_import" in e:
-                own = max(0.0, e.get("pv", 0.0) - e.get("grid_export", 0.0) - e.get("battery_charge", 0.0)) + \
-                    e.get("battery_discharge", 0.0)
-                out.append((ts, e["grid_import"] + own))
-        return out
+        home = self._hourly("site:home", start, end)
+        have = {t for t, _ in home}
+        missing = [(t, wh) for t, wh in self._hourly("site:grid_import", start, end) if t not in have]
+        if not missing:
+            return home
+        pv, exp, chg, dis = (dict(self._hourly(f"site:{k}", start, end))
+                             for k in ("pv", "grid_export", "battery_charge", "battery_discharge"))
+        return sorted(home + [(t, wh + max(0.0, pv.get(t, 0.0) - exp.get(t, 0.0) - chg.get(t, 0.0)) + dis.get(t, 0.0))
+                              for t, wh in missing])
 
     def _peak(self, key: str, start: float, end: float) -> tuple[float | None, int | None]:
         r = self.db.one("SELECT ts, avg FROM series WHERE key=? AND ts>=? AND ts<? ORDER BY avg DESC LIMIT 1",

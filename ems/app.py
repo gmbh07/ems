@@ -18,6 +18,7 @@ from .auth import Auth
 from .config import SETTINGS_SECTIONS, Config, DeviceConfig
 from .control.controller import Controller
 from .db import Database
+from .eco_cache import EconomyCache
 from .device import Device
 from .discovery import Discovery
 from .drivers import create_driver
@@ -112,6 +113,7 @@ class EmsApp:
         self.ctrl.flex_ctl.overrides = self.vehicles.overrides
         from .gridfees import GridFeeService
         self.gridfees = GridFeeService(self.db, lambda: self.cfg.grid_fees, lambda: self.cfg.site.timezone)
+        self.economy = EconomyCache(self)
         self.prices.grid_fn = self.gridfees.kwh_ct
         self.gridfees.communities_fn = lambda: self.cfg.economy.communities
         self.gridfees.auto_included = lambda: (self.cfg.prices.grid_import.grid_auto or any(
@@ -269,6 +271,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.forecast.run(), name="forecast"))
         self._tasks.append(asyncio.create_task(self.modbus_server.run(), name="modbus_server"))
         self._tasks.append(asyncio.create_task(self.loxone.run(), name="loxone"))
+        self._tasks.append(asyncio.create_task(self.economy.run(), name="economy"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:

@@ -368,8 +368,8 @@ class PriceService:
     def _reload(self) -> None:
         cache = {}
         for k in KEYS:
-            rows = self.db.query("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (k,))
-            cache[k] = ([r["ts"] for r in rows], [r["ct"] for r in rows])
+            rows = self.db.rows("SELECT ts, ct FROM prices WHERE key=? ORDER BY ts", (k,))
+            cache[k] = ([r[0] for r in rows], [r[1] for r in rows])
         with self._lock:
             self._cache = cache
 

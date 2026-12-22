@@ -1196,8 +1196,8 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def energy(start: str | None = None, end: str | None = None,
                      group: Literal["hour", "day", "month", "year"] = "hour"):
         s, e = _range(start, end)
-        ems.recorder.flush()
-        res = await db.run(energy_report, db, s, e, group, ems.cfg.site.timezone, ems.prices.price)
+        await ems.recorder.save()
+        res = await db.read(energy_report, db, s, e, group, ems.cfg.site.timezone, ems.prices.price)
         res["currency"] = ems.cfg.prices.currency
         return res
 
@@ -1213,12 +1213,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         periods = body.get("periods") or []
         if not isinstance(periods, list) or not 1 <= len(periods) <= 12:
             raise HTTPException(400, "1 bis 12 Zeiträume angeben")
-        ems.recorder.flush()
+        await ems.recorder.save()
         try:
             for p in periods:
                 date.fromisoformat(str(p.get("start"))), date.fromisoformat(str(p.get("end")))
             group = body.get("group") if body.get("group") in ("day", "month") else None
-            res = await db.run(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, _tariff_price(), group))
+            res = await db.read(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, _tariff_price(), group))
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, f"Zeitraum ungültig: {exc}")
         return {"periods": res, "currency": ems.cfg.prices.currency}
@@ -1227,10 +1227,10 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def analysis_overview():
         """Jahres-/Monatswerte und Hinweise zur Anlage."""
         from . import analysis
-        ems.recorder.flush()
+        await ems.recorder.save()
         tz = ZoneInfo(ems.cfg.site.timezone)
-        res = await db.run(lambda: analysis.analyse(db, ems.cfg.site.timezone, datetime.now(tz).date(),
-                                                    ems.cfg.forecast.planes, _tariff_price()))
+        res = await db.read(lambda: analysis.analyse(db, ems.cfg.site.timezone, datetime.now(tz).date(),
+                                                     ems.cfg.forecast.planes, _tariff_price()))
         res["currency"] = ems.cfg.prices.currency
         return res
 
@@ -1275,38 +1275,11 @@ def create_app(ems: EmsApp) -> FastAPI:
                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
         return rep
 
-    eco_cache: dict = {}
-
-    def _oemag_stamp():
-        from .oemag import ensure_schema
-        ensure_schema(db)
-        r = db.one("SELECT COUNT(*) AS n, MAX(added) AS a, TOTAL(total_eur) AS s FROM oemag")
-        return tuple(r.values()) if r else None
-
-    def _eco_stamp() -> tuple:
-        """Fingerabdruck aller Eingaben der Wirtschaftlichkeit: Einstellungen, Energie- und Preisdaten."""
-        cfg = ems.cfg
-        e = db.one("SELECT COUNT(*) AS n, MAX(bucket) AS b, TOTAL(wh) AS s FROM energy WHERE key LIKE 'site:%'")
-        p = db.one("SELECT COUNT(*) AS n, MAX(ts) AS t, TOTAL(ct) AS s FROM prices")
-        return (cfg.economy.model_dump_json(), cfg.grid_fees.model_dump_json(), cfg.prices.model_dump_json(),
-                cfg.site.timezone, tuple(e.values()) if e else None, tuple(p.values()) if p else None, _oemag_stamp(),
-                db.get_meta("gridfees_table") is not None)
-
     @app.get("/api/economy", dependencies=[Depends(viewer)])
     async def economy():
-        """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite.
-        Das Ergebnis bleibt bis zu 2 Minuten gespeichert, solange sich keine Eingabe ändert (Wechsel der Unterpunkte)."""
-        from .economy import calculate
-        ems.recorder.flush()
-        stamp = await db.run(_eco_stamp)
-        hit = eco_cache.get("res")
-        if hit and hit[0] == stamp and time.monotonic() - hit[1] < 120:
-            res = dict(hit[2])
-        else:
-            res = await db.run(calculate, db, ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, time.time(),
-                               ems.gridfees, ems.prices.grid_part)
-            eco_cache["res"] = (stamp, time.monotonic(), res)
-            res = dict(res)
+        """Wirtschaftlichkeit: Investitionen, Amortisation, Rendite. „as_of“ = Zeitpunkt der Berechnung (siehe eco_cache)."""
+        await ems.recorder.save()
+        res = await ems.economy.get()
         res["currency"] = ems.cfg.prices.currency
         res["market"] = ems.market.status
         res["online"] = {"spot": ems.market.spot_status, "url": ems.market.url_status}
@@ -1364,7 +1337,7 @@ def create_app(ems: EmsApp) -> FastAPI:
     @app.get("/api/forecast/accuracy", dependencies=[Depends(viewer)])
     async def forecast_accuracy(days: int = Query(30, ge=1, le=400)):
         """Prognose (Vortag, kurzfristig, Modell) im Vergleich zur gemessenen PV-Erzeugung je Tag."""
-        return await ems.db.run(ems.forecast.accuracy, days)
+        return await ems.db.read(ems.forecast.accuracy, days)
 
     @app.post("/api/forecast/geocode", dependencies=[Depends(admin)])
     async def forecast_geocode(body: dict):
@@ -2150,8 +2123,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {**r, **_gridfee_view()}
 
     @app.get("/api/gridfees/months", dependencies=[Depends(viewer)])
-    def gridfees_months(months: int = Query(13, ge=1, le=60)):
-        ems.recorder.flush()
+    async def gridfees_months(months: int = Query(13, ge=1, le=60)):
+        await ems.recorder.save()
         tz = ZoneInfo(ems.cfg.site.timezone)
         today = datetime.now(tz).date()
         first = today.replace(day=1)
@@ -2159,7 +2132,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             first = (first - timedelta(days=1)).replace(day=1)
         q = ems.ctrl.quarter
         live = (q.month_peak_kw, q.month_peak_ts) if q.month_peak_kw else None
-        rows = ems.gridfees.months(first, today, live)
+        rows = await db.read(ems.gridfees.months, first, today, live)
         return {"months": list(reversed(rows)), "estimate": None}
 
     # ------------------------------------------------------------------ historische Daten importieren (Solar.web …)
@@ -2423,7 +2396,7 @@ def create_app(ems: EmsApp) -> FastAPI:
                           start: str | None = None, end: str | None = None):
         s, e = _range(start, end)
         klist = [k for k in keys.split(",") if k][:20]
-        res = await db.run(history, db, klist, s, e)
+        res = await db.read(history, db, klist, s, e)
         fine = ems.recorder.fine(klist, s, e) if e - s <= 12 * 3600 else None
         if fine is not None:
             # kurze Zeiträume: 30-s-Werte aus dem Speicher, davor (z. B. nach Neustart) 5-Minuten-Werte
@@ -2446,12 +2419,8 @@ def create_app(ems: EmsApp) -> FastAPI:
     def series_keys():
         """Verfügbare Verläufe mit Beschriftung (auch von gelöschten Geräten)."""
         names = db.series_names()
-        # Schlüssel über den Index von einem zum nächsten springen (DISTINCT läse die ganze Tabelle); neue Geräte
-        # stehen bis zum ersten abgeschlossenen Intervall nur im Arbeitsspeicher
-        keys = {r["key"] for r in db.query(
-            "WITH RECURSIVE k(key) AS (SELECT MIN(key) FROM series UNION ALL "
-            "SELECT (SELECT MIN(key) FROM series WHERE key > k.key) FROM k WHERE k.key IS NOT NULL) "
-            "SELECT key FROM k WHERE key IS NOT NULL")} | set(list(ems.recorder._acc))
+        # neue Geräte stehen bis zum ersten abgeschlossenen Intervall nur im Arbeitsspeicher
+        keys = set(db.keys("series")) | set(list(ems.recorder._acc))
         out = []
         for k in keys:
             if k.startswith("dev:"):
@@ -2648,7 +2617,7 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def db_export(series: bool = True):
         """Datenbank zur Analyse: komprimierte Kopie ohne Zugangsdaten (Passwörter, Sitzungen, Tokens, Schlüssel)."""
         from .dbexport import export
-        ems.recorder.flush()
+        await ems.recorder.save()
         fd, path = tempfile.mkstemp(suffix=".db.gz")
         os.close(fd)
         cfg = ems.cfg.model_dump(mode="json")
