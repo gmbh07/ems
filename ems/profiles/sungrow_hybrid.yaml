@@ -34,5 +34,5 @@ values:
   battery_discharge_wh: ((i13026_u32s) * 0.1) * 1000
   battery_charge_wh: ((i13040_u32s) * 0.1) * 1000
 params:
-  max_charge_power_w: {label: maxchargepower, type: int, help: Pflichtangabe.}
-  max_discharge_power_w: {label: maxdischargepower, type: int, help: Pflichtangabe.}
+  max_charge_power_w: {label: Max. Ladeleistung (W), type: int, required: true}
+  max_discharge_power_w: {label: Max. Entladeleistung (W), type: int, required: true}

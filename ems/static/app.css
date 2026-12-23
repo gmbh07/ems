@@ -92,6 +92,8 @@ h3 { font-size: .95rem; margin: 16px 0 8px; font-weight: 600; }
 /* Formulare */
 label.f { display: block; margin-bottom: 12px; }
 label.f > span { display: block; font-size: .85rem; color: var(--text-2); margin-bottom: 4px; }
+label.f .req { font-size: .72rem; color: var(--serious); margin-left: 4px; white-space: nowrap; }
+label.f.missing input { border-color: var(--warning); }
 label.f .help { display: block; font-size: .78rem; color: var(--text-2); margin-top: 3px; }
 input, select, textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; padding: 7px 10px; width: 100%; }
 input[type=checkbox] { width: auto; }

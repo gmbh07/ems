@@ -44,7 +44,7 @@ values:
   battery_discharge_wh: ((h518_u32s) * 0.1) * 1000
   battery_charge_wh: ((h516_u32s) * 0.1) * 1000
 params:
-  max_ac_power_w: {label: maxacpower, type: int, help: Pflichtangabe.}
+  max_ac_power_w: {label: Max. AC-Leistung (W), type: int, required: true}
 also:
 - vendor: Sunsynk
   name: 3p hybrid inverter

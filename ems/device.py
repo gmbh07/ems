@@ -6,6 +6,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from . import required
 from .assign import apply_points
 from .config import DeviceConfig
 from .drivers.base import Driver
@@ -151,6 +152,11 @@ class Device:
     def battery_mode_only(self) -> bool:
         """Speicher, der nur Betriebsarten kennt statt Leistungsvorgaben in Watt."""
         return self.can("battery_mode") and not self.can("battery_power")
+
+    @property
+    def missing(self) -> list[dict]:
+        """Pflichtangaben, ohne die die Regelung nicht freigegeben wird."""
+        return required.missing(self.cfg, self.driver, {**self.driver.last, **self.state.values})
 
     @property
     def max_charge(self) -> float:
@@ -374,6 +380,7 @@ class Device:
             "values_confirmed": self.cfg.values_confirmed,
             "control_active": self.cfg.control.active,
             "controllable": self.controllable,
+            "missing": self.missing,
             "online": self.state.online,
             "error": self.state.error,
             "last_update": self.state.last_update,

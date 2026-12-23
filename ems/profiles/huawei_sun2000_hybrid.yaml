@@ -65,5 +65,5 @@ values:
   battery_charge_wh: "((h37780_u32n) * 0.01) * 1000"
   battery_discharge_wh: "((h37782_u32n) * 0.01) * 1000"
 params:
-  max_charge_power_w: {label: maxchargepower, type: int, help: Pflichtangabe.}
-  max_discharge_power_w: {label: maxdischargepower, type: int, help: Pflichtangabe.}
+  max_charge_power_w: {label: Max. Ladeleistung (W), type: int, required: true}
+  max_discharge_power_w: {label: Max. Entladeleistung (W), type: int, required: true}

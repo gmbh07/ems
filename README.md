@@ -479,6 +479,12 @@ Energiefluss und wird nicht geregelt – so lassen sich Werte und Verbindung in 
 1. **„In Energiefluss aufnehmen“** – die Werte zählen in Übersicht, Statistik und Regelung,
 2. **„Regelung freigeben“** – erst jetzt gibt das EMS dem Gerät etwas vor („Regelung sperren“ nimmt es sofort zurück).
 
+**Pflichtfelder:** Was die Regelung braucht und das Gerät nicht selbst meldet, ist beim Anlegen und Bearbeiten als
+„Pflichtfeld“ markiert: bei steuerbaren Speichern die max. Lade- und Entladeleistung, bei begrenzbaren Wechselrichtern die
+Nennleistung, bei Heizstäben die maximale Leistung sowie einzelne Optionen je Profil. Fehlt etwas, lässt sich das Gerät
+anlegen und lesen, die Regelung aber nicht freigeben. Geräte, deren Regelung schon freigegeben war, laufen weiter; unter
+Geräte erscheint ein Hinweis auf die fehlenden Angaben. Eigene Profile: `required: true` bei einem Eintrag unter `params`.
+
 Beim Ersetzen fehlen die Werte des alten Geräts im Energiefluss, bis das neue aufgenommen ist (z. B. Netzzähler).
 Bestehende Geräte, die Demo-Geräte und Geräte aus einer `config.yaml` beim ersten Start behalten ihre Einstellung.
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from . import assign
+from . import assign, required
 from .auth import Auth
 from .config import SETTINGS_SECTIONS, Config, DeviceConfig
 from .control.controller import Controller
@@ -367,6 +367,13 @@ class EmsApp:
 
     def validate_device(self, data: dict, dev_id: str) -> DeviceConfig:
         data = {k: v for k, v in data.items() if k not in ("id",)}
+        heater = data.get("heater")
+        if isinstance(heater, dict) and "max_power_w" in heater and not heater["max_power_w"]:
+            # leer = fehlt (Pflichtangabe), nicht Standardwert; bei Relaisstufen ergibt sie sich aus der Summe
+            try:
+                data["heater"] = {**heater, "max_power_w": sum(float(w) for w in heater.get("stages_w") or [])}
+            except (TypeError, ValueError):
+                raise ValueError("Leistungsstufen: bitte Zahlen in Watt eingeben")
         if not str(data.get("host") or "").strip():
             raise ValueError("Bitte IP-Adresse bzw. Hostnamen angeben")
         dc = DeviceConfig.model_validate({**data, "id": dev_id})
@@ -378,6 +385,8 @@ class EmsApp:
 
     async def add_device(self, data: dict, replace_id: str | None = None) -> str:
         dev_id = self.db.new_id()
+        # Heizstab: Ohne Angabe keine Leistung annehmen, sondern als fehlende Pflichtangabe führen
+        data = {**data, "heater": {"max_power_w": None, **(data.get("heater") or {})}}
         dc = self.validate_device(data, dev_id)
         dc.values_confirmed = False          # neues Gerät: Werte erst prüfen lassen
         # Jedes neue Gerät (auch ein Ersatzgerät) startet als „Nur Monitoring“ ohne Regelung – unabhängig von der
@@ -427,6 +436,7 @@ class EmsApp:
         if dc.driver != row["config"].get("driver"):
             dc.values_confirmed = False       # anderes Profil: Bestätigung gilt nicht mehr
             dc.points = {}                    # und die Datenpunkte heißen anders
+        self._check_required(dev_id, row["config"], dc)
         async with self.ctrl.lock:
             self.db.update_device(dev_id, dc.model_dump(exclude_none=True))
             rt = self._runtime(dev_id)
@@ -436,6 +446,36 @@ class EmsApp:
             else:
                 await self._remove_runtime(dev_id)
                 self._spawn(self.db.get_device(dev_id))
+
+    def _check_required(self, dev_id: str, old: dict, dc: DeviceConfig) -> None:
+        """Ohne Pflichtangaben keine Freigabe der Regelung. Schon freigegebene Geräte mit Lücken (z. B. aus früheren
+        Versionen) laufen weiter und lassen sich bearbeiten, solange keine weitere Angabe entfällt."""
+        if not dc.control.active:
+            return
+        rt = self._runtime(dev_id)
+        known = rt if rt and rt.cfg.driver == dc.driver else None       # gelesene Werte gelten nur für dasselbe Profil
+        values = {**known.driver.last, **known.state.values} if known else {}
+        caps = known.driver.capabilities if known else ()
+
+        def check(cfg):
+            return required.missing(cfg, create_driver(cfg, ConnectionPool(), self.profile_dirs), values, caps)
+        lack = check(dc)
+        if not lack:
+            return
+        had = None
+        try:
+            prev = DeviceConfig.model_validate({**old, "id": dev_id})
+            if prev.control.active:
+                had = {m["path"] for m in check(prev)} if prev.driver == dc.driver else set()
+        except (ValueError, FileNotFoundError):
+            prev = None
+        if had is None or any(m["path"] not in had for m in lack):
+            raise ValueError(f"Regelung nicht möglich – Pflichtangaben fehlen: {required.text(lack)}. "
+                             "Bitte unter Geräte → Bearbeiten eintragen oder die Regelung sperren.")
+        if prev.function == "monitor" and dc.function != "monitor":
+            dc.control.active = False         # bisher nur gelesen: im Energiefluss erst nach Ergänzung regeln
+            self.alerts.event("info", f"Regelung gesperrt: {dc.name or dev_id}",
+                              f"Pflichtangaben fehlen: {required.text(lack)}", dev_id, notify=False)
 
     async def set_device_control(self, dev_id: str, active: bool) -> None:
         """Regelung eines Geräts freigeben oder sperren (Messwerte laufen in beiden Fällen weiter)."""

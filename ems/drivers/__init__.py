@@ -41,13 +41,15 @@ SUNSPEC_VENDORS = [
 def _slug(text: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_")
 
+# Leistungsangaben, die SunSpec-Geräte selbst melden (Modelle 120 und 124); sie sind dann keine Pflichtangaben
+_SUPPLIES = ["rated_power", "max_charge_w", "max_discharge_w"]
 SUNSPEC_ENTRY = {
     "id": "sunspec", "name": "SunSpec (automatische Erkennung)", "vendor": "SunSpec",
     "kind": "inverter", "protocol": "modbus", "port": 502, "unit_id": 1, "verified": True,
     "source": "SunSpec-Standard",
     "hint": "Fronius, SolarEdge, SMA (Unit 126), Kostal (Port 1502, Unit 71), KACO, ABB/FIMER, "
             "Fronius Smart Meter (Unit 200)",
-    "params": {}, "phase_switch": False, "controls": ["pv_limit", "battery_power"],
+    "params": {}, "phase_switch": False, "controls": ["pv_limit", "battery_power"], "supplies": _SUPPLIES,
 }
 
 # Herstellerspezifische Einträge, die den SunSpec-Treiber mit passenden Voreinstellungen nutzen.
@@ -148,7 +150,7 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
             "id": name, "name": v["name"], "vendor": v["vendor"], "kind": v["kind"], "protocol": "sunspec",
             "port": v["port"], "unit_id": v["unit_id"], "verified": v.get("verified", True), "source": v.get("source", _FRONIUS_SRC),
             "hint": v["hint"], "params": v.get("params", {}), "phase_switch": False, "controls": v["controls"],
-            "group": v.get("group"),
+            "group": v.get("group"), "supplies": _SUPPLIES,
         })
     for vendor, unit, hint in SUNSPEC_VENDORS:
         out.append({**SUNSPEC_ENTRY, "id": f"sunspec@{_slug(vendor)}", "vendor": vendor, "protocol": "sunspec",
@@ -164,6 +166,7 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
             "hint": p.get("hint", ""), "params": p.get("params") or {},
             "phase_switch": bool(p.get("phase_switch", False)),
             "controls": sorted((p.get("controls") or {}).keys()), "group": p.get("group"),
+            "supplies": [k for k in _SUPPLIES if str((p.get("values") or {}).get(k, "0")).strip() != "0"],
         })
         # Baugleiche Geräte anderer Marken unter ihrer eigenen Marke anbieten
         base = out[-1]
@@ -178,7 +181,7 @@ def catalog(profile_dirs: list[str] | None = None) -> list[dict]:
             "port": h["port"], "unit_id": None, "verified": h["verified"], "source": h["source"],
             "hint": h.get("hint", ""), "params": h.get("params") or {},
             "phase_switch": h.get("phase_switch", False),
-            "controls": h.get("controls", []), "group": h.get("group"),
+            "controls": h.get("controls", []), "group": h.get("group"), "supplies": _SUPPLIES,
         })
     out.append(_ocpp_entry("ocpp", "OCPP", "OCPP-1.6J-Wallbox (alle Hersteller)"))
     for vendor, model in OCPP_WALLBOXES:

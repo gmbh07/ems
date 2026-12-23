@@ -519,9 +519,12 @@ function Field({ f, value, onChange }) {
   else if (type === "date") input = html`<input id=${id} type="date" value=${value ?? ""} onChange=${e => onChange(path, e.target.value || (o.nullable ? null : ""))} />`;
   else input = html`<input id=${id} type=${type === "pw" ? "password" : "text"} value=${value ?? ""} autocomplete="off" placeholder=${o.placeholder || ""}
     onInput=${e => onChange(path, e.target.value === "" && o.nullable ? null : e.target.value)} />`;
-  return html`<label class="f" for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}${o.info && html` <${InfoTip} text=${o.info} label=${`Erklärung: ${label}`} />`}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
+  return html`<label class=${`f${o.required && !(value > 0) ? " missing" : ""}`} for=${id}><span>${label}${o.unit ? ` (${o.unit})` : ""}${o.required && html` <span class="req">Pflichtfeld</span>`}${o.info && html` <${InfoTip} text=${o.info} label=${`Erklärung: ${label}`} />`}</span>${input}${o.help && html`<span class="help">${o.help}</span>`}</label>`;
 }
-const resolveHelp = (f, data) => typeof f[3]?.help === "function" ? [f[0], f[1], f[2], { ...f[3], help: f[3].help(data) }] : f;
+const FN_OPTS = ["help", "required"];      // Feldoptionen, die auch von den Eingaben abhängen dürfen
+const resolveHelp = (f, data) => FN_OPTS.some(k => typeof f[3]?.[k] === "function")
+  ? [f[0], f[1], f[2], { ...f[3], ...Object.fromEntries(FN_OPTS.filter(k => typeof f[3][k] === "function").map(k => [k, f[3][k](data)])) }] : f;
+const missingFields = (fields, data) => fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => resolveHelp(f, data)).filter(f => f[3]?.required && !(get(data, f[0]) > 0));
 const Fields = ({ fields, data, onChange }) => html`<div class="fields">${fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => html`<${Field} key=${f[0]} f=${resolveHelp(f, data)} value=${get(data, f[0])} onChange=${onChange} />`)}</div>`;
 
 const SETTINGS = {
@@ -1749,7 +1752,11 @@ function Devices({ user }) {
           ? html`<div class="row small" style="margin-top:8px;justify-content:space-between"><span class="badge"><i class="dot good"></i>Regelung aktiv</span>
               ${admin && html`<button class="small" onClick=${() => setControl(d, false)}>Regelung sperren</button>`}</div>`
           : html`<div class="alert warn small" style="margin-top:8px">Regelung nicht freigegeben – das EMS liest nur die Messwerte und gibt diesem Gerät nichts vor.
-              ${admin && html`<div class="row" style="margin-top:6px"><button class="small primary" onClick=${() => setControl(d, true)}>Regelung freigeben</button></div>`}</div>`)}
+              ${live.missing?.length > 0 && html`<div style="margin-top:6px"><strong>Pflichtangaben fehlen:</strong> ${live.missing.map(m => m.label).join(", ")}.</div>`}
+              ${admin && html`<div class="row" style="margin-top:6px">${live.missing?.length > 0 && html`<button class="small primary" onClick=${() => setEdit({ mode: "edit", dev: d })}>Angaben eintragen</button>`}
+                <button class=${`small ${live.missing?.length ? "" : "primary"}`} disabled=${live.missing?.length > 0} title=${live.missing?.length ? "Zuerst die Pflichtangaben eintragen" : ""} onClick=${() => setControl(d, true)}>Regelung freigeben</button></div>`}</div>`)}
+        ${(d.config.function || "flow") !== "monitor" && live?.control_active && live.missing?.length > 0 && html`<div class="alert warn small" style="margin-top:8px">⚠ Pflichtangaben fehlen: ${live.missing.map(m => m.label).join(", ")}.
+              ${admin && html`<div class="row" style="margin-top:6px"><button class="small" onClick=${() => setEdit({ mode: "edit", dev: d })}>Angaben eintragen</button></div>`}</div>`}
         ${live?.online && html`<dl class="kv" style="margin:10px 0">${Object.entries(live.values).filter(([k, v]) => v != null && !BATT_DETAIL.includes(k)).slice(0, 8).map(([k, v]) => html`<dt>${d.config.sensors?.[k]?.label || METRIC[k] || k}</dt><dd>${fmtMetric(k, v, undefined, d.kind)}</dd>`)}</dl>`}
         ${live?.online && BATT_DETAIL.some(k => live.values[k] != null) && html`<details class="small"><summary>Speicher (Batterie / BMS)</summary><dl class="kv" style="margin:6px 0 10px">
           ${BATT_DETAIL.filter(k => live.values[k] != null).map(k => html`<dt>${METRIC[k].replace(/^Speicher /, "")}</dt><dd>${fmtMetric(k, live.values[k], undefined, d.kind)}</dd>`)}</dl></details>`}
@@ -1803,7 +1810,7 @@ const variants = (entry, catalog) => entry ? [entry, ...(entry.alternatives || [
 const paramDefaults = (e) => Object.fromEntries(Object.entries(e?.params || {}).filter(([, p]) => p.type === "bool" && p.default === true).map(([k]) => [k, true]));
 const kindDefaults = (kind) => ({ wallbox: { loadpoint: { mode: "pv" } }, heater: { heater: { mode: "pv" } }, heatpump: { heatpump: { mode: "pv" } }, switch: { switch: { mode: "manual" } }, meter: { meter: { role: "sub" } } }[kind] || {});
 
-function deviceFields(kind, entry, devices, selfId) {
+function deviceFields(kind, entry, devices, selfId, missing) {
   const meters = devices.filter(d => d.kind === "meter" && d.id !== selfId).map(d => [d.id, d.name]);
   const parent = ["parent_meter", "Hängt hinter Zähler", "sel", { options: meters, nullable: true, help: "für Lastmanagement und Teilbereichs-Auswertung" }];
   const proto = entry?.protocol || "modbus";
@@ -1818,16 +1825,22 @@ function deviceFields(kind, entry, devices, selfId) {
     host,
     ...(proto !== "ocpp" ? [["port", "Port", "num", { placeholder: String(entry?.port || "") }]] : []),
     ...(modbus ? [["unit_id", "Modbus Unit-ID", "num", { placeholder: String(entry?.unit_id ?? 1) }]] : []),
-    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "bool" ? "bool" : p.type === "password" ? "pw" : p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help, dflt: p.default }]),
+    ...Object.entries(entry?.params || {}).map(([k, p]) => [`options.${k}`, p.label || k, p.type === "bool" ? "bool" : p.type === "password" ? "pw" : p.type === "int" || p.type === "float" || typeof p.default === "number" ? "num" : "text", { placeholder: String(p.default ?? ""), help: p.help, dflt: p.default, required: !!p.required }]),
   ];
+  // Pflichtangaben: was die Regelung braucht und das Gerät nicht selbst meldet (gleiche Regeln wie ems/required.py)
+  const ctl = entry?.controls || [], own = entry?.supplies || [], lacks = (missing || []).map(m => m.path);
+  const batt = ctl.some(c => c === "battery_power" || c === "battery_mode");
+  const reqBatt = (key) => (d) => lacks.includes(`battery.${key}`) || (batt && !own.includes(key) && d.control?.battery !== false);
+  const reqRated = (d) => (lacks.includes("rated_power_w") || (ctl.includes("pv_limit") && !own.includes("rated_power"))) && d.control?.pv_limit !== false && !(d.max_power_w > 0);
+  const rated = ["rated_power_w", ctl.includes("pv_limit") && !own.includes("rated_power") ? "Nennleistung" : "Nennleistung überschreiben", "num", { unit: "W", required: reqRated }];
   const by = {
-    inverter: [["rated_power_w", "Nennleistung überschreiben", "num", { unit: "W" }], ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
-      ["control.pv_limit", "EMS darf die Leistung begrenzen", "bool"], parent],
-    hybrid: [["rated_power_w", "Nennleistung überschreiben", "num", { unit: "W" }], ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
-      ["control.pv_limit", "EMS darf die PV-Leistung begrenzen", "bool"], ["control.battery", "EMS darf den Speicher steuern", "bool"],
+    inverter: [rated, ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
+      ["control.pv_limit", "EMS darf die Leistung begrenzen", "bool", { dflt: true }], parent],
+    hybrid: [rated, ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
+      ["control.pv_limit", "EMS darf die PV-Leistung begrenzen", "bool", { dflt: true }], ["control.battery", "EMS darf den Speicher steuern", "bool", { dflt: true }],
       ["battery.min_soc", "Speicher nicht entladen unter", "num", { unit: "%" }], ["battery.max_soc", "Speicher nicht laden über", "num", { unit: "%" }],
-      ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W" }],
-      ["battery.max_discharge_w", "Max. Entladeleistung", "num", { unit: "W" }]],
+      ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W", required: reqBatt("max_charge_w"), help: own.includes("max_charge_w") ? "leer = Wert des Geräts bzw. Profils" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }],
+      ["battery.max_discharge_w", "Max. Entladeleistung", "num", { unit: "W", required: reqBatt("max_discharge_w"), help: own.includes("max_discharge_w") ? "leer = Wert des Geräts bzw. Profils" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }]],
     ems: [["grid_meter", "Netzleistung dieses Geräts als Netzanschlusspunkt verwenden", "bool", { help: "nur, wenn kein eigener Netzzähler im EMS eingebunden ist" }],
       ["battery.capacity_wh", "Speicherkapazität gesamt", "num", { unit: "Wh", help: "für die PV-Prognose und die Speicherplanung" }],
       ["battery.min_soc", "Speicher-Mindest-SOC", "num", { unit: "%" }], ["battery.max_soc", "Speicher-Höchst-SOC", "num", { unit: "%" }]],
@@ -1844,7 +1857,7 @@ function deviceFields(kind, entry, devices, selfId) {
       ["loadpoint.enable_threshold_w", "Zusätzlicher Überschuss zum Starten", "num", { unit: "W" }], ["loadpoint.disable_threshold_w", "Erlaubter Netzbezug vor Stopp", "num", { unit: "W" }],
       ["loadpoint.enable_delay_s", "Startverzögerung", "num", { unit: "s" }], ["loadpoint.disable_delay_s", "Stoppverzögerung", "num", { unit: "s" }], parent],
     heater: [["heater.mode", "Betriebsart", "sel", { options: [["off", "Aus"], ["pv", "PV – nur Überschuss"], ["on", "Ein – volle Leistung"]] }],
-      ["heater.max_power_w", "Maximale Leistung", "num", { unit: "W" }], ["heater.min_power_w", "Mindestleistung (stufenlos)", "num", { unit: "W" }],
+      ["heater.max_power_w", "Maximale Leistung", "num", { unit: "W", required: d => !(d.heater?.stages_w || []).length, help: "Leistung des Heizstabs; leer nur bei Relaisstufen (dann deren Summe)" }], ["heater.min_power_w", "Mindestleistung (stufenlos)", "num", { unit: "W" }],
       ["heater.stages_w", "Leistungsstufen (Relais)", "list", { placeholder: "z. B. 1000, 1000, 1000", help: "nur für Relais-Heizstäbe; leer = stufenlos" }],
       ["heater.export_offset_w", "Regel-Offset (Mindesteinspeisung)", "num", { unit: "W", placeholder: "0", help: "z. B. 1000: so viel Überschuss geht weiter ins Netz, der Heizstab nimmt nur den Rest (erst ab „Speicher zuerst laden bis SOC“)" }],
       ["heater.deadband_w", "Totband", "num", { unit: "W", placeholder: "20", help: "Unempfindlichkeit: eine neue Leistungsvorgabe wird erst gesendet, wenn sie um mehr als diesen Wert von der letzten abweicht. Kleiner = feiner, aber unruhiger", show: d => !(d.heater?.stages_w || []).length }],
@@ -1916,7 +1929,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
       toast(editing ? "Gespeichert" : mode === "replace" ? "Gerät ersetzt – vorerst nur Monitoring" : "Gerät hinzugefügt – vorerst nur Monitoring"); onSaved();
     } catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
-  const allFields = kind && deviceFields(kind, entry, devices, dev?.id);
+  const allFields = kind && deviceFields(kind, entry, devices, dev?.id, editing ? dev?.live?.missing : null);
   // Neue Geräte starten immer als „Nur Monitoring“ ohne Regelung – Funktion und Freigabe erst nach dem Anlegen
   const later = ["function", "flow_pv", "flow_battery", "pv_excludes", "control.active"];
   // Beim Bearbeiten stehen Funktion, Einbauort und Datenpunkte gesammelt unter Geräte → Zuordnung
@@ -1924,6 +1937,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
   const fields = !allFields ? allFields : editing ? { ...allFields, specific: allFields.specific.filter(f => !moved.includes(f[0])) } : { ...allFields, specific: allFields.specific.filter(f => !later.includes(f[0])), extra: allFields.extra.filter(f => !later.includes(f[0])) };
   const title = editing ? `${dev.name} bearbeiten` : mode === "replace" ? `${dev.name} ersetzen` : "Gerät hinzufügen";
   const onField = (p, v) => setCfg(c => set(c, p, v));
+  const lack = fields ? missingFields([...fields.common, ...fields.specific], cfg) : [];
   const values = test?.values || dev?.live?.values || {};
   const raw = dev?.live?.raw || {};
   const rawMeta = dev?.live?.raw_meta || {};
@@ -1948,6 +1962,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
       <${Fields} fields=${fields.common} data=${cfg} onChange=${onField} />
       ${editing && html`<div class="alert small">Funktion im Energiefluss, Einbauort und Datenpunkte: <a href="#/assign" onClick=${onClose}>Geräte → Zuordnung</a></div>`}
       ${fields.specific.length > 0 && html`<h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />`}
+      ${lack.length > 0 && html`<div class="alert warn small" role="status"><strong>Pflichtangaben fehlen:</strong> ${lack.map(f => f[1]).join(", ")}. ${editing ? "" : "Das Gerät lässt sich anlegen und lesen. "}Die Regelung lässt sich erst freigeben, wenn sie eingetragen sind.</div>`}
       <details><summary class="muted">Erweitert</summary><div style="margin-top:12px"><${Fields} fields=${fields.extra} data=${cfg} onChange=${onField} /></div></details>
       <div>${compat && html`<${CompatResult} res=${compat} catalog=${catalog} onSwitch=${(id) => { const { port, unit_id } = cfg; switchVariant(id); setCfg(c => ({ ...c, port, unit_id })); }} />`}</div>
       ${test && html`<div class=${`alert ${test.ok ? "" : "err"}`} style="margin-top:12px">${test.ok ? html`<strong>✓ Verbindung erfolgreich</strong> – ${test.vendor} ${test.model}` : html`<strong>Keine Verbindung:</strong> ${test.error}`}</div>`}

@@ -23,9 +23,9 @@ values:
   battery_discharge_wh: ((h33002_u32) * 0.01) * 1000
   battery_capacity_kwh: capacity_kwh
 params:
-  capacity_kwh: {label: capacity, type: float, help: 'Venus A 2.12 kWh, Venus D 2.56 kWh je Basisgerät und je Erweiterung Pflichtangabe.'}
-  max_charge_power_w: {label: maxchargepower, type: int, help: 'Für erzwungenes Laden des Speichers. Venus A 1200 W, Venus D 2200 W Pflichtangabe.'}
-  max_discharge_power_w: {label: maxdischargepower, type: int, help: Pflichtangabe.}
+  capacity_kwh: {label: Kapazität (kWh), type: float, help: 'Venus A 2.12 kWh, Venus D 2.56 kWh je Basisgerät und je Erweiterung.'}
+  max_charge_power_w: {label: Max. Ladeleistung (W), type: int, required: true, help: 'Für erzwungenes Laden des Speichers. Venus A 1200 W, Venus D 2200 W.'}
+  max_discharge_power_w: {label: Max. Entladeleistung (W), type: int, required: true}
 also:
 - vendor: Marstek
   name: Venus D

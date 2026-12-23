@@ -50,7 +50,7 @@ values:
   battery_charge_wh: ((h60166_u64) * 0.01) * 1000
   battery_capacity_kwh: (h60031_u32) * 0.001
 params:
-  max_ac_power_w: {label: maxacpower, type: int, help: Pflichtangabe.}
+  max_ac_power_w: {label: Max. AC-Leistung (W), type: int, required: true}
 controls:
   battery_mode:
     write:
