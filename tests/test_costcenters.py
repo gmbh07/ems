@@ -51,6 +51,7 @@ def test_feed_in_tariff_of_the_month_and_grid_share(db):
     base, r, cr = calc(db, cfg(on=False)), calc(db, cfg()), calc(db, cfg(credit=True))
     c = r["cost_centers"][0]
     june, may = c["months"]
+    assert c["devices"][0]["years"] == {"2026": 9.0} and c["devices"][0]["kwh"] == 9.0
     assert (may["month"], may["pv_kwh"], may["feed_ct"], may["pv_eur"], may["grid_kwh"]) == ("2026-05", 4, 6, 0.24, 0)
     # Juni: 20 % des Verbrauchs aus dem Netz, keine Einspeisung → Tarif zur Monatsmitte
     assert (june["pv_kwh"], june["grid_kwh"], june["pv_eur"], june["grid_eur"], june["total_eur"]) == (4, 1, 0.4, 0.3, 0.7)

@@ -130,8 +130,12 @@ def calculate(db, centers, price, tz_name: str, start: float, now: float, gf_mon
         months: dict[str, dict] = {}
         devices = []
         for sid in c.devices:
+            years: dict[str, float] = defaultdict(float)
+            for t, wh in use[sid].items():
+                years[str(local_day(t).year)] += wh / 1000
             devices.append({"series_id": sid, "name": names.get(sid, {}).get("name") or sid,
-                            "kwh": round(sum(use[sid].values()) / 1000, 1)})
+                            "kwh": round(sum(use[sid].values()) / 1000, 1),
+                            "years": {y: round(v, 1) for y, v in sorted(years.items())}})
             for t, wh in use[sid].items():
                 d = local_day(t)
                 k = d.strftime("%Y-%m")

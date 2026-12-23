@@ -4509,20 +4509,21 @@ function CostCenterEditor({ list, devices, saved, onChange }) {
 }
 
 function CostCenterCard({ c, cur }) {
-  const [year, setYear] = useState("");
-  const years = [...new Set(c.months.map(m => m.month.slice(0, 4)))];
+  const now = String(new Date().getFullYear());
+  const [year, setYear] = useState(now);                      // immer mit dem laufenden Jahr beginnen
+  const years = [...new Set([now, ...c.months.map(m => m.month.slice(0, 4))])].sort().reverse();
   const ms = c.months.filter(m => !year || m.month.startsWith(year));
   const t = (k) => ms.reduce((a, m) => a + m[k], 0);
   const kwh = (v) => `${nf1.format(v)} kWh`;
   return html`<div class="card"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><h2 style="margin:0">${c.name}</h2>
-      ${years.length > 1 && html`<label>Zeitraum <select style="width:auto" value=${year} onChange=${e => setYear(e.target.value)}><option value="">alle Monate</option>${years.map(y => html`<option value=${y}>${y}</option>`)}</select></label>`}</div>
-    <p class="muted small">${c.devices.length ? c.devices.map(d => `${d.name}: ${kwh(d.kwh)}`).join(" · ") : "Noch kein Gerät zugeordnet."}</p>
-    ${!ms.length ? html`<p class="muted">Noch kein Verbrauch seit der ersten Investition. Ältere Werte (z. B. Zählerstände aus Loxone) unter <a href="#/energy-import">Energie → Datenimport</a> dem Gerät zuordnen.</p>` : html`
+      ${c.months.length > 0 && html`<label>Zeitraum <select style="width:auto" value=${year} onChange=${e => setYear(e.target.value)}><option value="">alle Monate</option>${years.map(y => html`<option value=${y}>${y}</option>`)}</select></label>`}</div>
+    <p class="muted small">${c.devices.length ? c.devices.map(d => `${d.name}: ${kwh(year ? d.years?.[year] || 0 : d.kwh)}`).join(" · ") : "Noch kein Gerät zugeordnet."}</p>
+    ${c.months.length > 0 && !ms.length ? html`<p class="muted">Kein Verbrauch im Jahr ${year}.</p>` : !ms.length ? html`<p class="muted">Noch kein Verbrauch seit der ersten Investition. Ältere Werte (z. B. Zählerstände aus Loxone) unter <a href="#/energy-import">Energie → Datenimport</a> dem Gerät zuordnen.</p>` : html`
     <div class="tiles" style="margin:10px 0">
       <div class="tile"><div class="label">Kosten</div><div class="value">${money(t("total_eur"), cur)}</div><div class="sub">${kwh(t("kwh"))}</div></div>
       <div class="tile"><div class="label">aus PV</div><div class="value">${money(t("pv_eur"), cur)}</div><div class="sub">${kwh(t("pv_kwh"))} zum Einspeisetarif</div></div>
       <div class="tile"><div class="label">aus dem Netz</div><div class="value">${money(t("grid_eur"), cur)}</div><div class="sub">${kwh(t("grid_kwh"))} zum Bezugspreis</div></div>
-      <div class="tile"><div class="label">Änderung am Vorteil</div><div class="value">${money(t("effect_eur"), cur)}</div><div class="sub">${c.credit ? "PV-Anteil zählt nur zum Einspeisetarif" : "PV-Anteil zählt nicht als Ersparnis"}</div></div>
+      <div class="tile"><div class="label">Änderung am Vorteil <${InfoTip} label="Erklärung: Änderung am Vorteil" text=${`Keine zusätzlichen Kosten, sondern eine Korrektur in der Amortisation. Ohne Kostenstelle zählt jede selbst verbrauchte kWh als Ersparnis zum vollen Bezugspreis. ${c.credit ? "Mit Kostenstelle zählt der PV-Anteil nur zum Einspeisetarif. Die Änderung ist PV-Anteil × (Einspeisetarif − Bezugspreis)." : "Mit Kostenstelle zählt der PV-Anteil gar nicht. Die Änderung ist PV-Anteil × Bezugspreis, abgezogen."}`} /></div><div class="value">${money(t("effect_eur"), cur)}</div><div class="sub">${c.credit ? "PV-Anteil zählt nur zum Einspeisetarif" : "PV-Anteil zählt nicht als Ersparnis"}</div></div>
     </div>
     <div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Monat</th><th class="r">Verbrauch</th><th class="r">aus PV</th><th class="r">Einspeisetarif</th><th class="r">Kosten PV</th><th class="r">aus dem Netz</th><th class="r">Kosten Netz</th><th class="r">Kosten gesamt</th></tr></thead><tbody>
       ${ms.map(m => html`<tr><td>${monthLabel(m.month)}${m.estimated_kwh > 0 ? html` <span class="muted" title=${`${kwh(m.estimated_kwh)} mit geschätztem Netzanteil`}>*</span>` : ""}</td><td class="r">${kwh(m.kwh)}</td><td class="r">${kwh(m.pv_kwh)}</td><td class="r">${nf2.format(m.feed_ct)} ct</td><td class="r">${money(m.pv_eur, cur)}</td><td class="r">${kwh(m.grid_kwh)}</td><td class="r">${money(m.grid_eur, cur)}</td><th class="r">${money(m.total_eur, cur)}</th></tr>`)}
