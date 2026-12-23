@@ -558,7 +558,7 @@ erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
 - **Kostenstellen:** Unter *Wirtschaftlichkeit → Kostenstellen* frei benannte Kategorien (z. B. Heizung) anlegen und
   Geräte zuordnen. Ihr Verbrauch zählt nicht mehr als Ersparnis zum Strompreis, sondern steht je Monat als Kosten da:
   PV-Anteil zum Einspeisetarif des Monats, Netzanteil zum Bezugspreis der Stunde. Der Netzanteil ist der Anteil des
-  Netzbezugs am Verbrauch der Stunde. Wahlweise wird der PV-Anteil der Anlage zum Einspeisetarif gutgeschrieben. Ältere
+  Netzbezugs am Verbrauch der Stunde. Der PV-Anteil wird der Anlage zum Einspeisetarif gutgeschrieben (Standard, je Kostenstelle abschaltbar). Ältere
   Verbrauchswerte eines Geräts (Energie, Leistung oder Zählerstand, z. B. CSV aus der Loxone-App) lassen sich unter
   *Energie → Datenimport* dem Gerät zuordnen.
 - **Tarife mit Zeitraum (von – bis):** Für Einspeisung und Bezug beliebig viele Tarife, jeder mit Zeitraum und

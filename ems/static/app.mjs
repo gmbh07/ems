@@ -4366,7 +4366,7 @@ function Economy({ user }) {
       <div class="tile"><div class="label">Vorteil je Jahr</div><div class="value">${eur0(e.annual_benefit, cur)}</div><div class="sub">${e.annual_basis || "keine Prognose"}${e.annual_net != null ? ` · nach laufenden Kosten ${money(e.annual_net, cur)}` : ""}</div></div>
       <div class="tile"><div class="label">Rendite p. a.</div><div class="value">${e.roi_pct != null ? `${nf1.format(e.roi_pct)} %` : "–"}</div><div class="sub">Jahresvorteil ÷ Investition${e.irr_pct != null ? ` · interner Zinsfuß ${nf1.format(e.irr_pct)} %` : ""}</div></div>
       <div class="tile"><div class="label">Ergebnis am Ende</div><div class="value">${eur0(e.profit_end, cur)}</div><div class="sub">bis ${fmtDate(e.end)} (Vorteil − Kosten − Investition)</div></div>
-      ${e.cost_centers?.length > 0 && html`<div class="tile"><div class="label">Kostenstellen bis heute</div><div class="value">${eur0(e.cost_centers.reduce((a, c) => a + c.total_eur, 0), cur)}</div><div class="sub">${e.cost_centers.map(c => `${c.name} ${nf0.format(c.kwh)} kWh`).join(" · ")} – zählt nicht als Ersparnis, <a href="#/economy-costs">Details</a></div></div>`}
+      ${e.cost_centers?.length > 0 && html`<div class="tile"><div class="label">Kostenstellen bis heute</div><div class="value">${eur0(e.cost_centers.reduce((a, c) => a + c.total_eur, 0), cur)}</div><div class="sub">${e.cost_centers.map(c => `${c.name} ${nf0.format(c.kwh)} kWh`).join(" · ")} – zählt nicht als Ersparnis zum Strompreis, <a href="#/economy-costs">Details</a></div></div>`}
     </div>
     <p class="muted small">Stromtarif aktuell ${(() => { const t = e.tariffs, ip = t.import_parts;
       if (!ip) return `${nf2.format(t.import_now)} ct/kWh (${t.import_source})`;
@@ -4489,8 +4489,8 @@ function CostCenterEditor({ list, devices, saved, onChange }) {
         <td style=${top}><label class="check small"><input type="checkbox" checked=${!!c.credit} onChange=${e => upd(i, { credit: e.target.checked })} /><span>PV-Anteil der Anlage zum Einspeisetarif gutschreiben</span></label></td>
         <td class="r" style="white-space:nowrap;vertical-align:top"><${RowLockBtn} rl=${rl} row=${c} i=${i} /><button class="ghost small" title="Kostenstelle löschen" onClick=${() => { if (confirm(`Kostenstelle „${c.name}“ löschen? Der Verbrauch ihrer Geräte zählt dann wieder als Ersparnis. Wirksam erst nach „Speichern“.`)) { rl.reset(); onChange(list.filter((_, j) => j !== i)); } }}>✕</button></td></tr>`)}
     </tbody></table></div>
-    <div class="row" style="margin:8px 0"><button onClick=${() => onChange([...list, { name: list.length ? "" : "Heizung", devices: [], credit: false }])}>+ Kostenstelle</button></div>
-    <p class="muted small">Ohne Gutschrift zählt der PV-Anteil im Vorteil der Anlage gar nicht. Mit Gutschrift zählt er so, als hätte die Anlage ihn zum Einspeisetarif verkauft. Die Kosten der Kostenstelle sind in beiden Fällen gleich.</p>`;
+    <div class="row" style="margin:8px 0"><button onClick=${() => onChange([...list, { name: list.length ? "" : "Heizung", devices: [], credit: true }])}>+ Kostenstelle</button></div>
+    <p class="muted small">Mit Gutschrift (Standard) zählt der PV-Anteil im Vorteil der Anlage so, als hätte sie ihn zum Einspeisetarif verkauft. Ohne Gutschrift zählt er gar nicht. Die Kosten der Kostenstelle sind in beiden Fällen gleich.</p>`;
 }
 
 function CostCenterCard({ c, cur }) {

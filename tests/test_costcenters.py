@@ -116,7 +116,7 @@ def test_grid_fees_outside_of_the_price(db):
 
 def test_config_rejects_double_use():
     a = CostCenter(name=" Heizung ", devices=["a", "a"])
-    assert a.name == "Heizung" and a.devices == ["a"]
+    assert a.name == "Heizung" and a.devices == ["a"] and a.credit
     with pytest.raises(ValueError, match="nur einer Kostenstelle"):
         EconomyConfig(cost_centers=[a, CostCenter(name="Auto", devices=["a"])])
     with pytest.raises(ValueError, match="eigenen Namen"):

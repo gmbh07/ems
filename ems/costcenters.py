@@ -4,7 +4,7 @@ Ohne Kostenstelle zählt jede selbst genutzte kWh als vermiedener Netzbezug zum 
 der nur Überschuss verheizt, wäre der Vorteil damit zu hoch: Ohne ihn wäre die Energie eingespeist worden.
 
 * PV-Anteil (auch über den Speicher): Kosten der Kostenstelle = kWh × Einspeisetarif des Monats. Im Vorteil der Anlage
-  zählt er nicht – oder, mit „credit“, zum Einspeisetarif.
+  zählt er mit „credit“ (Standard) zum Einspeisetarif, sonst gar nicht.
 * Netzanteil: Kosten = kWh × Bezugspreis der Stunde. Im Vorteil hebt er sich auf (mit und ohne Anlage gleich teuer).
 
 Der Netzanteil je Stunde ist der Anteil des Netzbezugs am gesamten Verbrauch dieser Stunde. Ist der Geräteverbrauch

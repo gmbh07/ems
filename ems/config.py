@@ -781,7 +781,7 @@ class CostCenter(BaseModel):
     name: str = Field(..., min_length=1, max_length=60)
     devices: list[str] = Field(default_factory=list)        # series_id der Geräte
     # PV-Anteil der Anlage zum Einspeisetarif gutschreiben (als hätte sie ihn eingespeist); sonst zählt er gar nicht
-    credit: bool = False
+    credit: bool = True
 
     @field_validator("name", mode="before")
     @classmethod
