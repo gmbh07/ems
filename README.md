@@ -96,6 +96,8 @@ Vor dem Freischalten der Steuerung deshalb mit der aktuellen Modbus-Dokumentatio
 Der **Fronius Ohmpilot** wird wie in einer von Anwendern erprobten Loxone-Konfiguration angesteuert: Leistungsvorgabe
 in Register 40599 (int32, W) plus aktuelle Unixzeit in 40399 (uint64), beides per FC16 und alle 5 s wiederholt.
 Vom Hersteller ist das nicht dokumentiert. Eine parallele Ohmpilot-Regelung durch den Fronius-WR muss aus sein.
+Die Gerätesuche prüft seine Kennung zuerst und meldet ihn, wenn sein Netz angehakt ist, er eingeschaltet ist und Port 502
+erreichbar ist. Erscheint er trotzdem nicht: „Manuell aus Liste wählen“ → Fronius Ohmpilot, Unit-ID 1.
 
 ### Verbindungsarten
 

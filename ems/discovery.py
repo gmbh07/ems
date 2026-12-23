@@ -20,7 +20,7 @@ import httpx
 
 from . import expr
 from .drivers.profile_driver import list_profiles
-from .modbus import REG_COUNT, ModbusConnection, decode, decode_str
+from .modbus import REG_COUNT, ModbusConnection, ModbusUnreachable, decode, decode_str
 
 log = logging.getLogger(__name__)
 
@@ -258,6 +258,13 @@ class Discovery:
                 self.progress = 0.5 * done / total
 
             await asyncio.gather(*(probe(h, p) for h in hosts for p in ports))
+            # Geräte im WLAN oder im Ruhezustand (z. B. Ohmpilot) antworten auf die erste Anfrage oft zu spät
+            async def again(h):
+                async with sem:
+                    if await _port_open(h, 502, 2.5):
+                        open_ports.setdefault(h, []).append(502)
+
+            await asyncio.gather(*(again(h) for h in hosts if 502 not in open_ports.get(h, [])))
             hosts_open = sorted(open_ports, key=lambda h: ipaddress.ip_address(h))
             sem2 = asyncio.Semaphore(16)
             n = 0
@@ -310,6 +317,16 @@ class Discovery:
         own = conn is None
         conn = conn or ModbusConnection(host, port, timeout=1.5)
         try:
+            # Zuerst Geräte mit eindeutiger Kennung, die Anfragen an fremde Unit-IDs nicht beantworten: Die SunSpec-Suche
+            # liefe dort nur in Zeitüberschreitungen, und mit einer einzigen erlaubten Verbindung ginge das Gerät verloren
+            for pid, prof in list_profiles(self.profile_dirs).items():
+                for probe in prof.get("discovery") or []:
+                    if not probe.get("first") or (own and int(probe.get("port", 502)) != port):
+                        continue
+                    for unit in probe.get("unit_ids", [1]):
+                        if await self._profile_probe(conn, unit, probe, tries=3):
+                            self._add(host, port, unit, pid, prof.get("name", pid), prof.get("kind"), prof.get("vendor", ""))
+                            return
             fronius = False
             for unit in SUNSPEC_UNITS:
                 hit = await self._sunspec(conn, unit)
@@ -422,14 +439,21 @@ class Discovery:
                 and 0 < e_imp < 2_000_000_000)
 
     @staticmethod
-    async def _profile_probe(conn: ModbusConnection, unit: int, probe: dict) -> bool:
+    async def _profile_probe(conn: ModbusConnection, unit: int, probe: dict, tries: int = 1) -> bool:
+        """tries: weitere Versuche, wenn das Gerät gar nicht antwortet (eine Fehlerantwort gilt sofort)."""
         rd = probe["read"]
         dtype = rd.get("type", "u16")
         count = int(rd.get("count", 1)) if dtype == "str" else REG_COUNT[dtype]
-        try:
-            regs = await conn.read(int(rd["addr"]), count, unit, rd.get("fc", "holding"))
-        except Exception:
-            return False
+        for left in range(tries - 1, -1, -1):
+            try:
+                regs = await conn.read(int(rd["addr"]), count, unit, rd.get("fc", "holding"))
+                break
+            except ModbusUnreachable:
+                if not left:
+                    return False
+                await asyncio.sleep(1.0)
+            except Exception:
+                return False
         value = decode_str(regs) if dtype == "str" else decode(regs, dtype, rd.get("word_order", "big"))
         if value is None:
             return False

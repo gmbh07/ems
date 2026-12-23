@@ -38,4 +38,5 @@ controls:
       - {addr: 40599, type: i32, value: 0, fc: 16}
     refresh_s: 5
 discovery:
-  - {port: 502, unit_ids: [1], read: {addr: 40009, type: str, count: 10}, match: "contains(value, 'ohmpilot')"}
+  # first: vor der SunSpec-Suche prüfen (eindeutige Kennung, keine Antwort auf fremde Unit-IDs)
+  - {first: true, port: 502, unit_ids: [1], read: {addr: 40009, type: str, count: 10}, match: "contains(value, 'ohmpilot')"}
