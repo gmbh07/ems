@@ -98,7 +98,14 @@ input[type=checkbox] { width: auto; }
 input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .check { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 0 16px; }
+/* Beschriftung, Feld und Hinweis je Reihe auf gleicher Höhe, auch wenn eine Beschriftung zweizeilig ist */
+@supports (grid-template-rows: subgrid) {
+  .fields > * { grid-row: span 3; }
+  .fields > label.f { display: grid; grid-template-rows: subgrid; }
+  .fields > label.f > span:first-child { align-self: end; }
+  .fields > .check { align-self: center; }
+}
 button, .btn { font: inherit; border: 1px solid var(--axis); background: var(--surface); color: var(--text); padding: 7px 14px; border-radius: 8px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 button:hover { background: var(--surface-2); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
@@ -216,7 +223,7 @@ input[type=color] { width: 46px; height: 30px; padding: 2px; border-radius: 6px;
 tr.hl td { background: color-mix(in srgb, var(--accent, #2563eb) 9%, transparent); }
 
 /* Regelung: Reiter der Unterseiten */
-.ctabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--border); margin: -4px 0 16px; scrollbar-width: thin; }
+.ctabs { display: flex; gap: 4px; overflow: auto hidden; border-bottom: 1px solid var(--border); margin: -4px 0 16px; scrollbar-width: thin; }
 .ctabs a { padding: 8px 12px; color: var(--text-2); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .ctabs a:hover { color: var(--text); }
 .ctabs a.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }

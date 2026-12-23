@@ -542,10 +542,10 @@ const SETTINGS = {
     ["control_interval_s", "Regelintervall", "num", { unit: "s" }],
   ] },
   pv_control: { title: "PV-Regelung", fields: [
-    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung (Netzanschluss)"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
+    ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
     ["fixed_limit_w", "Feste Gesamtgrenze", "num", { unit: "W", help: "für die Betriebsart „Feste Grenze“ und als Rückfallwert" }],
     ["failsafe_limit_w", "Grenze bei Ausfall des Netzzählers", "num", { unit: "W", help: "leer = Einspeisegrenze" }],
-    ["stop_action", "Beim Beenden des EMS", "sel", { options: [["release", "Wechselrichter freigeben"], ["failsafe", "sichere Grenze setzen (Einspeisegrenze als Erzeugungsgrenze)"]], help: "bei einer Einspeisebegrenzung laut Netzanschlusskonzept: sichere Grenze – zusammen mit Rückfallzeit 0 im Gerät bleibt sie auch ohne EMS bestehen", show: d => d.mode === "export_limit" }],
+    ["stop_action", "Beim Beenden des EMS", "sel", { options: [["release", "Wechselrichter freigeben"], ["failsafe", "sichere Grenze setzen"]], help: "sichere Grenze = Einspeisegrenze als Erzeugungsgrenze. Bei einer Einspeisebegrenzung laut Netzanschlusskonzept: sichere Grenze – zusammen mit Rückfallzeit 0 im Gerät bleibt sie auch ohne EMS bestehen", show: d => d.mode === "export_limit" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
     ["ramp_up_w", "Max. Anstieg je Zyklus für Speicher", "num", { unit: "W" }],
     ["deadband_w", "Totband", "num", { unit: "W" }],
@@ -823,14 +823,14 @@ function SettingsCard({ section, data, onSaved, children, extra, top, confirmSav
     ${extra && extra(d, setD)}</${RowLockCtx.Provider}>
     <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
       ${dirty && html`<button class="ghost" onClick=${discard}>Verwerfen</button>`}${children}</div></div>`;
-  return html`<div class=${`card${locked ? " is-locked" : ""}`}><h2>${title || SETTINGS[section].title}</h2>
+  const long = !locked && dirty && f.length > 6;        // lange Karte: Speichern auch unten
+  return html`<div class=${`card${locked ? " is-locked" : ""}`}><${BlockHead} title=${title || SETTINGS[section].title} locked=${locked} setLocked=${setLocked} dirty=${dirty} busy=${busy} onSave=${save} onDiscard=${discard} />
     <${LockBox} locked=${locked}>
     ${top && top(d, setD)}
     ${f.length > 0 && html`<${Fields} fields=${f} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />`}
     ${extra && extra(d, setD)}
     </${LockBox}>
-    <div class="row">${locked ? html`<${UnlockBtn} onClick=${() => setLocked(false)} />` : html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
-      ${dirty ? html`<button class="ghost" onClick=${discard}>Verwerfen</button>` : html`<${LockBtn} onClick=${() => setLocked(true)} />`}`}${children}</div></div>`;
+    ${(long || children) && html`<div class="row">${long && html`<button class="primary" disabled=${busy} onClick=${save}>Speichern</button><button class="ghost" onClick=${discard}>Verwerfen</button>`}${children}</div>`}</div>`;
 }
 
 // ---------------------------------------------------------------- Hinweise mit „Gelesen und bestätigt“ und Meldungsarchiv
