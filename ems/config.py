@@ -216,6 +216,23 @@ class BatteryControlConfig(BaseModel):
     grid_charge_power_w: float = 3000.0
 
 
+class PeakConfig(BaseModel):
+    """Vorlage „Netzspitze 2027“: Netzbezug im Viertelstundenmittel begrenzen, Speicherreserve für Spitzen halten und
+    langsam aus dem Netz nachladen (höchstens Grenze − Verbrauch)."""
+    enabled: bool = False
+    limit_w: float = Field(2000.0, ge=500, le=1_000_000)
+    reserve_soc: float = Field(15.0, ge=1, le=100)     # darunter deckt der Speicher nur noch Spitzen über der Grenze
+    recharge_soc: float = Field(12.0, ge=0, le=100)    # ab hier aus dem Netz nachladen, bis reserve_soc erreicht ist
+    floor_soc: float = Field(10.0, ge=0, le=100)       # auch bei Spitzen nicht tiefer entladen
+    auto_raise: bool = False                           # Grenze auf die bisherige Monatsspitze anheben
+
+    @model_validator(mode="after")
+    def _order(self):
+        if not self.floor_soc < self.recharge_soc < self.reserve_soc:
+            raise ValueError("Reihenfolge: Entladegrenze < Nachladen ab < Reserve")
+        return self
+
+
 # ============================================================================ PV-Prognose
 class PvPlane(BaseModel):
     name: str = "Dach"
@@ -882,6 +899,7 @@ class Config(BaseModel):
     site: SiteConfig = Field(default_factory=SiteConfig)
     pv_control: PvControlConfig = Field(default_factory=PvControlConfig)
     battery_control: BatteryControlConfig = Field(default_factory=BatteryControlConfig)
+    peak: PeakConfig = Field(default_factory=PeakConfig)
     external: ExternalConfig = Field(default_factory=ExternalConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
@@ -911,7 +929,7 @@ class Config(BaseModel):
 
 # Abschnitte, die in der Datenbank gespeichert und über die Oberfläche geändert werden
 SETTINGS_SECTIONS = {
-    "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig,
+    "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig, "peak": PeakConfig,
     "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
     "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
     "grid_operator": GridOperatorConfig, "nak": NakConfig,

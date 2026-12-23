@@ -682,6 +682,24 @@ Im EMS:
 - **Was zählt in Kosten und Ersparnis**: Alles, was je kWh anfällt – Energiepreis, Netznutzung, Netzverlust, Elektrizitätsabgabe, Erneuerbaren-Förderbeiträge Arbeit/Verlust, USt. – geht über den Bezugspreis (bei Tarifseite/Börse über den „Aufschlag“) bzw. das Feld „Abgaben je kWh“ ein. Feste Monatsbeträge (Grundgebühr des Lieferanten, Messentgelt, Erneuerbaren-Förderpauschale, Förderbeitrag Leistung) sind mit und ohne Anlage gleich und ändern die Ersparnis nicht. Die Netz-Pauschale bzw. ab 2027 der Leistungspreis hängt dagegen von der höchsten Viertelstunde ab und wird hier gerechnet. Für Energiegemeinschaften gilt je kWh die Netzentgelt-Ersparnis (EEG lokal 57 %, regional 28 % des Netznutzungs-Arbeitspreises plus die dort entfallenden Abgaben; BEG keine).
 - **Wirtschaftlichkeit**: Je Monat werden die Netzentgelte mit Anlage und „ohne PV/Speicher“ (gesamter Verbrauch aus dem Netz, dessen höchste Viertelstunde) verglichen. Die Ersparnis fließt in Rückfluss und Jahresvorteil ein. Enthält der eigene Bezugspreis die Netzentgelte je kWh schon, zählt nur der Leistungsanteil zusätzlich.
 
+### Vorlage „Netzspitze 2027“ (Regelung → Netzspitze)
+
+Ein Klick auf **Vorlage einschalten** begrenzt den Netzbezug im Viertelstundenmittel und hält im Speicher eine Reserve
+für Lastspitzen. Vorgabewerte (alle änderbar): Grenze 2 kW, Reserve ab 15 %, Nachladen ab 12 %, Entladegrenze 10 %.
+
+- **Über der Reserve**: normaler Eigenverbrauch; Netzbezug über der Grenze deckt ohnehin der Speicher.
+- **An der Reserve (15 %)**: Das Haus läuft bis zur Grenze aus dem Netz, der Speicher deckt nur noch, was darüber liegt.
+- **Nachladen (ab 12 % bis 15 %)**: aus dem Netz mit höchstens Grenze − Verbrauch (900 W Verbrauch → 1,1 kW Ladeleistung).
+  PV-Überschuss lädt jederzeit.
+- **Entladegrenze (10 %)**: Tiefer geht der Speicher auch bei Spitzen nicht; dann bleiben nur drosselbare Verbraucher.
+- **Elektroauto**: Lädt eine Wallbox, wird zuerst sie gedrosselt, der Speicher deckt nur den Rest über der Grenze.
+- **Viertelstunde**: Kurz darf der Bezug über der Grenze liegen, wenn der Mittelwert sie noch einhält.
+- **Voraussetzungen** prüft die Seite selbst: steuerbarer Speicher in „Eigenverbrauch optimieren“, Netzzähler, Laden aus
+  dem Netz erlaubt (beim Gerät und im Wechselrichter). Speicher, die nur Betriebsarten kennen, halten die Reserve, laden
+  aber nicht begrenzt nach.
+- **Welche Grenze passt?** rechnet mit den gemessenen Viertelstunden Ersparnis und Reichweite der Reserve je Grenze aus
+  (`GET /api/peak`, Einstellungen `PUT /api/settings/peak`).
+
 ### Netzbetreibervorgaben (Regelung → Netzbetreiber)
 
 Leistungsvorgaben des Netzbetreibers, die über **digitale Eingänge** kommen – typisch die Relais eines Rundsteuerempfängers (0 / 30 / 60 / 100 %) oder ein einzelner Sperrkontakt. **Ist die Funktion eingeschaltet, hat sie immer die höchste Priorität**: Keine Betriebsart, keine externe Vorgabe (REST/MQTT), kein Logik-Baustein und keine Überschussregelung kann die Grenze der aktiven Stufe lockern.

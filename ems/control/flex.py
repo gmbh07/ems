@@ -137,7 +137,7 @@ class FlexController:
     # ------------------------------------------------------------------ Hauptfunktion
     def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
                 now: float | None = None, battery_headroom_w: float = 0.0,
-                exclude: set | None = None, import_limit_w: float | None = None,
+                exclude: set | None = None, import_limit_w: float | None = None, ev_no_discharge: bool = False,
                 battery_discharge_w: float = 0.0) -> FlexResult:
         """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus).
         exclude: Geräte, die die Logik steuert – sie nehmen an der Überschussverteilung nicht teil."""
@@ -229,6 +229,10 @@ class FlexController:
         # mit der niedrigsten Priorität einsparen
         if import_limit_w is not None and grid is not None:
             delta = sum(p.planned_w - p.current_w for p in res.plans)
+            if ev_no_discharge and (soc is None or soc < site_cfg.buffer_soc) and any(
+                    p.device.kind == "wallbox" and p.planned_w > 0 for p in res.plans):
+                # der Speicher hilft dem Elektroauto nicht: nur das Laden des Speichers lässt sich zurücknehmen
+                battery_discharge_w = min(battery_discharge_w, max(0.0, site.get("battery_power") or 0.0))
             excess = grid + delta - max(0.0, battery_discharge_w) - import_limit_w
             if excess > 0:
                 self._shed(res.plans, excess, "Bezugsgrenze", now)

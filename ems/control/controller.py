@@ -112,6 +112,9 @@ class Controller:
         from .peak import QuarterMeter
         self.quarter = QuarterMeter(tz=cfg.site.timezone)   # Viertelstunden-Bezug (Netzentgelt, Peak Shaving)
         self.import_limit_w: float | None = None              # in diesem Zyklus erlaubter Bezug (Peak Shaving)
+        self.peak_state: str | None = None                    # Vorlage „Netzspitze“: None/normal/hold/recharge
+        self._shaving_w = 0.0                                 # Entladung für Netzspitzen in diesem Zyklus
+        self.peak_base_w: float | None = None                 # Grenze der Vorlage ohne Guthaben der Viertelstunde
         self.gridop = GridOperator()                          # Netzbetreibervorgaben (höchste Priorität)
         self.grid_limit: dict | None = None                   # aktive Netzbetreibervorgabe in diesem Zyklus
         self.envelope: dict | None = None                     # Hüllkurve: aktuelle Einspeisegrenze
@@ -196,6 +199,10 @@ class Controller:
             own = self.import_limit_w
             self.import_limit_w = float(gl["import_w"]) if own is None else min(own, float(gl["import_w"]))
             self.targets["import_limit_w"] = round(self.import_limit_w)
+        self.peak_state = self._peak_state()
+        flex_limit = self.import_limit_w
+        if self.cfg.peak.enabled:               # Verbraucher nicht mit dem Guthaben der Viertelstunde ein- und ausschalten
+            flex_limit = self._min_none(flex_limit, self.peak_base_w)
         bc0 = self.cfg.battery_control
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
@@ -203,7 +210,7 @@ class Controller:
         self.flex = self.flex_ctl.compute(self.flow_devices, self.site, self.cfg.site, self._curtailed(),
                                           battery_headroom_w=self._batt_charge_reserve,
                                           exclude=set(logic.controlled) if logic else None,
-                                          import_limit_w=self.import_limit_w,
+                                          import_limit_w=flex_limit, ev_no_discharge=self.cfg.peak.enabled,
                                           battery_discharge_w=self._discharge_headroom())
         logic_targets: dict = {}
         if self.logic is not None:
@@ -516,17 +523,71 @@ class Controller:
         """Erlaubter Netzbezug in diesem Augenblick. Mit Viertelstunden-Bewertung darf kurz mehr bezogen werden,
         solange der 15-Minuten-Mittelwert unter der Grenze bleibt. Mit „anheben“ zählt die bisherige Monatsspitze
         (eine niedrigere Viertelstunde spart dann kein Netzentgelt mehr)."""
-        site = self.cfg.site
-        if site.max_import_w is None:
+        site, peak = self.cfg.site, getattr(self.cfg, "peak", None)
+        self.peak_base_w = None
+        found: list[tuple[float, float]] = []           # (Grenze, in diesem Augenblick erlaubt)
+        if site.max_import_w is not None:
+            limit = float(site.max_import_w)
+            if site.peak_auto_raise and self.quarter.month_peak_kw:
+                limit = max(limit, self.quarter.month_peak_kw * 1000.0)
+            found.append((limit, self.quarter.allowed_w(limit) if site.peak_quarter else limit))
+        if peak is not None and peak.enabled:           # Vorlage „Netzspitze 2027“: immer Viertelstundenmittel
+            limit = float(peak.limit_w)
+            if peak.auto_raise and self.quarter.month_peak_kw:
+                limit = max(limit, self.quarter.month_peak_kw * 1000.0)
+            self.peak_base_w = limit
+            found.append((limit, self.quarter.allowed_w(limit)))
+        if not found:
+            self.targets.pop("import_limit_base_w", None)
+            self.targets.pop("import_limit_w", None)
             return None
-        limit = float(site.max_import_w)
-        if site.peak_auto_raise and self.quarter.month_peak_kw:
-            limit = max(limit, self.quarter.month_peak_kw * 1000.0)
-        self.targets["import_limit_base_w"] = round(limit)
-        if site.peak_quarter:
-            limit = self.quarter.allowed_w(limit)
+        base, limit = min(b for b, _ in found), min(a for _, a in found)
+        self.targets["import_limit_base_w"] = round(base)
         self.targets["import_limit_w"] = round(limit)
         return limit
+
+    # ------------------------------------------------------------------ Vorlage „Netzspitze 2027“
+    def _min_soc(self, d) -> float:
+        """Entladegrenze eines Speichers; mit der Vorlage „Netzspitze“ mindestens deren Entladegrenze."""
+        p = self.cfg.peak
+        return max(d.cfg.battery.min_soc, p.floor_soc) if p.enabled else d.cfg.battery.min_soc
+
+    def _peak_state(self) -> str | None:
+        """normal: Eigenverbrauch · hold: Speicher deckt nur Spitzen über der Grenze · recharge: zusätzlich langsam
+        nachladen. Hold gilt ab der Reserve, Nachladen ab recharge_soc bis wieder zur Reserve."""
+        p, soc = self.cfg.peak, self.site.get("battery_soc")
+        if not p.enabled or self.cfg.battery_control.mode != "self_consumption":
+            return None
+        if soc is None:
+            return "hold" if self.peak_state in ("hold", "recharge") else "normal"
+        if soc <= p.recharge_soc or (self.peak_state == "recharge" and soc < p.reserve_soc):
+            return "recharge"
+        if soc <= p.reserve_soc or (self.peak_state in ("hold", "recharge") and soc <= p.reserve_soc + 0.5):
+            return "hold"
+        return "normal"
+
+    def _peak_reserve(self, total: float, base: float, grid: float) -> float:
+        """Reserve halten bzw. nachladen: Das Haus wird bis zur Grenze aus dem Netz versorgt, der Speicher bekommt beim
+        Nachladen höchstens Grenze − Verbrauch. Spitzen darüber zieht danach die Bezugsgrenze ab."""
+        if self.peak_state not in ("hold", "recharge"):
+            return total
+        p = self.cfg.peak
+        if self.peak_state == "hold":
+            if total <= 0:
+                self.battery_note = f"Reserve für Netzspitzen ({p.reserve_soc:g} %) – Verbrauch aus dem Netz"
+            return max(0.0, total)
+        limit = self._min_none(p.limit_w, self.import_limit_w)
+        fill = max(0.0, base + self.cfg.battery_control.gain * (limit - grid))
+        if fill > total:
+            self.battery_note = f"Nachladen für Netzspitzen bis {p.reserve_soc:g} % (höchstens {p.limit_w:.0f} W Netzbezug)"
+        return max(total, fill)
+
+    def peak_status(self) -> dict | None:
+        p = self.cfg.peak
+        if not p.enabled:
+            return None
+        return {"state": self.peak_state, "limit_w": p.limit_w, "base_w": self.peak_base_w,
+                "allowed_w": self.import_limit_w, "soc": self.site.get("battery_soc"), "shaving_w": round(self._shaving_w)}
 
     def _discharge_headroom(self) -> float:
         """Wie viel der Speicher den Netzbezug noch senken kann (Laden stoppen + maximal entladen)."""
@@ -538,7 +599,7 @@ class Controller:
                 continue
             soc = d.v("battery_soc")
             out += max(0.0, d.v("battery_power") or 0.0)
-            if soc is None or soc > d.cfg.battery.min_soc:
+            if soc is None or soc > self._min_soc(d):
                 out += d.max_discharge
         return out
 
@@ -571,6 +632,12 @@ class Controller:
                 mode = None
             elif bc.mode == "self_consumption":
                 mode = 2 if block_discharge else None
+                if self.peak_state in ("hold", "recharge"):
+                    # Reserve: nur entladen, wenn der Bezug ohne Speicher über der Grenze läge
+                    need = (self.site.get("grid_power") or 0.0) - (d.v("battery_power") or 0.0)
+                    soc = d.v("battery_soc")
+                    over = self.import_limit_w is not None and need > self.import_limit_w
+                    mode = None if over and (soc is None or soc > self._min_soc(d)) else 2
             elif total is not None:
                 soc = d.v("battery_soc")
                 if total > bc.deadband_w:
@@ -603,6 +670,10 @@ class Controller:
     def _battery_energy(self) -> dict | None:
         """Kapazität, Energie bis max_soc und über min_soc der steuerbaren Speicher (Wh)."""
         cap = free = usable = 0.0
+        p = self.cfg.peak
+
+        def keep(d):                            # Reserve für Netzspitzen zählt nicht als nutzbar
+            return max(d.cfg.battery.min_soc, p.reserve_soc) if p.enabled else d.cfg.battery.min_soc
         for d in self.flow_devices:
             if not d.can_control_battery:
                 continue
@@ -611,10 +682,10 @@ class Controller:
                 continue
             cap += c
             free += max(0.0, d.cfg.battery.max_soc - soc) / 100 * c
-            usable += max(0.0, soc - d.cfg.battery.min_soc) / 100 * c
+            usable += max(0.0, soc - keep(d)) / 100 * c
         if cap <= 0:
             return None
-        min_soc = sum(d.cfg.battery.min_soc * (d.cfg.battery.capacity_wh or 0) for d in self.flow_devices
+        min_soc = sum(keep(d) * (d.cfg.battery.capacity_wh or 0) for d in self.flow_devices
                       if d.can_control_battery) / cap
         max_soc = sum(d.cfg.battery.max_soc * (d.cfg.battery.capacity_wh or 0) for d in self.flow_devices
                       if d.can_control_battery) / cap
@@ -698,6 +769,7 @@ class Controller:
         self.battery_note = None
         self.forecast_info = None
         self._delay_active = False
+        self._shaving_w = 0.0
         if bc.mode == "off" or not ctrl:
             self.targets["battery_total_w"] = None
             self._last_batt_total = None
@@ -736,6 +808,7 @@ class Controller:
                 if offset and total > 0:
                     total = min(total, max(0.0, base - bc.gain * (grid - (target - offset))))
                 total = self._tariff_and_delay(total, grid, actual)
+                total = self._peak_reserve(total, base, grid)
 
         if total is None:
             self.targets["battery_total_w"] = None
@@ -748,6 +821,9 @@ class Controller:
             excess = grid + (total - actual) - self.import_limit_w
             if excess > 0:
                 total -= excess
+                if self.peak_state in ("hold", "recharge") and total < 0:
+                    self._shaving_w = -total
+                    self.battery_note = f"Netzspitze: Speicher deckt {-total:.0f} W über der Bezugsgrenze"
         # Einspeisegrenze: übernimmt die Batterie nur, wenn keine PV-Abregelung die Grenze halten kann
         pv_handles_export = (self.cfg.pv_control.mode == "export_limit"
                              and any(d.can_limit_pv for d in self.flow_devices))
@@ -759,6 +835,9 @@ class Controller:
 
         if block_discharge and total < 0:
             total = 0.0                 # Hausspeicher nicht in das Elektroauto entladen (buffer_soc)
+            if self.peak_base_w is not None and self.import_limit_w is not None and grid is not None:
+                # Vorlage „Netzspitze“: was nach dem Drosseln der Verbraucher über der Grenze bleibt, deckt der Speicher
+                total = min(0.0, self.import_limit_w - (grid - actual))
 
         # Netzbetreibervorgabe (Einspeisung): Speicher darf nicht über die Grenze ins Netz entladen;
         # ohne steuerbare Wechselrichter nimmt er zusätzlich Überschuss auf
@@ -768,7 +847,7 @@ class Controller:
             if over > 0:
                 total += over if not any(d.can_limit_pv for d in self.flow_devices) else min(over, max(0.0, -total))
 
-        units = [BatteryUnit(d.id, d.v("battery_soc"), d.cfg.battery.min_soc, d.cfg.battery.max_soc,
+        units = [BatteryUnit(d.id, d.v("battery_soc"), self._min_soc(d), d.cfg.battery.max_soc,
                              d.max_charge, d.max_discharge) for d in ctrl]
         alloc = allocate_battery(total, units, bc.balance_soc)
         alloc_total = sum(alloc.values())
@@ -930,6 +1009,7 @@ class Controller:
             "external": self.external.to_dict(self.cfg.external.timeout_s),
             "grid_operator": self.grid_status() if self.cfg.grid_operator.enabled else None,
             "envelope": self.envelope,
+            "peak": self.peak_status(),
             "flow_warnings": self.flow_warnings(),
             "battery_note": self.battery_note,
             "forecast": self.forecast_info,

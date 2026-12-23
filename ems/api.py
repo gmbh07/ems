@@ -160,7 +160,8 @@ def _err(exc: Exception) -> HTTPException:
     if isinstance(exc, ValidationError):
         e = exc.errors()[0]
         loc = ".".join(str(x) for x in e.get("loc", ()))
-        return HTTPException(422, f"{loc}: {e['msg']}" if loc else e["msg"])
+        msg = e["msg"].removeprefix("Value error, ")         # eigene Meldungen ohne den Vorsatz von pydantic
+        return HTTPException(422, f"{loc}: {msg}" if loc else msg)
     return HTTPException(400, str(exc))
 
 
@@ -2132,6 +2133,13 @@ def create_app(ems: EmsApp) -> FastAPI:
     async def gridfees_refresh():
         r = await ems.gridfees.refresh()
         return {**r, **_gridfee_view()}
+
+    @app.get("/api/peak", dependencies=[Depends(admin)])
+    async def peak_get():
+        """Vorlage „Netzspitze 2027“: Voraussetzungen, Ersparnis und Reserve aus den gemessenen Viertelstunden."""
+        from . import peakplan
+        await ems.recorder.save()
+        return {"checks": peakplan.checks(ems), **await db.read(peakplan.report, ems, db)}
 
     @app.get("/api/gridfees/months", dependencies=[Depends(viewer)])
     async def gridfees_months(months: int = Query(13, ge=1, le=60)):

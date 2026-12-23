@@ -603,6 +603,14 @@ const SETTINGS = {
     ["ev_contact_required", "Ladeeinrichtung: Ansteuerung durch den Netzbetreiber verlangt", "bool", { help: "Laden sperren oder auf reduzierte Leistung begrenzen (potenzialfreier Kontakt bzw. digitale Schnittstelle)" }],
     ["inverter_limit", "Einspeisebegrenzung ist zusätzlich im Wechselrichter eingestellt", "bool", { help: "mit dem Zähler des Wechselrichters (z. B. dynamische Leistungsreduzierung) – gilt auch, wenn das EMS ausfällt" }],
   ] },
+  peak: { title: "Regelung der Netzspitze", fields: [
+    ["enabled", "Netzspitze begrenzen", "bool", { help: "wirkt in der Speicher-Betriebsart „Eigenverbrauch optimieren“" }],
+    ["limit_w", "Höchster Netzbezug", "num", { unit: "W", nullable: false, help: "Mittelwert je Viertelstunde, wie er verrechnet wird. Alles darüber deckt der Speicher, danach werden Verbraucher gedrosselt" }],
+    ["reserve_soc", "Reserve ab", "num", { unit: "%", nullable: false, help: "ab hier kein Eigenverbrauch mehr aus dem Speicher, nur noch Spitzen; das Haus läuft bis zur Grenze aus dem Netz" }],
+    ["recharge_soc", "Nachladen ab", "num", { unit: "%", nullable: false, help: "lädt aus dem Netz bis zur Reserve, höchstens mit Grenze − Verbrauch" }],
+    ["floor_soc", "Entladegrenze", "num", { unit: "%", nullable: false, help: "auch bei Spitzen nicht tiefer" }],
+    ["auto_raise", "Grenze auf bisherige Monatsspitze anheben", "bool", { help: "ist die Spitze des Monats schon höher, spart eine niedrigere nichts mehr. Schont den Speicher, lässt aber mehr Netzbezug zu" }],
+  ] },
   battery_control: { title: "Speicher-Regelung", fields: [
     ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Speicher regelt selbst"], ["self_consumption", "Eigenverbrauch optimieren"], ["fixed", "Feste Leistung"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
     ["grid_target_w", "Ziel-Netzleistung (Verschiebung)", "num", { unit: "W", show: () => false }],   // als „Netzregelpunkt“ unter Regelung → Speicher
@@ -2832,7 +2840,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 }
 
 // ---------------------------------------------------------------- Regelung: Unterseiten
-const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
+const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-peak", "Netzspitze"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
   ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-gridop", "Netzbetreiber"], ["control-nak", "Netzanschluss (NAK)"]];
 function SubTabs({ tabs, active, label }) {
   return html`<nav class="ctabs" aria-label=${label}>${sortMenu(tabs).map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
@@ -2858,6 +2866,7 @@ function Control() {
       ${tile("#/control-loads", "PV-Überschuss", W(f.surplus_w), f.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar")}
       ${tile("#/control-pv", "PV-Begrenzung", t.pv_limit_total_w == null ? "keine" : W(t.pv_limit_total_w), (SETTINGS.pv_control.fields[0][3].options.find(o => o[0] === m.pv_mode)?.[1] || m.pv_mode || "").split(" (")[0])}
       ${tile("#/control-battery", "Speicher-Vorgabe", t.battery_total_w == null ? "frei" : W(t.battery_total_w), st?.battery_note || "")}
+      ${st?.peak && tile("#/control-peak", "Netzspitze", `max. ${nf1.format(st.peak.limit_w / 1000)} kW`, st.peak.shaving_w > 20 ? `Speicher deckt ${W(st.peak.shaving_w)}` : PEAK_STATE[st.peak.state] || "wartet")}
       ${tile("#/control-wallbox", "Wallboxen", W(flexDevs.filter(d => d.kind === "wallbox").reduce((a, d) => a + (d.values?.power || 0), 0)), `${flexDevs.filter(d => d.kind === "wallbox" && d.values?.status === 2).length} von ${flexDevs.filter(d => d.kind === "wallbox").length} laden`)}
       ${tile("#/control-loads", "Verbraucher", `${flexDevs.filter(d => d.flex?.mode && d.flex.mode !== "off").length} / ${flexDevs.length}`, "aktiv geregelt")}
       ${tile("#/control-logic", "Logik & Regeln", lg ? `${lg.blocks} Bausteine` : "–", lg ? (lg.enabled ? `${Object.keys(lg.controlled).length} Gerät(e) gesteuert` : "ausgeschaltet") : "")}
@@ -2898,6 +2907,39 @@ function ControlBattery() {
   return html`<h1>Speicher</h1><${ControlTabs} active="control-battery" />
     ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="battery_control" data=${s.battery_control} onSaved=${reload}
       extra=${(d, setD) => d.mode === "self_consumption" && html`<div class="fields"><${NetPointField} d=${d} setD=${setD} cp=${cp} /></div>`} /></div>`}`;
+}
+// Vorlage „Netzspitze 2027“: Grenze im Viertelstundenmittel, Speicherreserve und langsames Nachladen aus dem Netz
+const PEAK_STATE = { normal: "Eigenverbrauch", hold: "Reserve wird gehalten", recharge: "lädt nach" };
+function ControlPeak() {
+  const [s, reload] = useSettings();
+  const [st] = usePoll(() => api("/api/status"), 3000);
+  const [r, reloadR] = usePoll(() => api("/api/peak"), 60000);
+  const [busy, setBusy] = useState(false);
+  const saved = () => { reload(); reloadR(); };
+  const p = s?.peak, t = r?.defaults, q = st?.quarter, pk = st?.peak;
+  const same = p && t && Object.keys(t).every(k => p[k] === t[k]);
+  const use = async () => {
+    if (!confirm(`Vorlage einschalten?\n\n• Netzbezug höchstens ${nf1.format(t.limit_w / 1000)} kW im Viertelstundenmittel\n• ab ${t.reserve_soc} % Reserve für Spitzen\n• Nachladen aus dem Netz ab ${t.recharge_soc} %\n• Entladegrenze ${t.floor_soc} %`)) return;
+    setBusy(true); try { await api("/api/settings/peak", { method: "PUT", body: t }); toast("Vorlage eingeschaltet"); saved(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const icon = { err: "bad", warn: "warn", info: "off" };
+  return html`<h1>Netzspitze</h1><${ControlTabs} active="control-peak" />
+    ${!s || !r ? html`<p class="muted">Lade …</p>` : html`
+    <div class="card"><div class="as-head"><h2>Vorlage „Netzspitze 2027“</h2>${!same && html`<button class="small primary" disabled=${busy} onClick=${use}>${p.enabled ? "Vorlage-Werte übernehmen" : "Vorlage einschalten"}</button>`}</div>
+      <p class="muted small">Mit den neuen Netzentgelten zählt die höchste Viertelstunde des Monats. Die Vorlage hält den Netzbezug bei höchstens ${nf1.format(t.limit_w / 1000)} kW. Über ${t.reserve_soc} % arbeitet der Speicher wie gewohnt für den Eigenverbrauch. Darunter läuft das Haus bis zur Grenze aus dem Netz, und der Speicher deckt nur, was darüber liegt. Ab ${t.recharge_soc} % lädt er langsam nach: Verbraucht das Haus 900 W, sind das höchstens ${nf0.format(t.limit_w - 900)} W.</p>
+      <div class="tiles">
+        <div class="tile"><div class="label">Zustand</div><div class="value" style="font-size:1.1rem">${!p.enabled ? "aus" : !pk?.state ? "wartet" : pk.shaving_w > 20 ? "deckt Spitze" : PEAK_STATE[pk.state]}</div><div class="sub">${p.enabled ? st?.battery_note || (s.battery_control.mode !== "self_consumption" ? "Speicher nicht auf Eigenverbrauch" : "") : ""}</div></div>
+        <div class="tile"><div class="label">Laufende Viertelstunde</div><div class="value">${gfKw(q?.current_kw)}</div><div class="sub">Mittelwert bisher</div></div>
+        <div class="tile"><div class="label">Monatsspitze</div><div class="value">${gfKw(q?.month_peak_kw || null)}</div><div class="sub">höchste Viertelstunde</div></div>
+        <div class="tile"><div class="label">Reserve für Spitzen</div><div class="value">${r.reserve_kwh == null ? "–" : `${nf1.format(r.reserve_kwh)} kWh`}</div><div class="sub">${r.reserve_kwh == null ? "Speicherkapazität beim Gerät eintragen" : `${p.reserve_soc} bis ${p.floor_soc} %`}</div></div>
+      </div>
+      ${r.checks.length > 0 && html`<ul class="small" style="list-style:none;padding:0;margin:12px 0 0">${r.checks.map(c => html`<li style="padding:4px 0"><i class=${`dot ${icon[c.state]}`}></i> ${c.state === "err" ? html`<strong>${c.text}</strong>` : c.text}${c.href ? html` <a href=${`#/${c.href}`}>öffnen</a>` : ""}</li>`)}</ul>`}</div>
+    <${SettingsCard} section="peak" data=${s.peak} onSaved=${saved} />
+    <div class="card"><h2>Welche Grenze passt?</h2>
+      ${!r.compare.length ? html`<p class="muted">Noch keine Viertelstundenwerte aufgezeichnet.</p>` : html`
+      <p class="muted small">Gerechnet mit deinen Viertelstunden der letzten ${r.months.length} Monate (${r.months[r.months.length - 1].month} bis ${r.months[0].month}) und dem ungünstigen Fall, dass der Speicher bei jeder Spitze nur die Reserve hat. ${r.capacity_kwh ? "" : "Ohne steuerbaren Speicher mit eingetragener Kapazität ist die Reserve 0. "}${r.tariff ? `Leistungspreis ${r.tariff.area_name}: ${nf2.format(r.tariff.lp_low / 100)} €/kW bis ${r.tariff.threshold_kw} kW, darüber ${nf2.format(r.tariff.lp_high / 100)} € (netto).` : ""}</p>
+      <div class="scroll"><table><thead><tr><th>Grenze</th><th class="r">¼ h darüber</th><th class="r">Reserve leer</th><th class="r">kW danach</th><th class="r">spart €/Mt.</th></tr></thead><tbody>
+        ${r.compare.map(c => html`<tr><td>${c.limit_kw * 1000 === p.limit_w ? html`<strong>${nf1.format(c.limit_kw)} kW</strong>` : `${nf1.format(c.limit_kw)} kW`}</td><td class="r">${nf0.format(c.over)}</td><td class="r">${nf0.format(c.short)}</td><td class="r">${nf2.format(c.with_kw)}</td><td class="r">${c.saving_eur_month == null ? "–" : nf2.format(c.saving_eur_month)}</td></tr>`)}
+      </tbody></table></div><p class="muted small">„¼ h darüber“: Viertelstunden über der Grenze. „Reserve leer“: davon jene, die der Speicher nicht ganz decken kann. „kW danach“: höchste verbleibende Spitze. Ersparnis brutto beim Leistungspreis der neuen Netzentgelte, ohne die Energie und Verluste fürs Nachladen. Drosselbare Verbraucher (z. B. die Wallbox) sind nicht eingerechnet – sie senken die Spitze zusätzlich.</p>`}</div>`}`;
 }
 function ControlForecast() {
   const [s, reload] = useSettings();
@@ -5594,7 +5636,7 @@ const PAGES = [
   ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
   ["economy-gridfees", "Netzentgelte", "⚖", EconomyGridFees, false, "economy"], ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
   ["history", "Verlauf", "∿", History, false],
-  ["devices", "Geräte", "⚙", Devices, false], ["assign", "Zuordnung", "⇄", Assignments, true, "devices"], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
+  ["devices", "Geräte", "⚙", Devices, false], ["assign", "Zuordnung", "⇄", Assignments, true, "devices"], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-peak", "Netzspitze", "⎍", ControlPeak, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],
   ["control-gridop", "Netzbetreiber", "⚠", ControlGridOperator, true, "control"], ["control-nak", "Netzanschluss (NAK)", "✓", ControlNak, true, "control"], ["alerts", "Alarme", "⚑", Alerts, true],
   ["events", "Ereignisse", "☰", Events, false], ["notices", "Meldungsarchiv", "✓", NoticeArchive, false, "events"], ["users", "Benutzer", "☺", Users, true], ["api", "API", "⇄", Integrations, true], ["modbusserver", "Modbus-Server", "⇆", ModbusServer, true, "api"], ["loxone", "Loxone", "▣", Loxone, true, "api"], ["system", "System", "⛭", System, true],

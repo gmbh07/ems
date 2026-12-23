@@ -119,3 +119,13 @@ async def test_grid_charge_in_low_tariff():
     ctrl, devices = await run_for(cfg, plant, 6)
     assert plant.hyb_batt > 1500, f"Speicher sollte aus dem Netz laden: {plant.hyb_batt:.0f} W"
     assert ctrl.status()["tariff"]["low_tariff"] is True
+
+
+async def test_peak_template_recharges_reserve_slowly():
+    # Vorlage „Netzspitze“: unter 12 % lädt der Speicher aus dem Netz, Haus und Laden zusammen höchstens 2 kW
+    plant = Plant(soc=11, pv1_peak=0, pv2_peak=0, load_base=900, car=False)
+    cfg = make_cfg(site={"max_export_w": None}, pv_control={"mode": "off"}, peak={"enabled": True})
+    ctrl, devices = await run_for(cfg, plant, 8)
+    assert ctrl.peak_state == "recharge"
+    assert 300 < plant.hyb_batt < 1500, f"Speicher: {plant.hyb_batt:.0f} W"
+    assert 1700 < plant.grid < 2250, f"Netz: {plant.grid:.0f} W"
