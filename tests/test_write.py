@@ -118,3 +118,26 @@ async def test_cycle_changes_charge_current():
         w.cfg.loadpoint.max_current = amps
         await h.run(3)
         assert h.w.calls[-1][1]["amps"] == amps
+
+
+async def test_sunspec_limit_uses_current_scale_factor():
+    """Der Skalierungsfaktor der PV-Grenze kann sich ändern (Firmware-Update): vor jedem Schreiben neu lesen."""
+    from ems.drivers.sunspec import SunSpecDriver
+
+    class Conn:
+        sf, writes = 0xFFFE, []                      # −2: Prozent × 100
+
+        async def read(self, addr, count, unit, *a):
+            assert (addr, count) == (1021, 1)
+            return [self.sf]
+
+        async def write(self, addr, regs, unit):
+            self.writes.append((addr, list(regs)))
+
+    c = Conn()
+    d = SunSpecDriver(c, 1, {})
+    d.models[123] = (1000, 24)
+    await d._pv_limit(5000, 10000)
+    c.sf = 0xFFFF                                    # −1: Prozent × 10
+    await d._pv_limit(5000, 10000)
+    assert [r[0] for a, r in c.writes if a == 1003] == [5000, 500]

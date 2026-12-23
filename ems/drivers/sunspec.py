@@ -260,6 +260,10 @@ class SunSpecDriver(Driver):
         if watts is None:
             await self.conn.write(start + 7, [0], self.unit_id)  # WMaxLim_Ena = 0
             return
+        # Skalierungsfaktoren sind nicht fest (Fronius: Änderung bei Firmware-Updates und im Betrieb möglich)
+        sf = _sf((await self.conn.read(start + 21, 1, self.unit_id))[0])
+        if sf is not None:
+            self._limit_sf = sf
         rated = rated or self.last.get("rated_power")
         pct = 100.0 if not rated else max(0.0, min(100.0, watts / rated * 100.0))
         raw = pct / (10 ** self._limit_sf)
