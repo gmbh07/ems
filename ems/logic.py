@@ -352,6 +352,24 @@ class LogicEngine:
             self.released |= old_devices
         return cfg
 
+    def device_block(self, dev_id: str) -> dict | None:
+        """Ausgangsbaustein, der dieses Gerät steuert oder (ausgeschaltet) steuern könnte."""
+        return next((b for b in self.blocks if b["type"] in DEVICE_OUTPUTS and (b.get("params") or {}).get("device") == dev_id), None)
+
+    def device_info(self, dev_id: str) -> dict | None:
+        b = self.device_block(dev_id) if self.enabled else None
+        return {"name": b.get("name") or b["id"], "active": bool(b.get("enabled", True))} if b else None
+
+    def set_device_active(self, dev_id: str, active: bool) -> bool:
+        """Gerät an die Logik übergeben bzw. ihr entziehen (schaltet nur den Ausgangsbaustein)."""
+        b = self.device_block(dev_id) if self.enabled else None
+        if b is None:
+            return False
+        if bool(b.get("enabled", True)) != active:
+            self.save({"enabled": self.enabled,
+                       "blocks": [{**x, "enabled": active} if x["id"] == b["id"] else x for x in self.blocks]})
+        return True
+
     def pop_released(self) -> set[str]:
         out, self.released = self.released, set()
         return out

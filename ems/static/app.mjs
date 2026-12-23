@@ -982,8 +982,20 @@ const WB_STATUS = ["kein Fahrzeug", "verbunden", "lädt", "Fehler"];
 
 function LoadCard({ d, admin }) {
   const [busy, setBusy] = useState(false);
-  const mode = d.flex?.mode;
-  const setMode = async (m) => { setBusy(true); try { await api(`/api/devices/${d.id}/mode`, { method: "PUT", body: { mode: m } }); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const [want, setWant] = useState(null);           // gerade gewählt, bis das Gerät den neuen Stand meldet
+  const logic = !!d.logic?.active;
+  const locked = d.controllable && !d.control_active;
+  const cur = logic ? "logic" : d.mode;
+  useEffect(() => { if (want && want === cur) setWant(null); }, [cur, want]);
+  const mode = want || cur;
+  const modes = [...(MODES[d.kind] || []), ...(d.logic ? [["logic", "Logik"]] : [])];
+  const setMode = async (m) => {
+    if (m === cur) return;
+    if (logic && !confirm(`${d.name} wird vom Logik-Baustein „${d.logic.name}“ gesteuert. Diesen Baustein ausschalten und auf „${modes.find(x => x[0] === m)[1]}“ wechseln? Mit „Logik“ lässt er sich hier wieder einschalten.`)) return;
+    setBusy(true); setWant(m);
+    try { await api(`/api/devices/${d.id}/mode`, { method: "PUT", body: { mode: m, take_over: logic } }); setTimeout(() => setWant(null), 8000); }
+    catch (e) { setWant(null); toast(e.message, true); } finally { setBusy(false); }
+  };
   const v = d.values;
   return html`<div class="card" style="margin:0">
     <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>${d.online ? html`<span class="badge"><i class="dot good"></i>${KIND[d.kind]}</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
@@ -993,8 +1005,9 @@ function LoadCard({ d, admin }) {
       ${d.flex?.vehicle && html`<a href="#/vehicles">🚗 ${d.flex.vehicle}</a><br/>`}
       ${d.kind === "heater" && v.temperature != null && html`Temperatur ${nf1.format(v.temperature)} °C<br/>`}
       ${d.kind === "heatpump" && v.sg_state != null && html`SG-Ready Zustand ${v.sg_state} – ${SG_NAMES[v.sg_state] || "?"}<br/>`}
-      ${d.controllable && !d.control_active ? html`<span style="color:var(--warning)">Regelung nicht freigegeben (Geräte → Regelung freigeben)</span>` : d.flex?.note || ""}</div>
-    ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${MODES[d.kind].map(([m, l]) => html`<button class=${m === mode ? "on" : ""} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}
+      ${locked ? html`<span style="color:var(--warning)">Regelung nicht freigegeben – die Betriebsart wirkt erst nach der Freigabe (<a href="#/devices">Geräte → Regelung freigeben</a>)</span>`
+        : html`${logic && html`<a href="#/control-logic">Gesteuert von Logik: ${d.logic.name}</a><br/>`}${d.flex?.note || ""}`}</div>
+    ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${modes.map(([m, l]) => html`<button class=${m === mode ? "on" : ""} aria-pressed=${m === mode} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}
   </div>`;
 }
 

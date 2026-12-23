@@ -133,7 +133,8 @@ class LoxoneTemplateIn(BaseModel):
 
 
 class ModeIn(BaseModel):
-    mode: str
+    mode: str                          # Betriebsart; "logic" = wieder von der Logik steuern lassen
+    take_over: bool = False            # steuert gerade die Logik das Gerät: deren Ausgangsbaustein ausschalten
 
 
 class DiscoveryIn(BaseModel):
@@ -475,7 +476,15 @@ def create_app(ems: EmsApp) -> FastAPI:
     @app.put("/api/devices/{dev_id}/mode", dependencies=[Depends(admin)])
     async def device_mode(dev_id: str, body: ModeIn):
         try:
+            if body.mode == "logic":
+                async with ems.ctrl.lock:
+                    if not ems.logic.set_device_active(dev_id, True):
+                        raise ValueError("Für dieses Gerät gibt es keinen Logik-Baustein")
+                return {"ok": True}
             await ems.set_device_mode(dev_id, body.mode)
+            if body.take_over:
+                async with ems.ctrl.lock:
+                    ems.logic.set_device_active(dev_id, False)
         except KeyError:
             raise HTTPException(404, "Gerät nicht gefunden")
         except (ValueError, ValidationError) as exc:

@@ -227,3 +227,28 @@ def test_feed_in_source_has_opposite_sign(app, monkeypatch):
     assert app.logic._env()["site:feed_in_w"] == -1500
     monkeypatch.setattr(app.modbus_server, "snapshot", lambda: {"site:grid_power": None}, raising=False)
     assert "site:feed_in_w" not in app.logic._env()
+
+
+async def test_mode_can_be_taken_over_from_logic_and_back(app):
+    app.devices.append(fake_dev("sh", "switch"))
+    app.ctrl.logic = app.logic
+
+    async def no_db(dev_id, mode):
+        app.devices[-1].cfg.switch.mode = mode
+    app.set_device_mode = no_db
+    app.logic.save({"blocks": [{"id": "a", "type": "manual", "params": {"value": 1}},
+                               {"id": "o", "type": "out_switch", "name": "Schalten", "inputs": {"in": "blk:a"}, "params": {"device": "sh"}}]})
+    dev = lambda: next(d for d in app.ctrl.status()["devices"] if d["id"] == "sh")      # noqa: E731
+    api = create_app(app)
+    app.auth.create_user("admin", "geheim123", "admin")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://t") as c:
+        await c.post("/api/auth/login", json={"username": "admin", "password": "geheim123"}, headers=H)
+        assert dev()["logic"] == {"name": "Schalten", "active": True}
+        put = lambda body: c.put("/api/devices/sh/mode", json=body, headers=H)          # noqa: E731
+        await put({"mode": "on"})                                   # ohne Übernahme behält die Logik Vorrang
+        assert dev()["mode"] == "on" and dev()["logic"]["active"] and "sh" in app.logic.controlled
+        await put({"mode": "pv", "take_over": True})
+        assert dev()["mode"] == "pv" and not dev()["logic"]["active"] and "sh" not in app.logic.controlled
+        assert (await put({"mode": "logic"})).status_code == 200 and app.logic.controlled == {"sh": "o"}
+        app.logic.save({"blocks": []})
+        assert dev()["logic"] is None and (await put({"mode": "logic"})).status_code == 400

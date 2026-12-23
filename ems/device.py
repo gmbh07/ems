@@ -396,6 +396,9 @@ class Device:
             "info": getattr(self.driver, "info", {}) or {},
             "messages": getattr(self.driver, "messages", []) or [],
             "flex": self.flex,
+            "mode": {"wallbox": self.cfg.loadpoint, "heater": self.cfg.heater, "switch": self.cfg.switch,
+                     "heatpump": self.cfg.heatpump}[self.kind].mode
+            if self.kind in ("wallbox", "heater", "switch", "heatpump") else None,      # eingestellte Betriebsart
             "sensors": {k: v.model_dump() for k, v in self.cfg.sensors.items()},
             "setpoints": {
                 "pv_limit_w": self.pv_sp.value,

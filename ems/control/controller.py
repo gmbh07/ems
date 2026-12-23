@@ -1033,5 +1033,6 @@ class Controller:
                      "battery_first": self.flex.battery_first,
                      "reserve_w": round(self.flex.reserve_w), "limits": self.flex.limits},
             "cycle": {"count": self.cycle_count, "duration_ms": round(self.last_cycle_ms, 1)},
-            "devices": [d.to_dict() for d in self.devices],
+            "devices": [{**d.to_dict(), "logic": self.logic.device_info(d.id) if self.logic is not None else None}
+                        for d in self.devices],
         }
