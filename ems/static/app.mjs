@@ -368,29 +368,35 @@ const flowStep = (now) => {
 };
 const flowRun = (line) => { flowTick.lines.add(line); if (!flowTick.raf) flowTick.raf = requestAnimationFrame(flowStep); };
 let flowIds = 0;
-function FlowDots({ x1, y1, x2, y2, speed, color: c }) {
+// „Bewegung reduzieren“ des Betriebssystems (unter Windows: Animationseffekte aus, auch bei Remotedesktop) hält die Punkte
+// an. Wer sie trotzdem sehen will, schaltet sie am Energiefluss ein – gespeichert im Browser, also je Gerät.
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const FLOW_MOTION_KEY = "ems-flow-motion";
+function FlowDots({ x1, y1, x2, y2, speed, color: c, still }) {
   const dots = useRef(null), st = useRef({ pos: 0, v: 0, a: 0, shown: null }), [id] = useState(() => `flow${++flowIds}`);
   const len = Math.hypot(x2 - x1, y2 - y1), gap = len / FLOW_DOTS;
   useEffect(() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)");
     const line = (dt) => {
       const s = st.current, el = dots.current, k = 1 - Math.exp(-dt / 0.6);
       if (!el) return false;
       s.v += (speed - s.v) * k; s.a += ((speed ? 1 : 0) - s.a) * k;
-      if (!still.matches) s.pos = (((s.pos + s.v * dt / gap) % 1) + 1) % 1;
+      if (!still) s.pos = (((s.pos + s.v * dt / gap) % 1) + 1) % 1;
       el.style.strokeDashoffset = (-s.pos * gap).toFixed(2);
       const a = s.a.toFixed(2); if (a !== s.shown) { el.style.opacity = a; s.shown = a; }
-      return speed !== 0 ? !still.matches || s.a < 0.995 : s.a > 0.005;
+      return speed !== 0 ? !still || s.a < 0.995 : s.a > 0.005;
     };
     flowRun(line);
     return () => flowTick.lines.delete(line);
-  }, [speed, len]);
+  }, [speed, len, still]);
   return html`<g><linearGradient id=${id} gradientUnits="userSpaceOnUse" x1=${x1} y1=${y1} x2=${x2} y2=${y2} style=${`color:${c}`}>
       ${[[0, 0], [0.14, 1], [0.86, 1], [1, 0]].map(([o, a]) => html`<stop key=${o} offset=${o} stop-color="currentColor" stop-opacity=${a} />`)}</linearGradient>
     <path ref=${dots} d=${`M${x1},${y1} L${x2},${y2}`} stroke=${`url(#${id})`} stroke-dasharray=${`0 ${gap}`} /></g>`;
 }
 
 function Flow({ site, devices = [] }) {
+  const [reduced, setReduced] = useState(calm.matches), [forced, setForced] = useState(() => lsGet(FLOW_MOTION_KEY, false) === true);
+  useEffect(() => { const f = () => setReduced(calm.matches); f(); calm.addEventListener("change", f); return () => calm.removeEventListener("change", f); }, []);
+  const force = (v) => { setForced(v); lsSet(FLOW_MOTION_KEY, v); };
   const [path, setPath] = useState([]);                 // [] Haus · [Gruppe] · [Gruppe, Gerät]
   const groups = flowGroups(site, devices), home = site.load_power == null ? null : Math.max(0, site.load_power);
   const grp = groups.find(g => g.id === path[0]), sel = grp?.items.find(x => x.id === path[1] && x.dev);
@@ -428,8 +434,10 @@ function Flow({ site, devices = [] }) {
               : html`<text class="n" text-anchor="middle" y=${r + 19}>${name}</text><text class="v" text-anchor="middle" y=${r + 36}>${val}</text>${soc && html`<text class="v" text-anchor="middle" y=${r + 53}>${pct(n.soc)}</text>`}`}</g></g>`; })}
       <circle class="hub" cx=${CX} cy=${CY} r="7" />
     </svg>
-    <svg class="flow-dots" viewBox=${`55 ${-T} 530 ${H + T}`} aria-hidden="true">${nodes.map((n, i) => { const { x1, y1, x2, y2, speed, color } = lines[i]; return html`<${FlowDots} key=${n.id} ...${{ x1, y1, x2, y2, speed, color }} />`; })}</svg></div>
-    <div class="flow-key muted small"><span><i style="background:var(--flow-green)"></i>Erzeugung, Einspeisung, Laden</span><span><i style="background:var(--flow-orange)"></i>Verbrauch, Netzbezug, Entladen</span></div>`}
+    <svg class="flow-dots" viewBox=${`55 ${-T} 530 ${H + T}`} aria-hidden="true">${nodes.map((n, i) => { const { x1, y1, x2, y2, speed, color } = lines[i]; return html`<${FlowDots} key=${n.id} ...${{ x1, y1, x2, y2, speed, color, still: reduced && !forced }} />`; })}</svg></div>
+    <div class="flow-key muted small"><span><i style="background:var(--flow-green)"></i>Erzeugung, Einspeisung, Laden</span><span><i style="background:var(--flow-orange)"></i>Verbrauch, Netzbezug, Entladen</span></div>
+    ${reduced && html`<div class="flow-key muted small" style="align-items:center;margin-top:6px"><span>${forced ? "Animation läuft, obwohl sie auf diesem Gerät ausgeschaltet ist." : "Animationen sind in den Einstellungen dieses Geräts ausgeschaltet."}</span>
+      <button class="ghost small" onClick=${() => force(!forced)}>${forced ? "Animation anhalten" : "Animation trotzdem zeigen"}</button></div>`}`}
     ${many && html`<div class="flow-list">${nodes.map(n => html`<button key=${n.id} class=${`flow-row${sel?.id === n.id ? " sel" : ""}`} disabled=${!can(n)} onClick=${() => open(n)}>
       <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : "var(--text)")}</svg>
       <span class="fn">${n.name}${n.note ? html`<span class="muted small"> ${n.note}</span>` : ""}<span class="bar"><i style=${`width:${100 * Math.abs(n.v || 0) / max}%;background:${ring(n)}`}></i></span></span>
