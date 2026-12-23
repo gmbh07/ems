@@ -46,6 +46,7 @@ values:
   phases: ph_state
 controls:
   charge:
+    min_write_s: 5.5               # Handbuch: Schreiben im Abstand von mehr als 5 s
     write:
       - {addr: 5050, type: u16, value: 3, when: "phases > 0 and product // 1000 % 10 == 3 and nz(ph_src) != 3"}
       - {addr: 5052, type: u16, value: "0 if phases == 1 else 1", when: "phases > 0 and product // 1000 % 10 == 3 and nz(ph_state) != phases"}   # unterbricht das Laden kurz

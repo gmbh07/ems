@@ -20,6 +20,7 @@ Profilformat (siehe ems/profiles/*.yaml):
       write:   [{addr: .., type: u16, value: "<Ausdruck>", when: "<Bedingung>", fc: 16|6|coil}]
       release: [...]
       refresh_s: 0              # zyklisch neu schreiben (Watchdog mancher Geräte)
+      min_write_s: 5            # optional: Mindestabstand zwischen zwei Befehlen laut Hersteller
       # In Ausdrücken steht zusätzlich "unixtime" (Sekunden seit 1970) zur Verfügung.
   phase_switch: true            # Wallbox kann 1-/3-phasig umschalten (oder Ausdruck mit gelesenen Werten)
   compat: [...]                 # Prüfpunkte der Kompatibilitätsprüfung, siehe ems/compat.py
@@ -341,3 +342,7 @@ class ProfileDriver(Driver):
 
     def control_refresh_s(self, name: str) -> float:
         return float((self.controls.get(name) or {}).get("refresh_s", 0))
+
+    def control_min_write_s(self, name: str) -> float | None:
+        gap = (self.controls.get(name) or {}).get("min_write_s")
+        return None if gap is None else float(gap)

@@ -128,6 +128,7 @@ class DeviceConfig(BaseModel):
     enabled: bool = True
     timeout_s: float = 3.0
     request_delay_ms: float | None = None   # Pause zwischen Anfragen (z. B. Huawei)
+    min_write_s: float | None = Field(None, ge=0, le=300)   # Mindestabstand zwischen Regelbefehlen; None = Vorgabe
     kind: Literal["inverter", "hybrid", "meter", "wallbox", "heater", "switch", "heatpump", "ems"] | None = None
     parent_meter: str | None = None         # Zähler, hinter dem dieses Gerät hängt (Bereich)
     # Funktion im EMS: flow = zählt im Energiefluss (Anzeige, Statistik, Regelung, Logik über Anlagenwerte),

@@ -41,6 +41,7 @@ class Plan:
     priority: int
     note: str = ""
     min_w: float = 0.0             # nicht weiter reduzierbar ohne Abschalten
+    shed: bool = False             # von Lastmanagement oder Bezugsgrenze zurückgenommen: sofort schreiben
     reserve_w: float = 0.0         # könnte zusätzlich Überschuss aufnehmen
 
 
@@ -635,7 +636,7 @@ class FlexController:
             elif ms.limiting and excess > -hyst:
                 for p in sub:   # in der Hysterese: keine Erhöhung zulassen
                     if p.planned_w > p.current_w and p.params is not None:
-                        self._cap(p, p.current_w)
+                        self._cap(p, self._hold_w(p))
                         p.note = f"Lastmanagement {m.name}"
             else:
                 ms.limiting = False
@@ -662,8 +663,18 @@ class FlexController:
         # unbekannte Phasenlage: ungünstigster Fall (alles auf einer Phase)
         return [delta / 230.0] * 3
 
+    def _hold_w(self, p: Plan) -> float:
+        """Leistung, bei der ein Verbraucher bleiben darf, ohne mehr zu bekommen. Autos laden immer etwas unter der
+        Vorgabe: Mit dem Messwert allein würde der Ladestrom Ampere für Ampere sinken."""
+        sp = p.device.setpoint("charge").params if p.control == "charge" else None
+        if not sp or not sp.get("enabled") or p.current_w <= 0:
+            return p.current_w
+        ph = p.params.get("phases") or self._phases(p.device)
+        return max(p.current_w, sp["amps"] * self._lp(p.device).voltage * ph)
+
     def _cap(self, p: Plan, watts: float) -> None:
         d = p.device
+        p.shed = True
         if p.control == "charge":
             lp = self._lp(d)
             ph = p.params.get("phases") or self._phases(d)

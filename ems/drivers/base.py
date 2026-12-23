@@ -82,5 +82,9 @@ class Driver(ABC):
         """Intervall, in dem ein Befehl zyklisch wiederholt werden muss (Watchdog im Gerät)."""
         return 0.0
 
+    def control_min_write_s(self, name: str) -> float | None:
+        """Mindestabstand zwischen zwei Befehlen laut Hersteller (None = allgemeine Vorgabe)."""
+        return None
+
     async def close(self) -> None:
         pass

@@ -166,7 +166,7 @@ class Controller:
 
         async def finish(d):
             if d.id in alloc and alloc[d.id] is not None:
-                await d.apply_pv_limit(alloc[d.id], 0.0, 0.0)
+                await d.apply_pv_limit(alloc[d.id], 0.0, 0.0, urgent=True)
                 for name, sp in list(d.sp.items()):
                     if name != "pv_limit" and sp.active:
                         await d.apply(name, None)
@@ -233,13 +233,13 @@ class Controller:
                 jobs.append(d.apply_battery(batt_targets[d.id], bc.deadband_w, bc.refresh_s))
             if d.id in mode_targets:
                 jobs.append(d.apply_battery_mode(mode_targets[d.id], bc.refresh_s))
+        ev_cap = bool(self.grid_limit) and self.grid_limit.get("ev_max_w") is not None      # Netzbetreiber: ohne Warten
         for p in self.flex.plans:
             if p.params is not None and p.device.state.online:
-                main = p.params.get("watts", 0)
-                db = 50.0
+                db = 50.0                       # gilt nur für Leistungen (W)
                 if p.device.kind == "heater" and p.device.cfg.heater and not p.device.cfg.heater.stages_w:
                     db = max(0.0, p.device.cfg.heater.deadband_w)
-                jobs.append(p.device.apply(p.control, p.params, db if isinstance(main, (int, float)) else 0.0))
+                jobs.append(p.device.apply(p.control, p.params, db, urgent=p.shed or ev_cap))
         by_id = {d.id: d for d in self.flow_devices}
         if logic:
             for dev_id, bid in logic.controlled.items():
@@ -248,8 +248,7 @@ class Controller:
         for dev_id, (control, params) in logic_targets.items():
             d = by_id.get(dev_id)
             if d is not None and d.state.online:
-                db = 50.0 if control in ("power", "charge") else 0.0
-                jobs.append(d.apply(control, params, db))
+                jobs.append(d.apply(control, params, 50.0, urgent=ev_cap))
         if self.logic is not None:
             for dev_id in self.logic.pop_released():
                 d = by_id.get(dev_id)

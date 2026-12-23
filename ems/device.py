@@ -21,6 +21,17 @@ _MAIN = {"pv_limit": "watts", "battery_power": "watts", "power": "watts", "charg
          "battery_mode": "mode", "sg_ready": "state"}
 
 
+# Mindestabstand zwischen zwei Befehlen, wenn weder Gerät noch Profil etwas anderes sagen. Ladestrom: Das Auto braucht
+# selbst einige Sekunden, bis es folgt, und Hersteller empfehlen das (KEBA: über 5 s).
+_MIN_WRITE_S = {"charge": 5.0}
+
+
+def _charge_level(new: dict, old: dict) -> float:
+    """Mehr (> 0) oder weniger (< 0) Ladeleistung als bisher; ohne Phasenangabe zählt nur der Strom."""
+    a, b = new.get("phases"), old.get("phases")
+    return new["amps"] * a - old["amps"] * b if a and b else new["amps"] - old["amps"]
+
+
 def _min_nonzero(*vals: float) -> float:
     nz = [v for v in vals if v]
     return min(nz) if nz else 0.0
@@ -30,6 +41,7 @@ def _min_nonzero(*vals: float) -> float:
 class _Setpoint:
     params: dict | None = None       # zuletzt geschriebene Werte (None = freigegeben)
     written_at: float = 0.0
+    tried_at: float | None = None    # letzter Schreibversuch (für den Mindestabstand)
     active: bool = False             # wurde jemals gesteuert (-> beim Beenden freigeben)
     error: str | None = None
     fails: int = 0                   # Schreibfehler hintereinander
@@ -253,13 +265,35 @@ class Device:
         for k, v in params.items():
             old = sp.params.get(k)
             if k == main and isinstance(v, (int, float)) and isinstance(old, (int, float)):
-                if abs(v - old) > deadband:
+                # Totband nur für Leistungen: Ampere, Ein/Aus und Betriebsarten zählen immer
+                if (abs(v - old) > deadband) if k == "watts" else v != old:
                     return True
             elif v != old:
                 return True
         return refresh > 0 and time.monotonic() - sp.written_at >= refresh
 
-    async def apply(self, name: str, params: dict | None, deadband: float = 0.0, refresh: float = 0.0) -> None:
+    def min_write_s(self, name: str) -> float:
+        """Mindestabstand zwischen zwei Befehlen an dieses Gerät (s)."""
+        gap = self.cfg.min_write_s
+        if gap is None:
+            gap = self.driver.control_min_write_s(name)
+        if gap is None:
+            gap = _MIN_WRITE_S.get(name, 0.0)
+        watchdog = self.driver.control_refresh_s(name)       # Zeitüberwachung im Gerät geht vor
+        return min(gap, watchdog) if watchdog else gap
+
+    @staticmethod
+    def _stops(name: str, sp: _Setpoint, params: dict | None) -> bool:
+        """Freigeben, Ausschalten und Absenken einer Leistung warten nicht auf den Mindestabstand."""
+        if params is None or params.get("enabled") is False or params.get("on") is False:
+            return True
+        old, new = (sp.params or {}).get("watts"), params.get("watts")
+        return old is not None and new is not None and new < old
+
+    async def apply(self, name: str, params: dict | None, deadband: float = 0.0, refresh: float = 0.0,
+                    urgent: bool = False) -> None:
+        """Vorgabe schreiben, wenn sie sich geändert hat oder wiederholt werden muss. urgent = Schutzfunktion (z. B.
+        Lastmanagement): nicht auf den Mindestabstand warten."""
         if not self.can(name):
             return
         sp = self.setpoint(name)
@@ -273,6 +307,12 @@ class Device:
             return
         if sp.fails >= 3 and time.monotonic() < sp.retry_at:
             return
+        if name == "charge" and params and (sp.params or {}).get("enabled") and _charge_level(params, sp.params) > 0:
+            urgent = False                                   # mehr Ladestrom ist nie eilig
+        if (sp.tried_at is not None and not urgent and not self._stops(name, sp, params)
+                and time.monotonic() - sp.tried_at < self.min_write_s(name)):
+            return                                           # kommt in einem der nächsten Zyklen mit dem dann gültigen Wert
+        sp.tried_at = time.monotonic()
         try:
             await self.driver.control(name, params)
             sp.params, sp.written_at = (dict(params) if params is not None else None), time.monotonic()
@@ -286,11 +326,11 @@ class Device:
             sp.retry_at = time.monotonic() + WRITE_RETRY_S
             log.warning("%s: %s schreiben fehlgeschlagen: %s", self.id, name, exc)
 
-    async def apply_pv_limit(self, watts: float | None, deadband: float, refresh: float) -> None:
+    async def apply_pv_limit(self, watts: float | None, deadband: float, refresh: float, urgent: bool = False) -> None:
         if not self.cfg.control.pv_limit:
             return
         await self.apply("pv_limit", None if watts is None else {"watts": watts, "rated": self.rated_power},
-                         deadband, refresh)
+                         deadband, refresh, urgent)
 
     async def apply_battery(self, watts: float | None, deadband: float, refresh: float) -> None:
         if not self.cfg.control.battery:

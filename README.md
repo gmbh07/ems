@@ -349,6 +349,13 @@ abrufen“ bleiben auch gesperrt bedienbar, ebenso Schalter für den laufenden B
 wird im Hintergrund alle 5–15 s neu versucht und hält die übrige Regelung nicht auf. Ist es zurück, schreibt das EMS die
 aktuelle Vorgabe erneut. Lehnt ein Gerät Vorgaben dreimal hintereinander ab, folgt der nächste Versuch nach 10 s.
 
+**Abstände:** Gelesen wird im Regelintervall (Standard 2 s). Geschrieben wird nur bei einer Änderung – Leistungen ab dem
+Totband (PV und Speicher 50 W, Heizstab 20 W), Ladestrom, Ein/Aus und Betriebsarten immer – und zur Wiederholung, wenn
+das Gerät eine Zeitüberwachung hat. Zwischen zwei Befehlen liegt ein Mindestabstand: Wallboxen 5 s, KEBA P40 5,5 s
+(Hersteller: über 5 s), OCPP 10 s; beim Gerät mit „Mindestabstand Regelbefehle“ änderbar. Abschalten, Freigeben, das
+Absenken einer Leistung und das Drosseln durch Lastmanagement, Bezugsgrenze oder Netzbetreiber warten nicht darauf. Eine kürzere
+Wiederholzeit des Geräts geht vor.
+
 **Speicher mit Betriebsarten-Steuerung** kennen nur Betriebsarten statt Watt-Vorgaben (Normal, Entladen sperren,
 Laden aus dem Netz, teils Entladen). Das EMS nutzt sie so: Bei *Eigenverbrauch* regelt der Wechselrichter selbst;
 das EMS sperrt nur das Entladen, wenn das Auto nicht aus dem Hausspeicher geladen werden soll. Bei *fester* oder
@@ -1220,6 +1227,7 @@ controls:                     # pv_limit {watts,pct,rated} | battery_power {watt
     write:   [{addr: 200, type: u16, value: "pct * 10"}]
     release: [{addr: 200, type: u16, value: 1000}]
     refresh_s: 60
+    min_write_s: 5            # optional: Mindestabstand zwischen zwei Befehlen laut Hersteller
 discovery:                    # optional: Erkennung bei der Netzwerksuche
   - {port: 502, unit_ids: [1], read: {addr: 30000, type: str, count: 8}, match: "contains(value, 'XYZ')"}
 ```

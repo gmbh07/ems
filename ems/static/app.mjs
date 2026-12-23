@@ -1866,7 +1866,8 @@ function deviceFields(kind, entry, devices, selfId) {
       help: "Angekreuzte Wechselrichter zählen zusätzlich zur PV-Summe, ohne Warnung vor Doppelzählung. Sie müssen selbst im Energiefluss sein.",
       info: "Der andere Energiemanager (z. B. smart1) liefert eine PV-Summe. Fehlt darin ein Wechselrichter, wird der Hausverbrauch zu niedrig angezeigt. Diesen Wechselrichter als eigenes Gerät einbinden, in den Energiefluss aufnehmen und hier ankreuzen. Nicht ankreuzen: Wechselrichter, die in der Summe schon enthalten sind – die bleiben auf „Nur Monitoring“." }]] : []),
   ] : [];
-  return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten ohne Regelung. Erst wenn das hier an ist und die Funktion „Energiefluss“ gewählt ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }]] };
+  return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten ohne Regelung. Erst wenn das hier an ist und die Funktion „Energiefluss“ gewählt ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }],
+    ...(kind === "meter" ? [] : [["min_write_s", "Mindestabstand Regelbefehle", "num", { unit: "s", help: "leer = Vorgabe des Geräts (Wallboxen 5 s, KEBA P40 5,5 s, OCPP 10 s, sonst jeder Durchlauf). Abschalten und Drosseln zum Schutz gehen sofort" }]])] };
 }
 
 function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset }) {

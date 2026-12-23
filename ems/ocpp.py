@@ -570,3 +570,6 @@ class OcppDriver(Driver):
 
     def control_refresh_s(self, name: str) -> float:
         return 300.0
+
+    def control_min_write_s(self, name: str) -> float:
+        return 10.0                                  # jedes Ladeprofil ist eine eigene Nachricht mit Antwort
