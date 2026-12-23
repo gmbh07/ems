@@ -723,6 +723,14 @@ Leistungsvorgaben des Netzbetreibers, die über **digitale Eingänge** kommen �
 - **Inbetriebnahme**: Unter „Status“ lässt sich jede Stufe für 5 Minuten erzwingen, um die Abregelung zu prüfen; danach gelten wieder die Eingänge.
 - **API**: `GET /api/grid_operator` (Status, Eingänge, aktive Stufe), `POST /api/grid_operator/test` `{"stage": 0, "minutes": 5}` (Admin). Einstellungen über `PUT /api/settings/grid_operator`.
 
+Mehrere Wechselrichter und Speicher:
+
+- Als Eingang gilt auch ein Rohwert eines Geräts, das nur im Monitoring läuft (z. B. der Schaltkontakt an einem anderen Energiemanager).
+- Bei SunSpec-Hybriden wirkt die Begrenzung auf die AC-Abgabe; ein DC-gekoppelter Speicher lädt dabei weiter.
+- Nicht regelbare Erzeuger werden bei Ausfall des Netzzählers von der sicheren Grenze abgezogen. Bei 0 % speisen sie weiter ein –
+  für eine vollständige Abschaltung muss jeder Erzeuger geregelt werden.
+- Meldet ein Speicher keine Lade-/Entladeleistung, muss sie am Gerät eingetragen werden, sonst wird er nicht geregelt (Hinweis im Energiefluss).
+
 ### Netzanschlusskonzept prüfen (Regelung → Netzanschluss (NAK))
 
 Die Werte aus dem Netzanschlusskonzept des Netzbetreibers eintragen: Gültigkeit, Maximalkapazität, netzwirksame

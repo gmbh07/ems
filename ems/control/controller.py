@@ -113,6 +113,7 @@ class Controller:
         self.quarter = QuarterMeter(tz=cfg.site.timezone)   # Viertelstunden-Bezug (Netzentgelt, Peak Shaving)
         self.import_limit_w: float | None = None              # in diesem Zyklus erlaubter Bezug (Peak Shaving)
         self.peak_state: str | None = None                    # Vorlage „Netzspitze“: None/normal/hold/recharge
+        self._dc_delta_w = 0.0                                # Speicheränderung hinter AC-begrenzten Wechselrichtern
         self._shaving_w = 0.0                                 # Entladung für Netzspitzen in diesem Zyklus
         self.peak_base_w: float | None = None                 # Grenze der Vorlage ohne Guthaben der Viertelstunde
         self.gridop = GridOperator()                          # Netzbetreibervorgaben (höchste Priorität)
@@ -307,6 +308,11 @@ class Controller:
                  and d.v("battery_power") is not None]
         if ems_b and oth_b:
             out.append(f"Speicher wird möglicherweise doppelt gezählt: {', '.join(ems_b)} und {', '.join(oth_b)}.")
+        if self.cfg.battery_control.mode != "off":
+            for d in fl:
+                if d.can_control_battery and not d.max_charge and not d.max_discharge:
+                    out.append(f"Speicher {d.name} wird nicht geregelt: Das Gerät meldet keine Lade- und Entladeleistung. "
+                               "Beides unter Geräte → Bearbeiten eintragen.")
         # Energiebilanz: Verbrauch = Netz + Erzeugung − Speicherladung kann nicht deutlich negativ sein
         st = self.site or {}
         load, pv, batt, grid = (st.get(k) for k in ("load_power", "pv_power", "battery_power", "grid_power"))
@@ -372,7 +378,10 @@ class Controller:
                 return None
             if parts[2] == "online":
                 return 1 if d.state.online else 0
-            return d.v(parts[2]) if d.state.online else None
+            if not d.state.online:
+                return None
+            v = d.v(parts[2])           # sonst Rohpunkt des Geräts (z. B. digitaler Eingang eines Energiemanagers)
+            return v if v is not None else d.driver.last.get(parts[2])
         if src.startswith("site:"):
             return self.site.get(src[5:])
         if self.logic is not None and src.startswith(("blk:", "logic:")):
@@ -769,6 +778,7 @@ class Controller:
         self.forecast_info = None
         self._delay_active = False
         self._shaving_w = 0.0
+        self._dc_delta_w = 0.0
         if bc.mode == "off" or not ctrl:
             self.targets["battery_total_w"] = None
             self._last_batt_total = None
@@ -856,6 +866,8 @@ class Controller:
             self._batt_charge_reserve = 0.0 if self._delay_active else max(0.0, chargeable - alloc_total)
         self.targets["battery_total_w"] = round(alloc_total, 1)
         self._last_batt_total = alloc_total
+        # DC-gekoppelte Speicher ändern die AC-Abgabe ihres Wechselrichters selbst (für die PV-Grenze herausrechnen)
+        self._dc_delta_w = sum(alloc[d.id] - (d.v("battery_power") or 0) for d in ctrl if d.driver.limit_is_ac)
         targets: dict[str, float | None] = {**release, **alloc}
         return targets, alloc_total - actual
 
@@ -872,6 +884,9 @@ class Controller:
             return release
 
         rated_sum = sum(d.rated_power or 0 for d in ctrl)
+        ctrl_ids = {d.id for d in ctrl}             # nicht regelbare Erzeuger (Laden eines AC-Speichers zählt nicht negativ)
+        uncontrolled = sum(max(0.0, d.pv_basis) for d in self.flow_devices
+                           if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids)
         limits: list[float] = []
 
         ext_w = self.external.get("pv_limit_w", ext_to)
@@ -901,16 +916,15 @@ class Controller:
             if grid is None:
                 # Netzzähler ausgefallen -> sichere Grenze
                 fs = pc.failsafe_limit_w if pc.failsafe_limit_w is not None else max_export
-                limits.append(fs)
+                if fs is not None:
+                    fs = max(0.0, fs - uncontrolled)
+                    limits.append(fs)
                 log.warning("Netzleistung unbekannt – PV-Failsafe-Grenze %s W aktiv", fs)
             else:
                 limits.append(self._export_cap(ctrl, batt_delta, max_export))
 
         # Netzbetreibervorgabe: höchste Priorität, als zusätzliche Obergrenze (min) – nichts kann sie lockern
         if gl is not None:
-            ctrl_ids = {d.id for d in ctrl}
-            uncontrolled = sum(d.pv_basis for d in self.flow_devices
-                               if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids)
             gen_cap = max(0.0, gl["limit_w"] - uncontrolled)
             if gl["target"] == "feed_in" and self.site.get("grid_power") is not None:
                 go_cap = min(self._export_cap(ctrl, batt_delta, gl["limit_w"]), rated_sum or float("inf"))
@@ -958,6 +972,8 @@ class Controller:
         # Entlädt der Speicher, während PV abgeregelt ist, soll PV die Entladung ersetzen
         batt_now = self.site.get("battery_power") or 0.0
         headroom += max(0.0, -(batt_now + batt_delta))
+        # Mehr Ladung hinter einem AC-begrenzten Wechselrichter senkt dessen Abgabe schon von selbst
+        headroom -= self._dc_delta_w
         # Verbraucher bekommen abgeregelte PV über die Überschussschätzung (flex.py, _curtailed)
         return actual + pc.gain * headroom
 

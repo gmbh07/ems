@@ -163,6 +163,8 @@ class Device:
     @property
     def pv_basis(self) -> float:
         """Aktuelle Leistung, auf die sich die PV-Begrenzung bezieht."""
+        if self.kind == "hybrid" and self.driver.limit_is_ac and self.v("ac_power") is not None:
+            return max(0.0, float(self.v("ac_power")))
         if self.kind in ("hybrid", "ems"):
             return float(self.v("pv_power") or self.v("ac_power") or 0)
         return float(self.v("ac_power") or self.v("pv_power") or 0)

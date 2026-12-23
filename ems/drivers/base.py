@@ -47,6 +47,7 @@ class Driver(ABC):
     vendor: str = "generic"
     model: str = ""
     kind: str = "inverter"      # Kategorie: inverter | hybrid | meter | wallbox | heater | switch
+    limit_is_ac: bool = False   # PV-Begrenzung wirkt auf die AC-Abgabe (DC-gekoppelter Speicher lädt daran vorbei)
     verified: bool = True       # Registerkarte am echten Gerät verifiziert?
 
     def __init__(self, options: dict | None = None):

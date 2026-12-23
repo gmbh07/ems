@@ -52,6 +52,7 @@ def _scaled(regs, off, sf_off, dtype="i16"):
 
 class SunSpecDriver(Driver):
     vendor = "SunSpec"
+    limit_is_ac = True          # WMaxLimPct begrenzt die Wirkleistung am AC-Ausgang
 
     def __init__(self, conn, unit_id, options=None):
         super().__init__(options)
