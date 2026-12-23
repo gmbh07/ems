@@ -134,12 +134,20 @@ OpenDTU unter Einstellungen → Modbus „Modbus TCP“ aktivieren, Port 502. St
 erlaubt. Mit jeder Firmware funktioniert die Variante „Web-API“ über `/api/livedata/status`. Die Gerätesuche findet die OpenDTU
 auf beiden Wegen.
 
-**Leistung begrenzen** kann nur die Variante „Web-API“ (der Modbus-Server ist rein lesend): Admin-Passwort der OpenDTU
+**Leistung begrenzen** geht auf zwei Wegen.
+
+*Web-API* (jede Firmware): Admin-Passwort der OpenDTU
 am Gerät eintragen und die Regelung freigeben. Das EMS rechnet die Vorgabe in Prozent der Nennleistung um und schickt
 allen Wechselrichtern denselben Wert über `/api/limit/config` – nicht dauerhaft, also ohne den Speicher des
 Wechselrichters abzunutzen. Der Befehl geht per Funk und wirkt erst nach einigen Sekunden; bestätigt ein
 Wechselrichter ihn nicht, wird er wiederholt und am Gerät gemeldet. Beim Beenden hebt das EMS die Begrenzung auf
 (oder setzt die sichere Grenze). Stürzt es ab, bleibt sie bis zum nächsten Neustart des Wechselrichters bestehen.
+
+*Modbus* (nur eine Firmware mit Schreibzugriff): in der OpenDTU unter Einstellungen → Modbus „Leistungsbegrenzung über
+Modbus erlauben“ einschalten. Die OpenDTU bietet dann zusätzlich die SunSpec-Modelle 120 und 123 an; das EMS erkennt das
+innerhalb einer Minute. Verteilung, Mindestabstand und Wiederholung über Funk übernimmt die Firmware. Meldet sich das EMS
+nicht mehr, hebt sie die Begrenzung nach der Rückfallzeit (`revert_timeout_s`, Standard 300 s) selbst auf. Modbus kennt
+kein Passwort: Jedes Gerät im Netzwerk könnte begrenzen. Nur einen der beiden Wege zum Regeln verwenden.
 
 ### SHRDZM Smartmeter-Modul (Smart Meter des Netzbetreibers)
 

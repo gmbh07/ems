@@ -19,6 +19,7 @@ SMA (Unit 126), Kostal Plenticore (Port 1502, Unit 71), KACO, ABB/FIMER, Huawei-
 from __future__ import annotations
 
 import logging
+import time
 
 from ..modbus import decode, encode
 from .base import Driver
@@ -293,6 +294,62 @@ class SunSpecDriver(Driver):
         if pct > 0 and self.options.get("allow_grid_charge"):
             await self.conn.write(start + 15, [1], self.unit_id)  # ChaGriSet = GRID (Laden aus dem Netz erlaubt)
         await self.conn.write(start + 3, [3], self.unit_id)  # StorCtl_Mod: Lade- und Entladegrenze aktiv
+
+
+class OpenDTUSunSpec(SunSpecDriver):
+    """OpenDTU mit Modbus-Server (Unit 125, Summe aller Wechselrichter).
+
+    Begrenzen kann nur eine Firmware, die bei erlaubtem Schreibzugriff zusätzlich die Modelle 120 (Nennleistung),
+    123 (Begrenzung) und 64900 anbietet. Mindestabstand, Kontrolle und Wiederholung über Funk erledigt die Firmware.
+    Modell 64900: erreichbare Wechselrichter, davon ohne Bestätigung, davon ohne Befehlsfreigabe, Restzeit bis Rückfall.
+    """
+    STATUS_MODEL = 64900
+    CONFIRM_S = 60.0       # so lange darf die Bestätigung über Funk dauern
+    RESCAN_S = 60.0        # Schreibzugriff kann in der OpenDTU später ein- oder ausgeschaltet werden
+
+    def __init__(self, conn, unit_id, options=None):
+        super().__init__(conn, unit_id, options)
+        self._scan_next = 0.0
+        self._open_since: float | None = None
+
+    async def setup(self):
+        self.models.clear()
+        self.capabilities.discard("pv_limit")
+        await super().setup()
+        self._scan_next = time.monotonic() + self.RESCAN_S
+
+    async def read(self):
+        now = time.monotonic()
+        if 113 not in self.models:
+            await self.setup()                     # vorige Neuerkennung wurde unterbrochen
+        elif now >= self._scan_next:
+            self._scan_next = now + self.RESCAN_S
+            # Nach dem Wechselrichtermodell folgt 120 (Schreiben erlaubt) oder das Ende
+            start, length = self.models[113]
+            if ((await self.conn.read(start + length, 1, self.unit_id))[0] == 120) != (123 in self.models):
+                await self.setup()
+        out = await super().read()
+        msgs = []
+        if 123 not in self.models:
+            msgs.append({"level": "info", "text": "Nur Anzeige: Zum Begrenzen in der OpenDTU unter Einstellungen → Modbus die "
+                                                  "Leistungsbegrenzung erlauben (nur mit passender Firmware) oder die Variante „Web-API“ verwenden."})
+        elif not out.get("rated_power"):
+            msgs.append({"level": "info", "text": "Leistungsbegrenzung noch nicht möglich: Die OpenDTU kennt die Nennleistung der "
+                                                  "Wechselrichter noch nicht (nach einem Neustart erst bei Tageslicht)."})
+        if self.STATUS_MODEL in self.models:
+            start, _ = self.models[self.STATUS_MODEL]
+            reachable, unconfirmed, disabled, _rest = await self.conn.read(start, 4, self.unit_id)
+            out["inverters_online"] = float(reachable)
+            self._open_since = (self._open_since or now) if unconfirmed else None
+            if disabled:
+                msgs.append({"level": "warn", "text": f"{disabled} Wechselrichter nicht regelbar: In der OpenDTU beim Wechselrichter "
+                                                      "das Senden von Befehlen erlauben."})
+            if self._open_since is not None and now - self._open_since >= self.CONFIRM_S:
+                msgs.append({"level": "warn", "text": f"{unconfirmed} Wechselrichter bestätigen die Leistungsbegrenzung nicht – "
+                                                      "Funkverbindung prüfen."})
+        self.messages = msgs
+        self.last = dict(out)
+        return out
 
 
 def _string(regs) -> str:

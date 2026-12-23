@@ -8,7 +8,7 @@ from .http_drivers import HTTP_DRIVERS
 from .loxone import LOXONE_DRIVERS
 from .mqtt_drivers import GoeMqtt
 from .profile_driver import ProfileDriver, find_profile, list_profiles, load_profile
-from .sunspec import SunSpecDriver
+from .sunspec import OpenDTUSunSpec, SunSpecDriver
 
 HTTP_DRIVERS["goe_mqtt"]["cls"] = GoeMqtt
 HTTP_DRIVERS.update(LOXONE_DRIVERS)
@@ -118,12 +118,13 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
     },
     "opendtu_sunspec": {
         "name": "OpenDTU (Modbus TCP / SunSpec, Summe aller Wechselrichter)", "vendor": "OpenDTU",
-        "kind": "inverter", "port": 502, "unit_id": 125, "controls": [], "options": {"battery_control": False},
-        "source": "OpenDTU Modbus-Server (SunSpec-Modell 113)", "group": "opendtu", "verified": False,
+        "kind": "inverter", "port": 502, "unit_id": 125, "controls": ["pv_limit"], "options": {"battery_control": False},
+        "source": "OpenDTU Modbus-Server (SunSpec-Modelle 113, 120, 123)", "group": "opendtu", "verified": False,
         "hint": "Benötigt eine OpenDTU-Firmware mit Modbus-Server (Einstellungen → Modbus: „Modbus TCP aktivieren“, "
                 "Port 502). Unit-ID 125 liefert die Summe aller Wechselrichter als SunSpec-Wechselrichter "
-                "(Leistung, Ertrag, DC-Leistung). Nur lesen – zum Begrenzen der Leistung die "
-                "Variante „Web-API“ verwenden (gleiche Firmware). Standardmäßig erlaubt die OpenDTU nur einen Modbus-Client gleichzeitig. Ohne Modbus-Firmware "
+                "(Leistung, Ertrag, DC-Leistung). Leistung begrenzen: nur mit einer Firmware, die unter Einstellungen → "
+                "Modbus „Leistungsbegrenzung über Modbus erlauben“ anbietet; sonst die Variante „Web-API“ verwenden. "
+                "Standardmäßig erlaubt die OpenDTU nur einen Modbus-Client gleichzeitig. Ohne Modbus-Firmware "
                 "die Variante „Web-API“ verwenden.",
     },
     "enphase_iq_gateway": {
@@ -236,7 +237,8 @@ def create_driver(cfg: DeviceConfig, pool: ConnectionPool, profile_dirs: list[st
         delay = (cfg.request_delay_ms or 0) / 1000
         conn = pool.get(cfg.host, cfg.port or v.get("port", 502), cfg.timeout_s, delay)
         unit = cfg.unit_id if cfg.unit_id is not None else v.get("unit_id", 1)
-        return SunSpecDriver(conn, unit, {**v.get("options", {}), **(cfg.options or {})})
+        cls = OpenDTUSunSpec if cfg.driver == "opendtu_sunspec" else SunSpecDriver
+        return cls(conn, unit, {**v.get("options", {}), **(cfg.options or {})})
     profile = load_profile(find_profile(cfg.driver, profile_dirs))
     d = profile.get("defaults") or {}
     delay_ms = cfg.request_delay_ms if cfg.request_delay_ms is not None else d.get("request_delay_ms", 0)
