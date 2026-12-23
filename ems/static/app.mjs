@@ -397,13 +397,14 @@ function Flow({ site, devices = [] }) {
   const nodes = grp ? grp.items.map(x => ({ ...x, dir: grp.dir })) : groups;
   const mid = grp ? { name: grp.name, v: grp.v == null ? null : Math.abs(grp.v), soc: grp.soc } : { name: "Hausverbrauch", v: home };
   const CX = 320, CY = 222, R = 142, r = 38, many = nodes.length > 6, H = nodes.length === 1 ? 250 : 462, T = nodes[0]?.soc != null ? 18 : 0;
-  const max = Math.max(500, ...nodes.map(n => Math.abs(n.v || 0)));
+  const max = Math.max(500, ...nodes.map(n => Math.abs(n.v || 0)));   // für die Balken in der Geräteliste
   // Ringfarbe nach Richtung: grün = Erzeugung, Einspeisung, Laden · orange = Verbrauch, Netzbezug, Entladen
   const ring = (n) => { const g = grp?.id || n.id; return Math.abs(n.v || 0) <= 20 ? "var(--axis)" : (g === "pv" ? n.v > 0 : g === "grid" ? n.v < 0 : g === "battery" ? n.v > 0 : false) ? "var(--flow-green)" : "var(--flow-orange)"; };
+  // Tempo der Punkte: steigt bis 150 W, darüber gleichbleibend ruhig (die Leistung steht als Zahl daneben)
   const lines = nodes.map((n, i) => {
     const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
     const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0;
-    return { x, y, uy, x1: CX + ux * 7, y1: CY + uy * 7, x2: x - ux * r, y2: y - uy * r, color: ring(n), speed: on ? (inward ? -1 : 1) * (22 + 48 * Math.sqrt(Math.abs(n.v) / max)) : 0 };
+    return { x, y, uy, x1: CX + ux * 7, y1: CY + uy * 7, x2: x - ux * r, y2: y - uy * r, color: ring(n), speed: on ? (inward ? -1 : 1) * (22 + 18 * Math.sqrt(Math.min(1, Math.abs(n.v) / 150))) : 0 };
   });
   const click = (fn) => ({ role: "button", tabindex: "0", onClick: fn, onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } });
   const open = (n) => setPath(grp ? (n.dev ? [grp.id, sel?.id === n.id ? undefined : n.id].filter(Boolean) : [grp.id]) : [n.id]);
