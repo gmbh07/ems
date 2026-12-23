@@ -333,9 +333,26 @@ a.tile.link:hover { border-color: var(--accent); }
 
   /* Anzeigetabellen: seitlich wischen, erste Spalte bleibt stehen */
   .scroll > table:not([data-stack]) :is(th, td):first-child:not([colspan]) { position: sticky; left: 0; z-index: 1; background: var(--surface); }
-  .scroll > table:not([data-stack]) td:first-child:not([colspan]) { max-width: 45vw; overflow-wrap: anywhere; }
+  .scroll > table:not([data-stack]) td:first-child:not([colspan]) { max-width: 45vw; overflow-wrap: break-word; }
 
-  /* Tabellen zum Bearbeiten: jede Zeile eine Karte, Überschrift über dem Wert */
+  /* Übersicht → Geräte: links Name und Art, rechts Leistung und Status */
+  .devtab, .devtab > tbody { display: block; }
+  .devtab > thead { display: none; }
+  .devtab > tbody > tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--grid); }
+  .devtab > tbody > tr:last-child { border-bottom: 0; }
+  .devtab > tbody > tr > td { position: static !important; max-width: none !important; border: 0; padding: 0; min-width: 0; overflow-wrap: break-word; }
+  .devtab td:nth-child(1) { grid-area: 1 / 1; font-weight: 600; }
+  .devtab td:nth-child(1) .muted { font-weight: 400; }
+  .devtab td:nth-child(3) { grid-area: 1 / 2; font-weight: 600; }
+  .devtab td:nth-child(3) .muted { font-weight: 400; }
+  .devtab td:nth-child(2) { grid-area: 2 / 1; font-size: .85rem; color: var(--text-2); }
+  .devtab td:nth-child(2) > div { display: inline; font-size: inherit; }
+  .devtab td:nth-child(2) > div::before { content: " · "; }
+  .devtab td:nth-child(5) { grid-area: 2 / 2; text-align: right; align-self: end; }
+  .devtab td:nth-child(4) { grid-area: 3 / 1 / auto / -1; }
+  .devtab td.none { display: none; }
+
+  /* jede Zeile eine Karte, Überschrift über dem Wert; ohne Eingabefelder ist die erste Spalte der Titel */
   table[data-stack], table[data-stack] > tbody { display: block; }
   table[data-stack] > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   table[data-stack] > tbody > tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; align-items: end;
@@ -343,6 +360,9 @@ a.tile.link:hover { border-color: var(--accent); }
   table[data-stack] > tbody > tr:has(input, select, textarea) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   table[data-stack] > tbody > tr > :is(td, th) { display: block; border: 0; padding: 0; min-width: 0; text-align: left; white-space: normal !important; overflow-wrap: anywhere; }
   table[data-stack] > tbody > tr > :is(td, th)[data-l]:not([data-l=""])::before { content: attr(data-l); display: block; font-size: .78rem; font-weight: 400; color: var(--text-2); margin-bottom: 3px; }
+  table[data-stack] > tbody > tr:not(:has(input, select, textarea)) { align-items: start; }
+  table[data-stack] > tbody > tr:not(:has(input, select, textarea)) > td:first-child { grid-column: 1 / -1; font-weight: 600; }
+  table[data-stack] > tbody > tr:not(:has(input, select, textarea)) > td:first-child[data-l]::before { display: none !important; }
   table[data-stack] > tbody > tr > :is(td, th)[colspan]:not([colspan="1"]) { grid-column: 1 / -1; }
   table[data-stack] > tbody > tr > td:empty { display: none; }
   table[data-stack] > tbody > tr > td:last-child:has(> button) { grid-column: 1 / -1; text-align: right; }

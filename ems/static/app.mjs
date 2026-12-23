@@ -945,11 +945,11 @@ function Overview({ user }) {
     ${limits.length > 0 && html`<div class="card"><h2>Lastmanagement</h2>${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${devs.find(d => d.id === id)} />`)}</div>`}
     ${sensors.length > 0 && html`<div class="tiles">${sensors.map(({ d, m, c }) => html`<div class="tile"><div class="label">${c.label || METRIC[m] || d.raw_meta?.[m]?.label || m}</div>
       <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
-    <div class="card"><h2>Geräte</h2><div class="scroll"><table><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
-      ${devs.map(d => html`<tr><td>${d.name}<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div></td><td>${KIND[d.kind] || d.kind}${d.function === "monitor" ? html`<div class="muted small">nur Monitoring</div>` : ""}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
+    <div class="card"><h2>Geräte</h2><div class="scroll"><table class="devtab"><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
+      ${devs.map(d => html`<tr><td>${d.name}${d.model !== d.name && html`<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div>`}</td><td>${KIND[d.kind] || d.kind}${d.function === "monitor" ? html`<div class="muted small">nur Monitoring</div>` : ""}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
         <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" || d.kind === "ems" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
           ${d.values.battery_soc != null && html`<div class="muted small">SOC ${pct(d.values.battery_soc)}</div>`}</td>
-        <td class="small">${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
+        <td class=${`small${d.setpoints.pv_limit_w == null && d.setpoints.battery_power_w == null && !d.flex?.note ? " none" : ""}`}>${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
         <td>${d.online ? html`<span class="badge"><i class="dot good"></i>online</span>` : html`<span class="badge" title=${d.error || ""}><i class="dot bad"></i>offline</span>`}</td></tr>`)}
     </tbody></table></div></div>`;
 }
@@ -5714,14 +5714,15 @@ function App() {
       <p class="muted small">In der App einmal neu anmelden. Sie erreicht das EMS nur dort, wo auch diese Seite erreichbar ist (Heimnetz oder VPN).</p><//>`}${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${pages} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
 }
 
-// Schmale Bildschirme: Tabellen mit Eingabefeldern (oder mit Knöpfen, die sonst rechts abgeschnitten wären) werden je Zeile
-// zur Karte (CSS: table[data-stack]). Die Spaltenüberschrift steht dann über jedem Wert (data-l).
+// Schmale Bildschirme: Tabellen mit Eingabefeldern werden je Zeile zur Karte (CSS: table[data-stack]), ebenso Tabellen mit
+// Text oder Knöpfen, die sonst rechts abgeschnitten wären. Reine Zahlentabellen (mindestens die Hälfte der Spalten
+// rechtsbündig) bleiben Tabellen zum Wischen, damit sich die Werte untereinander vergleichen lassen. Die Spaltenüberschrift steht dann über jedem Wert (data-l).
 const narrow = matchMedia("(max-width: 640px)");
 function adaptTables() {
   document.querySelectorAll("table").forEach(t => {
     const heads = [...(t.tHead?.rows || [])], body = [...t.tBodies].flatMap(b => [...b.rows]), box = t.parentElement;
     const has = (q) => body.some(row => row.querySelector(q));
-    const stack = narrow.matches && heads.length === 1 && (has("input, select, textarea") || (has("button") && (t.hasAttribute("data-stack") || box.scrollWidth > box.clientWidth + 1 || t.scrollWidth > box.clientWidth + 1)));
+    const stack = narrow.matches && heads.length === 1 && (has("input, select, textarea") || ((has("button") || heads[0].querySelectorAll("th.r").length * 2 < heads[0].cells.length) && (t.hasAttribute("data-stack") || box.scrollWidth > box.clientWidth + 1 || t.scrollWidth > box.clientWidth + 1)));
     if (!stack) { t.removeAttribute("data-stack"); return; }
     t.setAttribute("data-stack", "");
     const names = [...heads[0].cells].flatMap(th => { const c = th.cloneNode(true); c.querySelectorAll(".itip").forEach(x => x.remove()); return Array(th.colSpan).fill(c.textContent.trim()); });
