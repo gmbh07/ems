@@ -89,3 +89,24 @@ async def test_market_page_unreachable(db):
     svc.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
     st = await svc.check()
     assert st["ok"] is False and "nicht abrufbar" in st["error"]
+
+
+def test_export_source_names_the_price_actually_used():
+    """Ohne eigenen Tarif, aber mit OeMAG-Vertrag: Marktpreis nennen statt „kein Tarif“."""
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    from ems.config import EconomyConfig
+    from ems.economy import export_source
+    tz = "Europe/Vienna"
+    data = {"market": [(int(datetime(2026, 1, 1, tzinfo=ZoneInfo(tz)).timestamp()), 10.0)],
+            "oemag": {"2025-12-01": {"ct": 7.0}}}
+
+    def src(day, cfg=None, d=data):
+        return export_source(EconomyConfig.model_validate(cfg or {}), d, tz, day)
+    assert src(date(2026, 2, 10)) == "60 % vom Marktpreis Q1/2026, vorläufig bis zur OeMAG-Gutschrift"
+    assert "Q1/2026" in src(date(2026, 5, 10))               # Q2 noch nicht veröffentlicht: letzter Wert gilt
+    assert src(date(2025, 12, 5)) == "OeMAG-Gutschrift"
+    assert src(date(2026, 2, 10), {"export_actual": [{"date": "2026-02-01", "ct": 8}]}) == "von Hand eingetragen"
+    assert src(date(2026, 2, 10), {"export_tariffs": [{"from_date": "2026-01-01", "kind": "fixed", "ct": 7}]}) == "Manueller Preis"
+    assert src(date(2026, 2, 10), d={"market": [], "oemag": {}}) == "kein Tarif"

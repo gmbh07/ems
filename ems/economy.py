@@ -109,7 +109,7 @@ def active_plan(plans, d: date):
 def oemag_estimator(data: dict, tz: ZoneInfo):
     """Vergütung für Monate ohne Tarif und noch ohne Gutschrift (ab der ersten Gutschrift): immer die
     Mindestvergütung, also 60 % vom Marktpreis des Quartals (sonst des letzten veröffentlichten). Höher wird erst
-    gerechnet, wenn eine Gutschrift oder ein Wert von Hand vorliegt. Liefert f(monatsbeginn) → (ct, anteil) | None."""
+    gerechnet, wenn eine Gutschrift oder ein Wert von Hand vorliegt. Liefert f(monatsbeginn) → (ct, anteil, quartal) | None."""
     oem = data.get("oemag") or {}
     mk = {datetime.fromtimestamp(t, tz).date(): c for t, c in data.get("market") or []}
     if not oem or not mk:
@@ -121,7 +121,7 @@ def oemag_estimator(data: dict, tz: ZoneInfo):
         i = bisect.bisect_right(qs, quarter_start(mon)) - 1
         if mon < first or i < 0:
             return None
-        return round(mk[qs[i]] * MIN_MARKET_SHARE, 4), MIN_MARKET_SHARE
+        return round(mk[qs[i]] * MIN_MARKET_SHARE, 4), MIN_MARKET_SHARE, qs[i]
     return est
 
 
@@ -251,6 +251,23 @@ def plan_name(p) -> str:
     names = {"fixed": "Manueller Preis", "market": "Marktpreis E-Control", "spot": "Börse",
              "url": "Tarifseite", "prices": "wie unter Strompreise"}
     return p.label or names.get(p.kind, p.kind)
+
+
+def export_source(cfg: EconomyConfig, data: dict, tz_name: str, today: date) -> str:
+    """Woher der aktuelle Einspeisetarif kommt – dieselbe Reihenfolge wie in tariff_price."""
+    mon = today.replace(day=1)
+    if any(p.date == mon.isoformat() for p in cfg.export_actual):
+        return "von Hand eingetragen"
+    if ((data.get("oemag") or {}).get(mon.isoformat()) or {}).get("ct") is not None:
+        return "OeMAG-Gutschrift"
+    p = active_plan(cfg.export_tariffs, today)
+    if p is not None:
+        return plan_name(p)
+    est = oemag_estimator(data, ZoneInfo(tz_name))(mon)
+    if est is None:
+        return "kein Tarif"
+    q = est[2]
+    return f"{est[1] * 100:.0f} % vom Marktpreis Q{(q.month - 1) // 3 + 1}/{q.year}, vorläufig bis zur OeMAG-Gutschrift"
 
 
 def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_name: str, gridfees=None,
@@ -661,7 +678,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         "tariffs": {"import_now": round(price("grid_import", now), 4), "export_now": round(price("grid_export", now), 4),
                     "import_parts": import_parts(cfg, price, gridfees, now, today),
                     "import_source": plan_name(active_plan(cfg.import_tariffs, today)) or "wie unter Strompreise",
-                    "export_source": plan_name(active_plan(cfg.export_tariffs, today)) or "kein Tarif"},
+                    "export_source": export_source(cfg, data, tz_name, today)},
         "export_months": export_months(cfg, data, price, tz_name, first, today, buckets),
         "split": split_months(cfg, buckets, first, today),
         "communities": eg_summary,
