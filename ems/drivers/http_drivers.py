@@ -1,8 +1,10 @@
 """HTTP-basierte Geräte: go-e Charger, Shelly (Gen1/Gen2+), Fronius Ohmpilot (Solar API), OpenDTU, SHRDZM, smart1 Local API."""
 from __future__ import annotations
 
+import json
 import logging
 import re
+import time
 import xmlrpc.client
 
 import httpx
@@ -257,20 +259,31 @@ class FroniusOhmpilot(HttpDriver):
 
 # ----------------------------------------------------------------------------- OpenDTU
 class OpenDTU(HttpDriver):
-    """OpenDTU (Hoymiles/TSUN-Mikrowechselrichter) über die Web-API /api/livedata/status (nur lesen).
+    """OpenDTU (Hoymiles/TSUN-Mikrowechselrichter) über die Web-API.
 
-    Mit gesetztem Passwort fragt die OpenDTU per Basic-Auth (Benutzer admin) – das wird mitgeschickt.
+    Lesen: /api/livedata/status (Summe und je Wechselrichter Erreichbarkeit und Begrenzung in %).
+    Begrenzen: POST /api/limit/config, relativ und nicht dauerhaft (limit_type 1) – schont den Speicher des
+    Wechselrichters; nach dessen Neustart gilt wieder seine eigene Einstellung. Alle bekommen denselben Prozentwert.
+    Der Befehl geht per Funk und braucht einige Sekunden, deshalb Mindestabstand, Kontrolle und Wiederholung hier.
+    Schreiben verlangt immer das Admin-Passwort der OpenDTU (Basic-Auth, Benutzer admin).
     """
     vendor = "OpenDTU"
     model = "OpenDTU (Web-API)"
     kind = "inverter"
     verified = False
+    GAP_S = 5.0            # Mindestabstand zwischen zwei Befehlen je Wechselrichter
+    CONFIRM_S = 60.0       # so lange auf die Bestätigung warten, dann wiederholen und melden
 
     def __init__(self, host, port=80, options=None):
         super().__init__(host, port, options)
         if self.options.get("password"):
             self.client.auth = httpx.BasicAuth(str(self.options.get("username") or "admin"),
                                                str(self.options["password"]))
+        self._auth_ok = False
+        self._rated: float | None = None
+        self._rated_next = 0.0
+        self._want: int | None = None              # gewünschte Begrenzung in %, None = keine
+        self._inv: dict[str, dict] = {}            # Seriennummer → {reachable, limit, sent, at, since}
 
     @staticmethod
     def _v(d, key, factor=1.0):
@@ -279,8 +292,30 @@ class OpenDTU(HttpDriver):
             x = x.get("v")
         return float(x) * factor if isinstance(x, (int, float)) else None
 
+    async def setup(self):
+        if self.options.get("password"):
+            r = await self.client.get(self.base + "/api/security/authenticate")
+            self._auth_ok = r.status_code == 200
+
+    async def _read_rated(self) -> None:
+        """Nennleistung aller Wechselrichter; ohne sie lassen sich Watt nicht in Prozent umrechnen."""
+        now = time.monotonic()
+        if not self._auth_ok or now < self._rated_next:
+            return
+        self._rated_next = now + (300 if self._rated else 30)
+        try:
+            d = await self.get("/api/limit/status")
+        except (httpx.HTTPError, ValueError) as exc:
+            log.debug("OpenDTU: Nennleistung nicht lesbar: %s", exc)
+            return
+        power = [float(x.get("max_power") or 0) for x in d.values() if isinstance(x, dict)]
+        if power and all(power):                   # nach einem Neustart der OpenDTU nachts noch unbekannt
+            self._rated = sum(power)
+            self.capabilities.add("pv_limit")
+
     async def read(self):
         d = await self.get("/api/livedata/status")
+        await self._read_rated()
         total = d.get("total") or {}
         invs = d.get("inverters") or []
         reachable = [i for i in invs if i.get("reachable", True)]
@@ -296,8 +331,90 @@ class OpenDTU(HttpDriver):
             "energy_today_wh": self._v(total, "YieldDay"),
             "inverters_online": float(len(reachable)),
         }
+        if self._rated:
+            out["rated_power"] = self._rated
+        for i in invs:
+            sn = str(i.get("serial") or "")
+            if not sn:
+                continue
+            st = self._inv.setdefault(sn, {"sent": None, "at": 0.0, "since": 0.0, "reachable": False})
+            on = bool(i.get("reachable", True))
+            if on and not st["reachable"]:
+                st["sent"] = None                  # war weg (nachts): seine Begrenzung ist verloren
+            st.update(reachable=on, limit=i.get("limit_relative"), name=str(i.get("name") or "Wechselrichter"))
+        try:
+            await self._send_limits()
+        except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+            log.warning("OpenDTU: Begrenzung nicht gesendet: %s", exc)
+        self._update_messages()
         self.last = dict(out)
         return out
+
+    def _open(self, st: dict) -> bool:
+        """Befehl gesendet, aber vom Wechselrichter noch nicht bestätigt?"""
+        return st["sent"] is not None and (st.get("limit") is None or abs(st["limit"] - st["sent"]) >= 0.6)
+
+    async def _send_limits(self, force: bool = False) -> None:
+        if self._want is None:
+            return
+        now = time.monotonic()
+        for sn, st in self._inv.items():
+            if not st["reachable"]:
+                continue
+            open_, changed = self._open(st), st["sent"] != self._want
+            if not (changed or open_) or (not (force and changed) and st["at"] and now - st["at"] < (self.GAP_S if changed else self.CONFIRM_S)):
+                continue
+            st["at"] = now
+            r = await self.client.post(self.base + "/api/limit/config", data={"data": json.dumps(
+                {"serial": sn, "limit_type": 1, "limit_value": float(self._want)})})
+            if r.status_code == 401:
+                raise RuntimeError("OpenDTU lehnt den Befehl ab: Admin-Passwort prüfen")
+            r.raise_for_status()
+            res = r.json()
+            if res.get("type") != "success":
+                raise RuntimeError(f"OpenDTU lehnt die Begrenzung ab: {str(res.get('message') or 'unbekannter Fehler')[:120]}")
+            if changed and (st["sent"] is None or not open_):
+                st["since"] = now                  # Beginn des Wartens; schnelle Folgebefehle setzen es nicht zurück
+            st["sent"] = self._want
+
+    def _update_messages(self) -> None:
+        msgs = []
+        if not self.options.get("password"):
+            msgs.append({"level": "info", "text": "Nur Anzeige: Für die Leistungsbegrenzung das Admin-Passwort der OpenDTU eintragen."})
+        elif not self._auth_ok:
+            msgs.append({"level": "warn", "text": "Admin-Passwort der OpenDTU ist falsch – keine Leistungsbegrenzung möglich."})
+        elif not self._rated:
+            msgs.append({"level": "info", "text": "Leistungsbegrenzung noch nicht möglich: Die OpenDTU kennt die Nennleistung der "
+                                                  "Wechselrichter noch nicht (nach einem Neustart erst bei Tageslicht)."})
+        now = time.monotonic()
+        for st in self._inv.values():
+            if self._want is not None and st["reachable"] and self._open(st) and now - st["since"] >= self.CONFIRM_S:
+                msgs.append({"level": "warn", "text": f"{st['name']} bestätigt die Leistungsbegrenzung nicht – Funkverbindung prüfen und "
+                                                      "ob in der OpenDTU beim Wechselrichter das Senden von Befehlen erlaubt ist."})
+        self.messages = msgs
+
+    async def control(self, name, params):
+        if name != "pv_limit":
+            raise NotImplementedError(name)
+        if params is None:
+            want = 100
+        else:
+            rated = params.get("rated") or self._rated
+            if not rated:
+                raise RuntimeError("Nennleistung der Wechselrichter unbekannt")
+            want = int(max(0.0, min(100.0, params["watts"] / rated * 100.0)))      # abrunden: nie über der Vorgabe
+        self._want = want
+        await self._send_limits()
+
+    async def close(self) -> None:
+        try:
+            await self._send_limits(force=True)    # letzte Vorgabe (Freigabe, sichere Grenze) nicht liegen lassen
+        except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+            log.warning("OpenDTU: letzte Begrenzung nicht gesendet: %s", exc)
+        await super().close()
+
+    def limit_revert_s(self):
+        return 0                                   # Begrenzung bleibt bis zum Neustart des Wechselrichters
 
 
 # ----------------------------------------------------------------------------- SHRDZM
@@ -758,13 +875,15 @@ HTTP_DRIVERS = {
                  "hint": "Adresse = MQTT-Broker (z. B. Mosquitto/Home Assistant), nicht die Wallbox. In der go-e App "
                          "unter Internet → Erweiterte Einstellungen → MQTT den Broker eintragen, MQTT aktivieren und "
                          "„Schreiben erlauben“ einschalten (ab Firmware 051.5), sonst kann das EMS nicht steuern."},
-    "opendtu_http": {"cls": OpenDTU, "name": "OpenDTU (Web-API, nur Anzeige)", "vendor": "OpenDTU",
+    "opendtu_http": {"cls": OpenDTU, "name": "OpenDTU (Web-API, regelbar)", "vendor": "OpenDTU",
                      "kind": "inverter", "port": 80, "verified": False, "source": "OpenDTU Web-API",
-                     "group": "opendtu",
-                     "params": {"password": {"label": "Passwort (falls Web-API geschützt)", "type": "str",
-                                             "default": ""}},
+                     "group": "opendtu", "controls": ["pv_limit"],
+                     "params": {"password": {"label": "Admin-Passwort der OpenDTU", "type": "str", "default": "",
+                                             "help": "Für die Leistungsbegrenzung nötig; zum reinen Lesen nur, wenn die Web-API geschützt ist"}},
                      "hint": "Funktioniert mit jeder OpenDTU-Firmware. Summe aller angemeldeten Wechselrichter. "
-                             "Ist in der OpenDTU „Lesezugriff ohne Passwort“ aus, das Admin-Passwort eintragen."},
+                             "Mit Admin-Passwort lässt sich die Leistung begrenzen: gleicher Prozentwert für alle, nicht dauerhaft "
+                             "gespeichert, wirkt per Funk nach einigen Sekunden. In der OpenDTU muss beim Wechselrichter "
+                             "das Senden von Befehlen erlaubt sein."},
     "shelly_switch": {"cls": ShellySwitch, "name": "Shelly Relais (Plus/Pro/Gen1)", "vendor": "Shelly",
                       "kind": "switch", "port": 80, "verified": False, "source": "Shelly API",
                       "params": {"channel": {"label": "Kanal", "default": 0, "type": "int"}},

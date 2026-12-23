@@ -131,9 +131,15 @@ Der OCPP-Port ist der Port der Weboberfläche. Bei Zugriff über einen Reverse-P
 **OpenDTU:** Es gibt zwei Wege, die OpenDTU als Erzeuger anzubinden. Mit einer Firmware mit Modbus-Server liefert
 sie die Summe aller Wechselrichter unter **Unit-ID 125** als SunSpec-Wechselrichter (Modell 113, float). Dazu in der
 OpenDTU unter Einstellungen → Modbus „Modbus TCP“ aktivieren, Port 502. Standardmäßig ist nur ein Modbus-Client
-erlaubt. Mit jeder Firmware funktioniert die Variante „Web-API“ über `/api/livedata/status`. Beide Wege lesen nur,
-eine Leistungsbegrenzung über das EMS ist für die OpenDTU nicht vorgesehen. Die Gerätesuche findet die OpenDTU
+erlaubt. Mit jeder Firmware funktioniert die Variante „Web-API“ über `/api/livedata/status`. Die Gerätesuche findet die OpenDTU
 auf beiden Wegen.
+
+**Leistung begrenzen** kann nur die Variante „Web-API“ (der Modbus-Server ist rein lesend): Admin-Passwort der OpenDTU
+am Gerät eintragen und die Regelung freigeben. Das EMS rechnet die Vorgabe in Prozent der Nennleistung um und schickt
+allen Wechselrichtern denselben Wert über `/api/limit/config` – nicht dauerhaft, also ohne den Speicher des
+Wechselrichters abzunutzen. Der Befehl geht per Funk und wirkt erst nach einigen Sekunden; bestätigt ein
+Wechselrichter ihn nicht, wird er wiederholt und am Gerät gemeldet. Beim Beenden hebt das EMS die Begrenzung auf
+(oder setzt die sichere Grenze). Stürzt es ab, bleibt sie bis zum nächsten Neustart des Wechselrichters bestehen.
 
 ### SHRDZM Smartmeter-Modul (Smart Meter des Netzbetreibers)
 

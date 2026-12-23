@@ -122,8 +122,8 @@ SUNSPEC_VARIANTS: dict[str, dict] = {
         "source": "OpenDTU Modbus-Server (SunSpec-Modell 113)", "group": "opendtu", "verified": False,
         "hint": "Benötigt eine OpenDTU-Firmware mit Modbus-Server (Einstellungen → Modbus: „Modbus TCP aktivieren“, "
                 "Port 502). Unit-ID 125 liefert die Summe aller Wechselrichter als SunSpec-Wechselrichter "
-                "(Leistung, Ertrag, DC-Leistung). Nur lesen – Leistungsbegrenzung über Modbus bietet die OpenDTU "
-                "nicht. Standardmäßig erlaubt die OpenDTU nur einen Modbus-Client gleichzeitig. Ohne Modbus-Firmware "
+                "(Leistung, Ertrag, DC-Leistung). Nur lesen – zum Begrenzen der Leistung die "
+                "Variante „Web-API“ verwenden (gleiche Firmware). Standardmäßig erlaubt die OpenDTU nur einen Modbus-Client gleichzeitig. Ohne Modbus-Firmware "
                 "die Variante „Web-API“ verwenden.",
     },
     "enphase_iq_gateway": {
