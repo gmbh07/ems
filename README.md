@@ -322,7 +322,7 @@ Demo-Geräte und die im Demo-Modus aufgezeichneten Werte gelöscht.
 ## Inbetriebnahme – wichtig
 
 **Eingaben sind gesperrt:** Gespeicherte Einstellungen, Tarife, Investitionen, Gemeinschaften usw. stehen schreibgeschützt
-da, damit nichts versehentlich verändert wird. „✎ Ändern“ gibt die Karte frei; nach „Speichern“ oder „Verwerfen“ ist sie
+da, damit nichts versehentlich verändert wird. „✎ Ändern“ rechts neben der Überschrift gibt die Karte frei; nach „Speichern“ oder „Verwerfen“ ist sie
 wieder gesperrt („🔒 Sperren“ sperrt ohne Änderung). Listen (Investitionen, Tarife, Energiegemeinschaften) sperren je
 Zeile: neue Einträge gehen jederzeit, ✎ gibt eine einzelne gespeicherte Zeile frei, geänderte Zeilen bleiben bis zum
 Speichern offen. Reine Aktionen wie „jetzt
