@@ -178,9 +178,15 @@ function useWidth(ref) {
   return w || 600;
 }
 
+// Einstellungen im Browser merken (je Gerät)
+const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privat */ } };
+
 // Linien-Diagramm (uPlot) mit Fadenkreuz und Werteanzeige für alle Reihen. Neue Messwerte bauen das Diagramm neu auf:
-// in der Legende abgewählte Reihen bleiben je Seite abgewählt, bis sie wieder angetippt werden oder die Seite neu lädt.
-const hiddenLines = new Set();
+// in der Legende abgewählte Reihen bleiben je Seite abgewählt, bis sie wieder angetippt werden – gespeichert im Browser, also je Gerät.
+const HIDDEN_KEY = "ems-hidden-lines";
+const savedLines = lsGet(HIDDEN_KEY, []);
+const hiddenLines = new Set(Array.isArray(savedLines) ? savedLines : []);
 function LineChart({ series, height = 260, unit = "W", range }) {
   const ref = useRef(), plot = useRef();
   const width = useWidth(ref);
@@ -194,7 +200,7 @@ function LineChart({ series, height = 260, unit = "W", range }) {
     const lineKey = (label) => `${location.hash.slice(2) || "overview"}|${unit}|${label}`;
     const opts = {
       width, height,
-      hooks: { setSeries: [(u, i, o) => { if (i && o?.show != null) u.series.forEach((x, k) => { if (k) hiddenLines[x.show ? "delete" : "add"](lineKey(x.label)); }); }] },
+      hooks: { setSeries: [(u, i, o) => { if (i && o?.show != null) u.series.forEach((x, k) => { if (k) hiddenLines[x.show ? "delete" : "add"](lineKey(x.label)); }); if (i && o?.show != null) lsSet(HIDDEN_KEY, [...hiddenLines]); }] },
       cursor: { points: { size: 8 }, drag: { x: true, y: false } },
       legend: { live: true },
       scales: { x: { time: true, ...(range ? { range: () => [range[0] / 1000, range[1] / 1000] } : {}) } },
@@ -1290,8 +1296,6 @@ const cmpVal = (e, c, k) => {
 const CMP_LOWER_BETTER = new Set(["grid_import", "import_cost"]);
 const CMP_DEFAULT = ["pv", "home", "grid_import", "grid_export", "self_used", "autarky", "import_cost", "pv_savings", "export_revenue", "benefit"];
 const valColor = (k) => color(["import_cost", "avg_import", "without_pv"].includes(k) ? "grid_import" : ["export_revenue", "avg_export"].includes(k) ? "grid_export" : ["benefit", "self_used", "pv_savings"].includes(k) ? "pv" : k === "autarky" ? "home" : k === "self_consumption" ? "battery" : k);
-const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privat */ } };
 function useStored(key, init) {
   const [v, setV] = useState(() => lsGet(key, init));
   return [v, (x) => { setV(x); lsSet(key, x); }];
