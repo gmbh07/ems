@@ -5,6 +5,8 @@ gemessene Vorteil aus der Kostenrechnung: was der Verbrauch ohne Anlage gekostet
 Netto-Stromkosten (Bezug − Einspeiseerlös). Für die Zukunft wird der Vorteil der letzten 365 Tage (oder ein
 eingetragener Erwartungswert) fortgeschrieben, optional mit jährlicher Strompreisänderung.
 
+Verbrauch von Geräten in Kostenstellen (z. B. Heizstab) zählt nicht als Ersparnis zum Strompreis (siehe costcenters).
+
 Gerechnet wird in Monatsschritten über den Betrachtungszeitraum ab der ersten Investition:
   Saldo = Σ Vorteil − Σ laufende Kosten − Σ Investitionen
 Amortisiert ist die Anlage ab dem Monat, ab dem der Saldo dauerhaft ≥ 0 bleibt. Eine Erweiterung erhöht die
@@ -16,6 +18,7 @@ import bisect
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from . import costcenters
 from .config import EconomyConfig
 from .localday import LocalDays
 from .recorder import energy_report
@@ -506,6 +509,13 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
             measured[g["month"]] = measured.get(g["month"], 0.0) + g["saving_extra_eur"]
             measured_total += g["saving_extra_eur"]
 
+    # Kostenstellen (z. B. Heizung): Eigenverbrauch dieser Geräte zählt nicht als Ersparnis zum Strompreis
+    w0 = max(float(data_start), now - 365 * 86400) if data_start is not None else None
+    cc = costcenters.calculate(db, cfg.cost_centers, price, tz_name, ts(m0), now, gf_months, w0)
+    for k, v in cc["by_month"].items():
+        measured[k] = measured.get(k, 0.0) + v
+        measured_total += v
+
     # Vorteil je Jahr für die Prognose
     rate, basis, days = None, None, 0.0
     hints = []
@@ -528,7 +538,6 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
     if cfg.expected_benefit is not None:
         rate, basis = float(cfg.expected_benefit), "manuell eingetragen"
     elif data_start is not None:
-        w0 = max(float(data_start), now - 365 * 86400)
         days = (now - w0) / 86400
         if days >= 7:
             rep = energy_report(db, w0, now, "month", tz_name, price, devices=False)
@@ -542,7 +551,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
                 ms_ = date.fromisoformat(g["month"] + "-01")
                 a, b_ = ts(ms_), ts(_month_add(ms_, 1))
                 gf += g["saving_extra_eur"] * max(0.0, min(b_, now) - max(a, w0)) / max(1.0, min(b_, now) - a)
-            rate = (_benefit(rep.get("costs")) + eg + gf) / days * 365
+            rate = (_benefit(rep.get("costs")) + eg + gf + cc["window"]) / days * 365
             basis = "gemessen, letzte 365 Tage" if days >= 360 else \
                 f"hochgerechnet aus {days:.0f} Tagen – saisonabhängig, nach einem vollen Jahr genauer"
     if rate is None:
@@ -656,6 +665,7 @@ def calculate(db, cfg: EconomyConfig, price, tz_name: str, now: float, gridfees=
         "export_months": export_months(cfg, data, price, tz_name, first, today, buckets),
         "split": split_months(cfg, buckets, first, today),
         "communities": eg_summary,
+        "cost_centers": cc["centers"],
         "grid_fees": gf_months,
         "months": months,
         "years": list(years.values()),

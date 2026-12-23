@@ -776,6 +776,24 @@ def drop_duplicate_imports(plans: list[TariffPlan]) -> list[TariffPlan]:
     return out if changed else plans
 
 
+class CostCenter(BaseModel):
+    """Kostenstelle (z. B. Heizung): Der Verbrauch ihrer Geräte zählt nicht als Ersparnis der Anlage."""
+    name: str = Field(..., min_length=1, max_length=60)
+    devices: list[str] = Field(default_factory=list)        # series_id der Geräte
+    # PV-Anteil der Anlage zum Einspeisetarif gutschreiben (als hätte sie ihn eingespeist); sonst zählt er gar nicht
+    credit: bool = False
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name(cls, v) -> str:
+        return str(v or "").strip()
+
+    @field_validator("devices")
+    @classmethod
+    def _unique(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(v))
+
+
 class EconomyConfig(BaseModel):
     investments: list[Investment] = Field(default_factory=list)
     # Bezug: Tarife mit Zeitraum; ohne passenden Tarif gelten die Preise aus „Strompreise“
@@ -792,6 +810,7 @@ class EconomyConfig(BaseModel):
     eg_austria_pdfs: bool = True        # Rechnungs-PDFs aus dem Portal laden und auswerten
     eg_info_sync: bool = True                              # Monatswerte und Rechnungen regelmäßig von eg.info holen
     eg_info_hours: float = Field(24.0, ge=6, le=720)
+    cost_centers: list[CostCenter] = Field(default_factory=list)   # Verbrauch, der nicht zur Amortisation zählt
     annual_costs: float = Field(0.0, ge=0)                 # Wartung, Versicherung, Zählermiete … je Jahr
     benefit_before: float = 0.0                            # Vorteil vor Beginn der Aufzeichnung (€)
     expected_benefit: float | None = Field(None, ge=0)     # erwarteter Vorteil je Jahr; leer = aus Messdaten
@@ -840,6 +859,12 @@ class EconomyConfig(BaseModel):
             raise ValueError("Marktpreis (E-Control) gibt es nur für die Einspeisung")
         if any(t.kind == "prices" for t in self.export_tariffs):
             raise ValueError("Die Einspeisung wird nicht aus „Strompreise“ übernommen – eigenen Tarif wählen")
+        names = [c.name.lower() for c in self.cost_centers]
+        if len(names) != len(set(names)):
+            raise ValueError("Jede Kostenstelle braucht einen eigenen Namen")
+        devs = [d for c in self.cost_centers for d in c.devices]
+        if len(devs) != len(set(devs)):
+            raise ValueError("Ein Gerät kann nur einer Kostenstelle zugeordnet sein")
         return self
 
     @field_validator("market_url")

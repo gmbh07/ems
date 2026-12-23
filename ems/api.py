@@ -1308,6 +1308,15 @@ def create_app(ems: EmsApp) -> FastAPI:
         res["eg_info"] = ems.eginfo.info()
         return res
 
+    def _device_kinds() -> dict[str, str]:
+        return {d.series_id: d.kind for d in ems.ctrl.devices}
+
+    @app.get("/api/economy/devices", dependencies=[Depends(viewer)])
+    async def economy_devices():
+        """Geräte, die einer Kostenstelle zugeordnet werden können."""
+        from .costcenters import candidates
+        return await db.read(candidates, db, _device_kinds())
+
     @app.post("/api/economy/market/check", dependencies=[Depends(admin)])
     async def economy_market_check():
         """Online-Tarife (Marktpreis, Börse, Tarifseiten) jetzt abrufen."""
@@ -2164,6 +2173,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"months": list(reversed(rows)), "estimate": None}
 
     # ------------------------------------------------------------------ historische Daten importieren (Solar.web …)
+    def _device_import_keys() -> dict[str, str]:
+        """Verbrauch einzelner Geräte als Importziel: Schlüssel → Name."""
+        from .costcenters import candidates
+        return {f"dev:{d['series_id']}:{'import' if d['kind'] == 'meter' else 'in'}": d["name"] or d["series_id"]
+                for d in candidates(db, _device_kinds()) if not d["deleted"]}
+
     @app.post("/api/history/import/preview", dependencies=[Depends(admin)])
     async def history_import_preview(request: Request):
         import secrets
@@ -2184,6 +2199,7 @@ def create_app(ems: EmsApp) -> FastAPI:
                      "AND bucket>=? AND bucket<?", (int(a), int(b)))["n"]
         comms = [{"name": c.name, "kind": c.kind, "meter_ids": c.meter_ids} for c in ems.cfg.economy.communities]
         return {"token": token, "name": name, "keys": {**hi.KEYS, **hi.PRICE_KEYS}, "units": hi.UNITS,
+                "device_keys": _device_import_keys(), "counter_units": list(hi.COUNTER_UNITS),
                 "price_keys": list(hi.PRICE_KEYS), "price_units": hi.PRICE_UNITS, "own_hours": own,
                 "communities": comms, **hi.public(info)}
 
@@ -2194,7 +2210,13 @@ def create_app(ems: EmsApp) -> FastAPI:
         if not st or st["token"] != body.get("token") or time.time() - st["ts"] > 3600:
             raise HTTPException(409, "Datei bitte erneut auswählen")
         mapping, prices = {}, {}
+        dev_keys = _device_import_keys()
         for c in body.get("columns") or []:
+            if c.get("unit") in hi.COUNTER_UNITS and c.get("key") and c["key"] not in dev_keys:
+                raise HTTPException(400, "Zählerstände lassen sich nur dem Verbrauch eines Geräts zuordnen")
+            if c.get("key") in dev_keys and c.get("unit") in (*hi.UNITS, *hi.COUNTER_UNITS):
+                mapping[int(c["index"])] = {"key": c["key"], "unit": c["unit"]}
+                continue
             if c.get("key") in hi.KEYS and c.get("unit") in hi.UNITS:
                 mapping[int(c["index"])] = {"key": c["key"], "unit": c["unit"]}
             elif c.get("key") in hi.PRICE_KEYS and c.get("unit") in hi.PRICE_UNITS:

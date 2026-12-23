@@ -1082,10 +1082,12 @@ function HistoryImport({ onDone }) {
   const ivl = (s) => s >= 27 * 86400 ? "Monatswerte" : s >= 86400 ? "Tageswerte" : s >= 3600 ? `${Math.round(s / 3600)}-Stunden-Werte` : `${Math.round(s / 60)}-Minuten-Werte`;
   const used = cols.filter(c => c.key).map(c => c.key);
   const isPrice = (k) => (pv?.price_keys || []).includes(k);
+  const isDev = (k) => !!pv?.device_keys?.[k];
+  const isCounter = (u) => (pv?.counter_units || []).includes(u);
   const energyUsed = used.filter(k => !isPrice(k));
   const dup = used.length !== new Set(used).size;
   const setKey = (i, key) => setCols(cols.map((x, j) => j !== i ? x : { ...x, key,
-    unit: isPrice(key) === (pv.price_units || []).includes(x.unit) ? x.unit : isPrice(key) ? "ct/kWh" : "kWh" }));
+    unit: isCounter(x.unit) && (isDev(key) || !key) ? x.unit : isDev(key) && isCounter(pv.columns[i].unit) ? pv.columns[i].unit : isCounter(x.unit) && !isPrice(key) ? x.unit.replace("-Stand", "") : isPrice(key) === (pv.price_units || []).includes(x.unit) ? x.unit : isPrice(key) ? "ct/kWh" : "kWh" }));
   const shareCols = (pv?.columns || []).filter(c => c.community_id);
   const commUsed = Object.values(comm).filter(v => v.community.trim()).length;
   return html`<div class="card"><h2>Dateien (Fronius Solar.web, Smart-Meter-Export des Netzbetreibers)</h2>
@@ -1094,10 +1096,11 @@ function HistoryImport({ onDone }) {
     ${pv && html`<div style="margin-top:10px">
       <p class="small"><strong>${pv.name}</strong>: ${pv.rows} Zeilen, ${(pv.intervals?.length > 1 ? pv.intervals : [pv.interval_s]).map(ivl).join(" und ")}, ${pv.start.replace("T", " ")} bis ${pv.end.replace("T", " ")}${pv.own_hours ? html` · <strong>${pv.own_hours} Stunden</strong> hat das EMS schon selbst gemessen` : ""}</p>
       <div class="scroll"><table><thead><tr><th>Spalte in der Datei</th><th>Beispiel</th><th>Summe</th><th>Übernehmen als</th><th>Einheit</th></tr></thead><tbody>
-        ${pv.columns.map((c, i) => html`<tr><td>${c.derived ? html`<strong>${c.name}</strong> <span class="badge">berechnet</span>` : c.name}</td><td class="small muted">${c.sample.map(v => nf1.format(v)).join(" · ")}</td><td class="r small">${isPrice(cols[i].key) ? "–" : nf1.format(c.sum)}</td>
-          <td><select aria-label=${`Zuordnung ${c.name}`} value=${cols[i].key} onChange=${e => setKey(i, e.target.value)}><option value="">– nicht übernehmen –</option>${Object.entries(pv.keys).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select></td>
-          <td><select aria-label=${`Einheit ${c.name}`} value=${cols[i].unit} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))}>${(isPrice(cols[i].key) ? pv.price_units || [] : pv.units).map(u => html`<option value=${u}>${isPrice(cols[i].key) ? `${u} (Preis)` : u === "W" || u === "kW" ? `${u} (Leistung)` : `${u} (Energie)`}</option>`)}</select></td></tr>`)}
+        ${pv.columns.map((c, i) => html`<tr><td>${c.derived ? html`<strong>${c.name}</strong> <span class="badge">berechnet</span>` : c.name}</td><td class="small muted">${c.sample.map(v => nf1.format(v)).join(" · ")}</td><td class="r small">${isPrice(cols[i].key) || isCounter(cols[i].unit) ? "–" : nf1.format(c.sum)}</td>
+          <td><select aria-label=${`Zuordnung ${c.name}`} value=${cols[i].key} onChange=${e => setKey(i, e.target.value)}><option value="">– nicht übernehmen –</option>${Object.entries(pv.keys).map(([k, n]) => html`<option value=${k}>${n}</option>`)}${Object.keys(pv.device_keys || {}).length > 0 && html`<optgroup label="Verbrauch eines Geräts">${Object.entries(pv.device_keys).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</optgroup>`}</select></td>
+          <td><select aria-label=${`Einheit ${c.name}`} value=${cols[i].unit} onChange=${e => setCols(cols.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))}>${(isPrice(cols[i].key) ? pv.price_units || [] : isDev(cols[i].key) || isCounter(cols[i].unit) ? [...pv.units, ...pv.counter_units] : pv.units).map(u => html`<option value=${u}>${isCounter(u) ? `${u.replace("-Stand", "")} (Zählerstand)` : isPrice(cols[i].key) ? `${u} (Preis)` : u === "W" || u === "kW" ? `${u} (Leistung)` : `${u} (Energie)`}</option>`)}</select></td></tr>`)}
       </tbody></table></div>
+      ${pv.columns.some(c => isCounter(c.unit)) && html`<p class="muted small">Zählerstand erkannt: unter „Verbrauch eines Geräts“ das passende Gerät wählen, der Verbrauch je Stunde wird aus dem Zuwachs berechnet.${Object.keys(pv.device_keys || {}).length ? "" : " Dafür das Gerät zuerst unter Geräte anlegen."}</p>`}
       ${dup && html`<div class="alert warn">Jede Größe nur einer Spalte zuordnen.</div>`}
       ${pv.columns.some(c => c.derived) && html`<p class="muted small">„berechnet“: gesamte Menge laut Zähler; vor dem Beitritt zu einer Energiegemeinschaft bzw. wo die Gesamtreihe fehlt, aus „ins Netz“ + Anteile der Gemeinschaften. Die Einzelreihen nicht zusätzlich übernehmen, sonst zählt die Energie doppelt.</p>`}
       ${used.some(isPrice) && html`<p class="muted small">Preisspalten (brutto, je kWh) werden als Tarife eingetragen – je Zeitraum mit gleichem Preis ein manueller Tarif unter Wirtschaftlichkeit → Strompreise & Tarife bzw. Einspeisevergütung, Bezeichnung „Import: Dateiname“. Ein erneuter Import derselben Datei ersetzt diese Tarife; „Rückgängig“ entfernt nur die Energiewerte, die Tarife bleiben. Leere Zellen = kein Preis.</p>`}
@@ -1253,7 +1256,7 @@ function EnergyImport() {
 }
 
 const IMP_KEYS = { pv: "PV", home: "Verbrauch", grid_import: "Bezug", grid_export: "Einspeisung", battery_charge: "Speicher +", battery_discharge: "Speicher −" };
-const impKeys = (m) => Object.entries(m || {}).filter(([, n]) => n).map(([k, n]) => `${IMP_KEYS[k] || k} ${nf0.format(n)}`).join(", ");
+const impKeys = (m) => Object.entries(m || {}).filter(([, n]) => n).map(([k, n]) => `${IMP_KEYS[k] || (k.startsWith("dev:") ? "Geräteverbrauch" : k)} ${nf0.format(n)}`).join(", ");
 
 function Energy({ user }) {
   const [unit, setUnit] = useState("day");
@@ -4327,7 +4330,7 @@ function ZeroCard({ s, cur = "€", admin = false }) {
 
 // Wirtschaftlichkeit: Unterpunkte wie bei der Regelung (Übersicht, Investitionen, Tarife, Einspeisevergütung, Gemeinschaften)
 const ECO_TABS = [["economy", "Übersicht", false], ["economy-invest", "Investitionen", true], ["economy-tariffs", "Strompreise & Tarife", true],
-  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false], ["economy-gridfees", "Netzentgelte", false], ["economy-documents", "Belege", true]];
+  ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false], ["economy-costs", "Kostenstellen", false], ["economy-gridfees", "Netzentgelte", false], ["economy-documents", "Belege", true]];
 const EcoTabs = ({ active, admin }) => html`<${SubTabs} tabs=${ECO_TABS.filter(t => admin || !t[2])} active=${active} label="Wirtschaftlichkeit" />`;
 function useEconomy(user, withCalc = true) {
   const admin = user.role === "admin";
@@ -4363,6 +4366,7 @@ function Economy({ user }) {
       <div class="tile"><div class="label">Vorteil je Jahr</div><div class="value">${eur0(e.annual_benefit, cur)}</div><div class="sub">${e.annual_basis || "keine Prognose"}${e.annual_net != null ? ` · nach laufenden Kosten ${money(e.annual_net, cur)}` : ""}</div></div>
       <div class="tile"><div class="label">Rendite p. a.</div><div class="value">${e.roi_pct != null ? `${nf1.format(e.roi_pct)} %` : "–"}</div><div class="sub">Jahresvorteil ÷ Investition${e.irr_pct != null ? ` · interner Zinsfuß ${nf1.format(e.irr_pct)} %` : ""}</div></div>
       <div class="tile"><div class="label">Ergebnis am Ende</div><div class="value">${eur0(e.profit_end, cur)}</div><div class="sub">bis ${fmtDate(e.end)} (Vorteil − Kosten − Investition)</div></div>
+      ${e.cost_centers?.length > 0 && html`<div class="tile"><div class="label">Kostenstellen bis heute</div><div class="value">${eur0(e.cost_centers.reduce((a, c) => a + c.total_eur, 0), cur)}</div><div class="sub">${e.cost_centers.map(c => `${c.name} ${nf0.format(c.kwh)} kWh`).join(" · ")} – zählt nicht als Ersparnis, <a href="#/economy-costs">Details</a></div></div>`}
     </div>
     <p class="muted small">Stromtarif aktuell ${(() => { const t = e.tariffs, ip = t.import_parts;
       if (!ip) return `${nf2.format(t.import_now)} ct/kWh (${t.import_source})`;
@@ -4387,6 +4391,7 @@ function Economy({ user }) {
     </tbody></table></div></details>`}
     <div class="card"><h2>So wird gerechnet</h2><p class="small">Vorteil = was der Verbrauch ohne Anlage gekostet hätte − tatsächliche Stromkosten (Bezug − Einspeiseerlös). Bewertet wird mit den Tarifen unter <a href="#/economy-tariffs">Tarife</a> – je Zeitraum der jeweils gültige; ohne eigenen Stromtarif gelten die Preise unter „Strompreise“, der Einspeisetarif kommt immer von hier. Was laut Abrechnung an eine bzw. aus einer Energiegemeinschaft floss, zählt mit deren Preisen, der Rest über den Tarif.
         Bis heute zählen die Messwerte, danach der Vorteil der letzten 365 Tage (oder der eingetragene Erwartungswert), optional mit jährlicher Strompreisänderung.</p>
+        <p class="small">Verbrauch von Geräten in <a href="#/economy-costs">Kostenstellen</a> (z. B. Heizstab) zählt nicht als Ersparnis zum Strompreis und bringt die Amortisation nicht voran.</p>
         <p class="small">Wird die Anlage erweitert, einfach eine weitere Investition mit Datum eintragen: Die Investitionslinie steigt ab diesem Datum, der zusätzliche Vorteil kommt über die Messwerte dazu. Bis ein Jahr Messdaten mit der Erweiterung vorliegt, kann der erwartete Jahresvorteil die Prognose verbessern.</p></div>`;
 }
 
@@ -4465,6 +4470,62 @@ function EconomyCommunities({ user }) {
     ${admin && s && e && html`<div class="grid g2"><${EgAustriaCard} e=${e} s=${s} onSynced=${onSaved} /><${EgInfoCard} e=${e} s=${s} onSynced=${onSaved} /></div>`}
     <${ZeroCard} s=${s} cur=${cur} admin=${admin} />
     ${!admin && e && !(e.communities || []).length && html`<div class="card"><p class="muted">Keine Energiegemeinschaft eingetragen.</p></div>`}`;
+}
+
+// Kostenstellen: Verbrauch einzelner Geräte aus dem Vorteil der Anlage herausnehmen und getrennt ausweisen
+function CostCenterEditor({ list, devices, saved, onChange }) {
+  const rl = useRowLock(saved);
+  const upd = (i, p) => onChange(list.map((x, j) => j === i ? { ...x, ...p } : x));
+  const owner = (sid, i) => list.find((c, j) => j !== i && c.devices.includes(sid));
+  const top = "vertical-align:top;align-self:start";
+  const known = new Set(devices.map(d => d.series_id));
+  return html`<div class="scroll"><table><thead><tr><th>Name</th><th>Geräte</th><th>Gutschrift</th><th></th></tr></thead><tbody>
+      ${list.map((c, i) => html`<tr ...${lockAttrs(rl.locked(c, i))}>
+        <td style=${top}><input aria-label="Name der Kostenstelle" value=${c.name} maxlength="60" placeholder="z. B. Heizung" onInput=${e => upd(i, { name: e.target.value })} /></td>
+        <td>${[...devices, ...c.devices.filter(x => !known.has(x)).map(x => ({ series_id: x, name: x, deleted: true, kwh: 0 }))].map(d => { const o = owner(d.series_id, i);
+          return html`<label class="check small" title=${o ? `gehört schon zu „${o.name}“` : ""}><input type="checkbox" checked=${c.devices.includes(d.series_id)} disabled=${!!o} onChange=${e => upd(i, { devices: e.target.checked ? [...c.devices, d.series_id] : c.devices.filter(x => x !== d.series_id) })} />
+            <span>${d.name}${d.deleted ? " (gelöscht)" : ""} <span class="muted">${d.kwh ? `${nf0.format(d.kwh)} kWh seit ${fmtDate(new Date(d.since * 1000).toISOString().slice(0, 10))}` : "noch kein Verbrauch"}${o ? ` · ${o.name}` : ""}</span></span></label>`; })}
+          ${!devices.length && html`<span class="muted small">Noch kein Verbraucher unter <a href="#/devices">Geräte</a> angelegt.</span>`}</td>
+        <td style=${top}><label class="check small"><input type="checkbox" checked=${!!c.credit} onChange=${e => upd(i, { credit: e.target.checked })} /><span>PV-Anteil der Anlage zum Einspeisetarif gutschreiben</span></label></td>
+        <td class="r" style="white-space:nowrap;vertical-align:top"><${RowLockBtn} rl=${rl} row=${c} i=${i} /><button class="ghost small" title="Kostenstelle löschen" onClick=${() => { if (confirm(`Kostenstelle „${c.name}“ löschen? Der Verbrauch ihrer Geräte zählt dann wieder als Ersparnis. Wirksam erst nach „Speichern“.`)) { rl.reset(); onChange(list.filter((_, j) => j !== i)); } }}>✕</button></td></tr>`)}
+    </tbody></table></div>
+    <div class="row" style="margin:8px 0"><button onClick=${() => onChange([...list, { name: list.length ? "" : "Heizung", devices: [], credit: false }])}>+ Kostenstelle</button></div>
+    <p class="muted small">Ohne Gutschrift zählt der PV-Anteil im Vorteil der Anlage gar nicht. Mit Gutschrift zählt er so, als hätte die Anlage ihn zum Einspeisetarif verkauft. Die Kosten der Kostenstelle sind in beiden Fällen gleich.</p>`;
+}
+
+function CostCenterCard({ c, cur }) {
+  const [year, setYear] = useState("");
+  const years = [...new Set(c.months.map(m => m.month.slice(0, 4)))];
+  const ms = c.months.filter(m => !year || m.month.startsWith(year));
+  const t = (k) => ms.reduce((a, m) => a + m[k], 0);
+  const kwh = (v) => `${nf1.format(v)} kWh`;
+  return html`<div class="card"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><h2 style="margin:0">${c.name}</h2>
+      ${years.length > 1 && html`<label>Zeitraum <select style="width:auto" value=${year} onChange=${e => setYear(e.target.value)}><option value="">alle Monate</option>${years.map(y => html`<option value=${y}>${y}</option>`)}</select></label>`}</div>
+    <p class="muted small">${c.devices.length ? c.devices.map(d => `${d.name}: ${kwh(d.kwh)}`).join(" · ") : "Noch kein Gerät zugeordnet."}</p>
+    ${!ms.length ? html`<p class="muted">Noch kein Verbrauch seit der ersten Investition. Ältere Werte (z. B. Zählerstände aus Loxone) unter <a href="#/energy-import">Energie → Datenimport</a> dem Gerät zuordnen.</p>` : html`
+    <div class="tiles" style="margin:10px 0">
+      <div class="tile"><div class="label">Kosten</div><div class="value">${money(t("total_eur"), cur)}</div><div class="sub">${kwh(t("kwh"))}</div></div>
+      <div class="tile"><div class="label">aus PV</div><div class="value">${money(t("pv_eur"), cur)}</div><div class="sub">${kwh(t("pv_kwh"))} zum Einspeisetarif</div></div>
+      <div class="tile"><div class="label">aus dem Netz</div><div class="value">${money(t("grid_eur"), cur)}</div><div class="sub">${kwh(t("grid_kwh"))} zum Bezugspreis</div></div>
+      <div class="tile"><div class="label">Änderung am Vorteil</div><div class="value">${money(t("effect_eur"), cur)}</div><div class="sub">${c.credit ? "PV-Anteil zählt nur zum Einspeisetarif" : "PV-Anteil zählt nicht als Ersparnis"}</div></div>
+    </div>
+    <div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Monat</th><th class="r">Verbrauch</th><th class="r">aus PV</th><th class="r">Einspeisetarif</th><th class="r">Kosten PV</th><th class="r">aus dem Netz</th><th class="r">Kosten Netz</th><th class="r">Kosten gesamt</th></tr></thead><tbody>
+      ${ms.map(m => html`<tr><td>${monthLabel(m.month)}${m.estimated_kwh > 0 ? html` <span class="muted" title=${`${kwh(m.estimated_kwh)} mit geschätztem Netzanteil`}>*</span>` : ""}</td><td class="r">${kwh(m.kwh)}</td><td class="r">${kwh(m.pv_kwh)}</td><td class="r">${nf2.format(m.feed_ct)} ct</td><td class="r">${money(m.pv_eur, cur)}</td><td class="r">${kwh(m.grid_kwh)}</td><td class="r">${money(m.grid_eur, cur)}</td><th class="r">${money(m.total_eur, cur)}</th></tr>`)}
+      <tr><th>Summe</th><th class="r">${kwh(t("kwh"))}</th><th class="r">${kwh(t("pv_kwh"))}</th><td></td><th class="r">${money(t("pv_eur"), cur)}</th><th class="r">${kwh(t("grid_kwh"))}</th><th class="r">${money(t("grid_eur"), cur)}</th><th class="r">${money(t("total_eur"), cur)}</th></tr>
+    </tbody></table></div>
+    ${ms.some(m => m.estimated_kwh > 0) && html`<p class="muted small">* In einigen Stunden passen die Anlagenwerte nicht zum Geräteverbrauch (z. B. Hausverbrauch nur als Tageswert importiert). Dort ist der Netzanteil geschätzt: höchstens der gemessene Netzbezug der Stunde, bei reinen Tageswerten der Anteil des ganzen Tages.</p>`}`}</div>`;
+}
+
+function EconomyCosts({ user }) {
+  const { admin, e, s, cur, onSaved } = useEconomy(user);
+  const [devices] = usePoll(() => api("/api/economy/devices"), 0);
+  return html`<h1>Kostenstellen</h1><${EcoTabs} active="economy-costs" admin=${admin} />
+    <p class="muted small">Ein Heizstab verbraucht Strom, der sonst eingespeist würde. Damit dieser Verbrauch nicht als Ersparnis zum vollen Strompreis zählt, hier eine Kostenstelle anlegen (z. B. Heizung) und die Geräte zuordnen. Der PV-Anteil kostet den Einspeisetarif des jeweiligen Monats, der Netzanteil den normalen Bezugspreis.</p>
+    ${admin && (!devices ? html`<p class="muted">Lade …</p>` : html`<${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} title="Kostenstellen und Geräte" fields=${[]}
+      extra=${(d, setD) => html`<${CostCenterEditor} list=${d.cost_centers || []} devices=${devices} saved=${s?.economy?.cost_centers} onChange=${l => setD({ ...d, cost_centers: l })} />`} />`)}
+    ${!e ? html`<p class="muted">Lade …</p>` : !e.configured ? html`<div class="card"><p>Die Auswertung beginnt mit der ersten Investition. ${admin ? html`Bitte zuerst unter <a href="#/economy-invest">Investitionen</a> eintragen.` : ""}</p></div>`
+      : (e.cost_centers || []).map(c => html`<${CostCenterCard} key=${c.name} c=${c} cur=${cur} />`)}
+    ${e?.configured && e.cost_centers?.length > 0 && html`<p class="muted small">Der Netzanteil je Stunde entspricht dem Anteil des Netzbezugs am gesamten Verbrauch dieser Stunde. Einspeisetarif ist der Tarif laut <a href="#/economy-feedin">Einspeisevergütung</a>, ohne Energiegemeinschaften. Ein von Hand eingetragener „erwarteter Jahresvorteil“ wird nicht verändert.</p>`}`;
 }
 
 // Netzentgelte je Monat: mit Anlage und ohne PV/Speicher
@@ -5653,7 +5714,7 @@ const PAGES = [
   ["overview", "Übersicht", "◉", Overview, false], ["energy", "Energie", "▦", Energy, false], ["energy-compare", "Vergleich & Analyse", "⇋", EnergyCompare, false, "energy"], ["energy-import", "Datenimport", "⇪", EnergyImport, true, "energy"], ["economy", "Wirtschaftlichkeit", "€", Economy, false],
   ["economy-invest", "Investitionen", "⊕", EconomyInvest, true, "economy"], ["economy-tariffs", "Strompreise & Tarife", "%", EconomyTariffs, true, "economy"],
   ["economy-feedin", "Einspeisevergütung", "↗", EconomyFeedIn, true, "economy"], ["economy-communities", "Gemeinschaften", "⌂", EconomyCommunities, false, "economy"],
-  ["economy-gridfees", "Netzentgelte", "⚖", EconomyGridFees, false, "economy"], ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
+  ["economy-costs", "Kostenstellen", "⊟", EconomyCosts, false, "economy"], ["economy-gridfees", "Netzentgelte", "⚖", EconomyGridFees, false, "economy"], ["economy-documents", "Belege", "🗎", EconomyDocuments, true, "economy"],
   ["history", "Verlauf", "∿", History, false],
   ["devices", "Geräte", "⚙", Devices, false], ["assign", "Zuordnung", "⇄", Assignments, true, "devices"], ["scanner", "Modbus-Scanner", "⌕", Scanner, true, "devices"], ["vehicles", "Fahrzeuge & Ladekarten", "🚗", Vehicles, false, "devices"], ["control", "Regelung", "⇅", Control, true], ["control-pv", "PV-Begrenzung", "☀", ControlPv, true, "control"], ["control-battery", "Speicher", "▮", ControlBattery, true, "control"], ["control-peak", "Netzspitze", "⎍", ControlPeak, true, "control"], ["control-wallbox", "Wallboxen", "🔌", ControlWallbox, true, "control"],
   ["control-loads", "Verbraucher", "⏻", ControlLoads, true, "control"], ["control-logic", "Logik & Regeln", "⧉", ControlLogic, true, "control"], ["control-forecast", "Prognose", "⛅", ControlForecast, true, "control"],

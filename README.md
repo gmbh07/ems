@@ -549,12 +549,18 @@ mit Netznutzung, Netzverlust und Abgaben laut Wirtschaftlichkeit → Netzentgelt
 der letzten 6 Monate mit Diagramm, Tabelle je Jahr), *Investitionen* (Investitionen, laufende Kosten, Annahmen), *Strompreise & Tarife* (laufende
 Strompreise, Einspeise- und Stromtarife mit Zeitraum, Lastprofil), *Einspeisevergütung* (Online-Abruf, OeMAG-Gutschriften, Vergütung je Monat) und
 *Energiegemeinschaften* (Aufteilung je Monat, Gemeinschaften mit Preisen und Monatswerten, EG-Austria/eg.info,
-Zero-Weiterverrechnung), *Netzentgelte* (Netzbereich, Tarifwerte, laufende Viertelstunde und Auswertung je Monat, siehe unten) und *Belege* (Belegimport und Belegarchiv,
+Zero-Weiterverrechnung), *Kostenstellen* (Verbrauch, der nicht zur Amortisation zählt, siehe unten), *Netzentgelte* (Netzbereich, Tarifwerte, laufende Viertelstunde und Auswertung je Monat, siehe unten) und *Belege* (Belegimport und Belegarchiv,
 siehe unten). Jeder Unterpunkt speichert für sich; ungespeicherte Änderungen gehen beim Wechseln verloren.
 Unter *Investitionen* die Investitionen mit Datum, Art, Kosten und Förderung eintragen – die Erstanlage
 und jede spätere Erweiterung (Speicher, Wallbox, zweites PV-Feld …) als eigene Zeile; ein Datum in der Zukunft gilt
 als geplante Investition. Dazu laufende Kosten je Jahr, ein Vorteil aus der Zeit vor der Aufzeichnung, optional ein
 erwarteter Jahresvorteil und eine jährliche Strompreisänderung.
+- **Kostenstellen:** Unter *Wirtschaftlichkeit → Kostenstellen* frei benannte Kategorien (z. B. Heizung) anlegen und
+  Geräte zuordnen. Ihr Verbrauch zählt nicht mehr als Ersparnis zum Strompreis, sondern steht je Monat als Kosten da:
+  PV-Anteil zum Einspeisetarif des Monats, Netzanteil zum Bezugspreis der Stunde. Der Netzanteil ist der Anteil des
+  Netzbezugs am Verbrauch der Stunde. Wahlweise wird der PV-Anteil der Anlage zum Einspeisetarif gutgeschrieben. Ältere
+  Verbrauchswerte eines Geräts (Energie, Leistung oder Zählerstand, z. B. CSV aus der Loxone-App) lassen sich unter
+  *Energie → Datenimport* dem Gerät zuordnen.
 - **Tarife mit Zeitraum (von – bis):** Für Einspeisung und Bezug beliebig viele Tarife, jeder mit Zeitraum und
   einer Auswahl im Menü – Online-Portale oder manueller Preis. Sie lassen sich mischen, z. B. 4 Monate OeMAG,
   2 Monate Börse, 1 Monat Fixpreis. Ein neuer Tarif beendet einen unbefristeten am Vortag; überschneiden sich

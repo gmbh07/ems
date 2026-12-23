@@ -31,6 +31,8 @@ MAX_BYTES = 200 * 1024 * 1024
 KEYS = {"grid_import": "Netzbezug", "grid_export": "Einspeisung", "pv": "PV-Erzeugung", "home": "Verbrauch",
         "battery_charge": "Speicher laden", "battery_discharge": "Speicher entladen"}
 UNITS = ("Wh", "kWh", "W", "kW")
+COUNTER_UNITS = {"kWh-Stand": 1000.0, "Wh-Stand": 1.0}     # Zählerstand, nur für den Verbrauch einzelner Geräte
+DEVICE_KEY = re.compile(r"dev:[^:]+:(in|import)")          # Verbrauch eines Geräts (Zähler: import)
 # Preisspalten (z. B. aus Rechnungen): werden nicht als Energie geschrieben, sondern als Tarife je Zeitraum
 PRICE_KEYS = {"price_import": "Bezugspreis (Tarif)", "price_export": "Einspeisevergütung (Tarif)"}
 PRICE_UNITS = ("ct/kWh", "€/kWh")
@@ -443,11 +445,30 @@ def _eda_totals(labels: list[str], rows: list[list]) -> dict[str, tuple[str, int
     return out
 
 
+_DATE_ONLY = re.compile(r"\d{1,2}\.\d{1,2}\.\d{2,4}|\d{4}-\d{2}-\d{2}")
+_TIME_ONLY = re.compile(r"\d{1,2}:\d{2}(:\d{2})?")
+
+
+def _join_date_time(rows: list[list]) -> None:
+    """Getrennte Spalten „Datum“ und „Zeit“ (z. B. Statistik aus der Loxone-App) zu einer Zeitspalte verbinden."""
+    def hit(r, i):
+        return (len(r) > i + 1 and isinstance(r[i], str) and isinstance(r[i + 1], str)
+                and _DATE_ONLY.fullmatch(r[i].strip()) and _TIME_ONLY.fullmatch(r[i + 1].strip()))
+    head = rows[:400]
+    for i in range(min(8, max(len(r) for r in head) - 1)):
+        if sum(1 for r in head if hit(r, i)) >= max(2, len(head) // 2):
+            for r in rows:
+                if hit(r, i):
+                    r[i], r[i + 1] = f"{r[i].strip()} {r[i + 1].strip()}", None
+            return
+
+
 def analyse(rows: list[list]) -> dict:
     """Kopfzeile, Zeitspalte, Datenzeilen und Spaltenvorschläge finden."""
     rows = [r for r in rows if r and any(c not in (None, "") for c in r)]
     if not rows:
         raise ValueError("Keine Daten in der Datei")
+    _join_date_time(rows)
     # Zeitspalte und erste Datenzeile: Spalte, in der die meisten Zeilen ein Datum enthalten. Gibt es mehrere
     # (z. B. Export-Datum, Von, Bis), entscheidet der Spaltenname.
     width = max(len(r) for r in rows[:400])
@@ -613,6 +634,8 @@ def analyse(rows: list[list]) -> dict:
             continue
         key = None if (i - 2) in suppressed and i not in derived else guess_key(name)
         unit = price_unit(name, vals[:2000]) if key in PRICE_KEYS else units.get(i) or guess_unit(name, vals[:2000])
+        if key is None and unit in ("kWh", "Wh") and re.search(r"zaehlerstand|meter ?reading", _norm(name)):
+            unit += "-Stand"
         cols.append({"index": i, "name": name, "key": key, "unit": unit,
                      "sample": vals[:3], "sum": round(sum(vals), 3), "derived": i in derived, **shares.get(i, {})})
     if not cols:
@@ -673,7 +696,7 @@ def to_records(info: dict, mapping: dict[int, dict], end_stamp: bool = False,
         rec = {"t": a, "end": b}
         for i, m in mapping.items():
             v = parse_num(r[i]) if len(r) > i else None
-            if v is None or m.get("key") not in KEYS:
+            if v is None or not (m.get("key") in KEYS or DEVICE_KEY.fullmatch(m.get("key") or "")):
                 continue
             u = m.get("unit", "Wh")
             ta, tb = _span_ts(a, b, tz)
@@ -715,6 +738,31 @@ def hourly(records: list[dict], tz: ZoneInfo) -> dict[str, dict[int, float]]:
             v = (out["pv"].get(ts, 0) + out.get("grid_import", {}).get(ts, 0) - out.get("grid_export", {}).get(ts, 0)
                  + out.get("battery_discharge", {}).get(ts, 0) - out.get("battery_charge", {}).get(ts, 0))
             out["home"][ts] = max(0.0, v)
+    return out
+
+
+def counter_hours(info: dict, index: int, factor: float, tz: ZoneInfo) -> dict[int, float]:
+    """Zählerstand → Wh je Stunde. Der Zuwachs zwischen zwei Ablesungen wird nach Dauer auf die Stunden verteilt.
+    Sinkt der Stand, wurde der Zähler getauscht bzw. zurückgesetzt; ein Aussetzer (Stand ist binnen eines Tages wieder
+    da) zählt nicht als neuer Verbrauch."""
+    out: dict[int, float] = defaultdict(float)
+    prev = before = None
+    for t, r, _e in info["_data"]:
+        v = parse_num(r[index]) if len(r) > index else None
+        if v is None:
+            continue
+        ts = t.replace(tzinfo=tz).timestamp()
+        if before is not None and v >= before[1]:
+            if ts - before[0] <= 86400:
+                prev = before
+            before = None
+        if prev is not None and v < prev[1]:
+            before = before or prev
+        elif prev is not None and ts > prev[0]:
+            a, wh = prev[0], (v - prev[1]) * factor
+            for h in range(int(a // 3600) * 3600, math.ceil(ts), 3600):
+                out[h] += wh * (min(h + 3600, ts) - max(h, a)) / (ts - a)
+        prev = (ts, v)
     return out
 
 
@@ -899,11 +947,15 @@ def apply(db, info: dict, mapping: dict[int, dict], tz_name: str, name: str, rep
           end_stamp: bool = False, now: float | None = None) -> dict:
     """Import schreiben; Stunden mit eigenen EMS-Werten bleiben unverändert (außer replace)."""
     tz = ZoneInfo(tz_name)
-    records = to_records(info, mapping, end_stamp, tz)
+    counters = {i: m for i, m in mapping.items() if m.get("unit") in COUNTER_UNITS}
+    records = to_records(info, {i: m for i, m in mapping.items() if i not in counters}, end_stamp, tz)
     hours = hourly(records, tz)
+    for i, m in counters.items():
+        if vals := counter_hours(info, i, COUNTER_UNITS[m["unit"]], tz):
+            hours[m["key"]] = vals
     fine = fine_series(records, tz)
     if not hours:
-        raise ValueError("Keine Spalte zugeordnet")
+        raise ValueError("Keine verwertbaren Werte in den zugeordneten Spalten")
     return write_import(db, hours, fine, name, {"start": info["start"], "end": info["end"],
                                                 "interval_s": info["interval_s"]}, replace, now)
 
@@ -943,7 +995,7 @@ def write_import(db, hours: dict[str, dict[int, float]], fine: dict[str, dict[in
     stats = {"energy": 0, "skipped": 0, "series": 0, "keys": {}, "written": {}, "skipped_keys": {}, "estimates": 0}
     log = []
     for k, vals in hours.items():
-        key = f"site:{k}"
+        key = k if DEVICE_KEY.fullmatch(k) else f"site:{k}"
         lo, hi = min(vals), max(vals)
         have = {r["bucket"]: r["wh"] for r in db.query(
             "SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<=?", (key, lo, hi))}

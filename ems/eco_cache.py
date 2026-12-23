@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import oemag
+from . import costcenters, oemag
 from .economy import calculate
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,9 @@ class EconomyCache:
         cfg, db = self.ems.cfg, self.ems.db
         today = datetime.now(ZoneInfo(cfg.site.timezone)).replace(hour=0, minute=0, second=0, microsecond=0)
         oemag.ensure_schema(db)
-        return (cfg.economy.model_dump_json(), cfg.grid_fees.model_dump_json(), cfg.prices.model_dump_json(),
+        devs = [db.rows("SELECT COUNT(*), TOTAL(wh) FROM energy WHERE key=? AND bucket<?", (k, int(today.timestamp())))[0]
+                for c in cfg.economy.cost_centers for sid in c.devices for k in costcenters.device_keys(db, sid)]
+        return (*devs, cfg.economy.model_dump_json(), cfg.grid_fees.model_dump_json(), cfg.prices.model_dump_json(),
                 cfg.site.timezone, today.timestamp(), self.ems.gridfees.table.get("version"),
                 *db.rows("SELECT COUNT(*), TOTAL(wh) FROM energy WHERE key>='site:' AND key<'site;' AND bucket<?",
                          (int(today.timestamp()),)),
