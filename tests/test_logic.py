@@ -207,3 +207,23 @@ async def test_api(app):
         assert r.json()["blocks"][0]["params"]["value"] == 7
         r = await c.put("/api/logic", json={"blocks": [{"id": "x", "type": "nope"}]}, headers=H)
         assert r.status_code == 400
+
+
+def test_surplus_switch_starts_at_feed_in_threshold(app):
+    """„Einschalten ab“ 2500 W bei 2000 W Verbrauch: ein erst ab der Schwelle, aus nach der Leistung des Verbrauchers."""
+    app.devices.append(fake_dev("shelly", "switch"))
+    blocks = [{"id": "ue", "type": "surplus", "inputs": {"surplus": "site:feed_in_w"},
+               "params": {"power_w": 2000, "on_w": 2500, "on_delay_s": 0, "off_delay_s": 0, "min_on_s": 0, "min_off_s": 0}}]
+    r = run(app, blocks, [(0, {"site:feed_in_w": 2300}), (10, {"site:feed_in_w": 2500}), (20, {"site:feed_in_w": 500}),
+                          (30, {"site:feed_in_w": -300}), (40, {"site:feed_in_w": -500})])
+    assert [v["blk:ue.out"] for v, _ in r] == [False, True, True, True, False]
+    del blocks[0]["params"]["on_w"]                     # ohne Angabe wie bisher: Leistung des Verbrauchers
+    blocks[0]["id"] = "u2"
+    assert run(app, blocks, [(50, {"site:feed_in_w": 2100})])[0][0]["blk:u2.out"] is True
+
+
+def test_feed_in_source_has_opposite_sign(app, monkeypatch):
+    monkeypatch.setattr(app.modbus_server, "snapshot", lambda: {"site:grid_power": 1500.0}, raising=False)
+    assert app.logic._env()["site:feed_in_w"] == -1500
+    monkeypatch.setattr(app.modbus_server, "snapshot", lambda: {"site:grid_power": None}, raising=False)
+    assert "site:feed_in_w" not in app.logic._env()

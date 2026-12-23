@@ -1005,8 +1005,13 @@ Zahl oder der Ausgang eines anderen Bausteins. So entstehen Ketten wie
 | Vergleich & Logik | Vergleich, Schwellwert mit Hysterese, UND, ODER, Exklusiv-ODER, NICHT, Speicher (Setzen/Rücksetzen), Stromstoß, Flankenimpuls |
 | Zeit | Einschalt-/Ausschaltverzögerung, Mindestlaufzeit/-pause, Taktgeber, Wochen-Zeitplan (auch über Mitternacht), Laufzeitzähler |
 | Rechnen | Formel (`a`–`d`, `min`, `max`, `clamp`, `x if bedingung else y` …), Minimum/Maximum/Mittelwert/Summe/Median, gleitender Mittelwert, lineares Umrechnen, Begrenzen/Filtern, Energiezähler W → kWh, Handwert, Handschalter, Automatik/Hand |
-| Energie | **Überschuss-Schalter** (Leistung, Ein-/Ausschaltverzögerung, Mindestlaufzeit, Mindestpause, eigene Leistung wird im Betrieb mitgerechnet), Stufenschaltung (auch binär, z. B. 1 kW + 2 kW = 3 kW), PI-Leistungsregler (z. B. Netz auf 0 W über stufenlosen Heizstab), Verbraucherstart einmal täglich mit spätester Startzeit, Legionellenschutz |
+| Energie | **Überschuss-Schalter** (Leistung, „Einschalten ab“ für eine höhere Schwelle, Ein-/Ausschaltverzögerung, Mindestlaufzeit, Mindestpause, eigene Leistung wird im Betrieb mitgerechnet), Stufenschaltung (auch binär, z. B. 1 kW + 2 kW = 3 kW), PI-Leistungsregler (z. B. Netz auf 0 W über stufenlosen Heizstab), Verbraucherstart einmal täglich mit spätester Startzeit, Legionellenschutz |
 | Ausgänge | Gerät schalten (Shelly, Relais, Heizstab voll, Wallbox mit Mindeststrom, Wärmepumpe), Leistung vorgeben (Heizstab in W, Wallbox in W → Ladestrom), SG-Ready-Zustand 1–4, Meldung (Ereignis + Benachrichtigung), Wert bereitstellen (Quelle für den Modbus-Server) |
+
+**Erst ab einer bestimmten Einspeisung schalten:** In der Vorlage „Shelly / Relais bei PV-Überschuss“ das Feld
+„Einschalten ab Einspeisung (W)“ ausfüllen, oder im Überschuss-Schalter den Eingang „Einspeisung (Netzbezug negativ)“ und
+„Einschalten ab (W)“ setzen. Ausgeschaltet wird, wenn Einspeisung + Leistung des Verbrauchers unter „Halten bis“ fällt.
+„Netzleistung“ hat das umgekehrte Vorzeichen (Bezug positiv) und passt hier nicht; der Editor warnt davor.
 
 **Vorlagen** legen fertige Regeln mit wenigen Angaben an: Shelly/Relais bei PV-Überschuss, Heizstab stufenlos statt
 Einspeisung, Heizstab mit Relais-Stufen, Wärmepumpe SG-Ready bei Überschuss, Gerät nach Zeitplan, Pool-Pumpe einmal

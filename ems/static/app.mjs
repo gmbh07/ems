@@ -3179,8 +3179,8 @@ const blockOf = (cat, type, extra = {}) => {
 // Vorlagen: fertige Regeln aus mehreren Bausteinen (ask: welche Angaben der Dialog abfragt)
 const LG_TEMPLATES = [
   { id: "shelly", name: "Shelly / Relais bei PV-Überschuss", desc: "Schaltet ein Relais, eine Steckdose oder einen Shelly ein, sobald genug Überschuss für den Verbraucher da ist – mit Verzögerung, Mindestlaufzeit und Mindestpause.",
-    ask: { device: ["switch", "heater", "wallbox", "heatpump"], power: 1000 },
-    make: (a) => [["ue", "surplus", { name: "Überschuss ausreichend?", params: { power_w: a.power } }], ["sw", "out_switch", { name: "Schalten", inputs: { in: "@ue" }, params: { device: a.device } }]] },
+    ask: { device: ["switch", "heater", "wallbox", "heatpump"], power: 1000, feedIn: true },
+    make: (a) => [["ue", "surplus", a.feedIn != null ? { name: "Einspeisung ausreichend?", inputs: { surplus: "site:feed_in_w" }, params: { power_w: a.power, on_w: a.feedIn } } : { name: "Überschuss ausreichend?", params: { power_w: a.power } }], ["sw", "out_switch", { name: "Schalten", inputs: { in: "@ue" }, params: { device: a.device } }]] },
   { id: "heater_pi", name: "Heizstab stufenlos: Überschuss statt Einspeisung", desc: "Ein Regler hält die Netzleistung bei 0 W und gibt dem Heizstab genau den Überschuss. Optional mit Temperaturgrenze.",
     ask: { device: ["heater"], temp: true },
     make: (a) => [["pi", "pid", { name: "Netz auf 0 W regeln", inputs: { actual: "site:grid_power", setpoint: 0, ...(a.temp ? { enable: "@tt" } : {}) }, params: { max: 3000 } }],
@@ -3261,7 +3261,7 @@ function ParamField({ p, value, onChange, devices }) {
       ${d && !d.active && html`<small class="warn-t">Regelung dieses Geräts ist nicht freigegeben – unter Geräte → Bearbeiten „Regelung freigeben“ aktivieren, sonst schreibt die Logik nichts.</small>`}</label>`;
   }
   if (p.kind === "plan") return html`<div class="f wide"><span>${p.label}</span><${PlanRows} value=${value || []} onChange=${onChange} /></div>`;
-  return html`<label class="f">${lbl}<input type="number" step="any" value=${value ?? ""} onInput=${e => onChange(e.target.value === "" ? null : Number(e.target.value))} /></label>`;
+  return html`<label class="f">${lbl}<input type="number" step="any" placeholder=${p.hint || ""} value=${value ?? ""} onInput=${e => onChange(e.target.value === "" ? null : Number(e.target.value))} /></label>`;
 }
 
 const DAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
@@ -3286,10 +3286,12 @@ function LogicBlock({ b, spec, sources, devices, live, onChange, onDelete, onDup
   const srcLabel = (ref, kind) => typeof ref === "number" ? (kind === "b" && (ref === 0 || ref === 1) ? (ref ? "immer EIN" : "immer AUS") : nf2.format(ref).replace(/,00$/, ""))
     : (sources.find(s => s.source === ref)?.label || ref || "–");
   const quick = ["manual", "manualswitch", "automan"].includes(b.type);
+  const sIn = { surplus: "surplus", appliance: "surplus", stages: "in" }[b.type];
+  const wrongGrid = sIn && b.inputs[sIn] === "site:grid_power" ? sIn : null;      // Eingang mit falschem Vorzeichen
   return html`<div class=${`lblock ${b.enabled ? "" : "off"} ${spec.output ? "out" : ""}`}>
     <div class="lb-h" onClick=${() => setOpen(!open)}>
       <span class="lb-ic" aria-hidden="true">${LG_ICON[spec.group]}</span>
-      <div class="lb-t"><strong>${b.name}</strong><span class="muted small">${spec.name} · ${b.id}</span></div>
+      <div class="lb-t"><strong>${b.name}</strong><span class="muted small">${spec.name} · ${b.id}</span>${wrongGrid && !open && html`<span class="small warn-t">Eingang prüfen: schaltet bei Netzbezug</span>`}</div>
       <div class="lb-v">${spec.outputs.map(o => html`<span class=${`lv ${outs[o.name] === true ? "on" : ""}`} title=${o.label}>${spec.outputs.length > 1 ? `${o.label}: ` : ""}${fmtLv(outs[o.name], o.kind)}</span>`)}
         ${live?.note && html`<span class="small muted lb-note">${live.note}</span>`}</div>
       <button class="ghost small" aria-label=${open ? "Zuklappen" : "Bearbeiten"} aria-expanded=${open}>${open ? "▴" : "▾"}</button>
@@ -3306,8 +3308,10 @@ function LogicBlock({ b, spec, sources, devices, live, onChange, onDelete, onDup
         <label class="check"><input type="checkbox" checked=${b.enabled} onChange=${e => upd({ enabled: e.target.checked })} />aktiv</label></div>
       ${spec.inputs.length > 0 && html`<h4>Eingänge</h4><div class="fields">${spec.inputs.map(i => html`<div class="f"><span>${i.label}</span>
         <${SourcePicker} label=${i.label} kind=${i.kind} self=${b.id} value=${b.inputs[i.name]} sources=${sources} onChange=${v => upd({ inputs: { ...b.inputs, [i.name]: v } })} /></div>`)}</div>`}
+      ${wrongGrid && html`<div class="alert warn small">„Netzleistung“ ist bei Netzbezug positiv: Der Baustein schaltet so bei Bezug statt bei Einspeisung ein. ${admin && html`<button class="small" onClick=${() => upd({ inputs: { ...b.inputs, [wrongGrid]: "site:feed_in_w" } })}>Einspeisung verwenden</button>`}</div>`}
       ${spec.params.length > 0 && html`<h4>Einstellungen</h4><div class="fields">${spec.params.map(p => html`<${ParamField} p=${p} value=${b.params[p.name]} devices=${devices}
         onChange=${v => upd({ params: { ...b.params, [p.name]: v } })} />`)}</div>`}
+      ${b.type === "surplus" && b.params.on_w != null && b.params.on_w < (b.params.power_w || 0) && html`<p class="small warn-t">„Einschalten ab“ liegt unter der Leistung des Verbrauchers – nach dem Einschalten entsteht Netzbezug.</p>`}
       <div class="row"><button class="ghost small" onClick=${() => onMove(-1)}>↑ nach oben</button><button class="ghost small" onClick=${() => onMove(1)}>↓ nach unten</button>
         <button class="ghost small" onClick=${onDup}>Duplizieren</button><span style="flex:1"></span><button class="ghost small danger" onClick=${onDelete}>Löschen</button></div>
     </div>`}
@@ -3344,6 +3348,7 @@ function TemplateDialog({ devices, sources, onApply, onClose }) {
         ${tpl.ask.device && devSel(tpl.ask.device, a.device, v => setA({ ...a, device: v }))}
         ${tpl.ask.devices && [0, 1, 2].map(i => devSel(["switch"], a.devices[i], v => setA({ ...a, devices: a.devices.map((x, j) => j === i ? v : x) }), `Relais ${i + 1}${i ? " (optional)" : ""}`))}
         ${tpl.ask.power != null && html`<label class="f"><span>Leistung des Verbrauchers (W)</span><input type="number" step="any" value=${a.power} onInput=${e => setA({ ...a, power: Number(e.target.value) })} /></label>`}
+        ${tpl.ask.feedIn && html`<label class="f"><span>Einschalten ab Einspeisung (W)</span><input type="number" step="any" min="0" placeholder="leer = nach PV-Überschuss" value=${a.feedIn ?? ""} onInput=${e => setA({ ...a, feedIn: e.target.value === "" ? null : Number(e.target.value) })} /><small>so viel muss ins Netz gehen, bevor eingeschaltet wird. Am besten nicht kleiner als die Leistung des Verbrauchers</small></label>`}
         ${tpl.ask.temp && html`<label class="f wide"><span>Temperaturfühler (optional)</span><select value=${a.temp || ""} onChange=${e => setA({ ...a, temp: e.target.value || null })}>
           <option value="">– ohne –</option>${temps.map(s => html`<option value=${s.source}>${s.group} – ${s.label}</option>`)}</select></label>`}
       </div>

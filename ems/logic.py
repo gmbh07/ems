@@ -145,13 +145,16 @@ CATALOG: dict[str, dict] = {
     # ---- Energie
     "surplus": {"group": "Energie", "name": "Überschuss-Schalter", "inputs": [_i("surplus", "Überschuss (W)", "n", "site:surplus_w"),
                                                                           _i("enable", "Freigabe", "b", 1)],
-                "params": [_p("power_w", "Leistung des Verbrauchers (W)", "num", 1000), _p("on_delay_s", "Einschaltverzögerung (s)", "num", 60),
+                "params": [_p("power_w", "Leistung des Verbrauchers (W)", "num", 1000),
+                           _p("on_w", "Einschalten ab (W)", "num", None, hint="leer = Leistung des Verbrauchers"),
+                           _p("on_delay_s", "Einschaltverzögerung (s)", "num", 60),
                            _p("off_delay_s", "Ausschaltverzögerung (s)", "num", 120), _p("min_on_s", "Mindestlaufzeit (s)", "num", 300),
                            _p("min_off_s", "Mindestpause (s)", "num", 120), _p("hold_pct", "Halten bis (% der Leistung)", "num", 80)],
                 "outputs": [_o("out", "Ein", "b")],
                 "help": "Schaltet ein, wenn genug PV-Überschuss für den Verbraucher da ist, und erst aus, wenn er "
-                        "deutlich fehlt. Die eigene Leistung wird im eingeschalteten Zustand berücksichtigt. Ideal für "
-                        "Shelly-Relais, Steckdosen und Pumpen."},
+                        "deutlich fehlt. Die eigene Leistung wird im eingeschalteten Zustand berücksichtigt. Mit „Einschalten "
+                        "ab“ startet er erst bei mehr Überschuss bzw. Einspeisung. Ideal für Shelly-Relais, Steckdosen und "
+                        "Pumpen."},
     "stages": {"group": "Energie", "name": "Stufenschaltung", "inputs": [_i("in", "verfügbare Leistung (W)", "n", "site:surplus_w")],
                "params": [_p("steps", "Stufen (W, kommagetrennt)", "list", [1000, 2000, 3000]),
                           _p("binary", "binär kombinieren", "bool", False), _p("delay_s", "Wechsel frühestens nach (s)", "num", 60)],
@@ -369,7 +372,8 @@ class LogicEngine:
     # ------------------------------------------------------------------ Quellen
     def sources(self) -> list[dict]:
         out = [{"source": "site:surplus_w", "group": "Anlage", "label": "PV-Überschuss (für Verbraucher verfügbar)", "unit": "W"},
-               {"source": "site:surplus_free_w", "group": "Anlage", "label": "PV-Überschuss nach automatischer Verteilung", "unit": "W"}]
+               {"source": "site:surplus_free_w", "group": "Anlage", "label": "PV-Überschuss nach automatischer Verteilung", "unit": "W"},
+               {"source": "site:feed_in_w", "group": "Anlage", "label": "Einspeisung (Netzbezug negativ)", "unit": "W"}]
         out += [s for s in self.app.modbus_server.sources() if s["source"] not in ("site:surplus_w", "site:surplus_free_w")]
         for k, label in (("hour", "Stunde"), ("minute", "Minute"), ("minute_of_day", "Minute des Tages"),
                          ("weekday", "Wochentag (0 = Montag)"), ("day", "Tag im Monat"), ("month", "Monat")):
@@ -394,6 +398,8 @@ class LogicEngine:
             vals["price:export_ct"] = self.app.prices.price("grid_export", time.time())
         except Exception:                               # noqa: BLE001
             pass
+        if vals.get("site:grid_power") is not None:
+            vals["site:feed_in_w"] = -vals["site:grid_power"]
         flex = getattr(self.app.ctrl, "flex", None)
         if flex is not None and flex.surplus_w is not None:
             vals["site:surplus_w"] = flex.surplus_w
@@ -654,10 +660,11 @@ class LogicEngine:
             else:
                 avail = sur + (pw if cur else 0.0)         # eigene Leistung, wenn schon eingeschaltet
                 if not cur:
-                    ok = avail >= pw
+                    need = p.get("on_w") if p.get("on_w") is not None else pw
+                    ok = avail >= need
                     st["t_on"] = (_first(st, "t_on", now)) if ok else None
                     want = ok and now - st["t_on"] >= (p.get("on_delay_s") or 0)
-                    note = f"verfügbar {avail:.0f} W" + ("" if ok else f" (braucht {pw:.0f} W)")
+                    note = f"verfügbar {avail:.0f} W" + ("" if ok else f" (braucht {need:.0f} W)")
                 else:
                     low = avail < pw * (p.get("hold_pct") or 0) / 100
                     st["t_off"] = (_first(st, "t_off", now)) if low else None
