@@ -187,34 +187,63 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 const HIDDEN_KEY = "ems-hidden-lines";
 const savedLines = lsGet(HIDDEN_KEY, []);
 const hiddenLines = new Set(Array.isArray(savedLines) ? savedLines : []);
-function LineChart({ series, height = 260, unit = "W", range }) {
+// Schmale Diagramme (Handy): dichte Messreihen zu Mittelwerten zusammenfassen, sonst wird aus der Linie eine Fläche.
+// Liefert die Reihen und die verwendete Schrittweite in Sekunden (0 = unverändert).
+function thinSeries(series, width, range) {
+  const all = series.flatMap(s => s.t.length ? [s.t[0], s.t[s.t.length - 1]] : []);
+  if (!all.length) return [series, 0];
+  const span = range ? (range[1] - range[0]) / 1000 : Math.max(...all) - Math.min(...all);
+  const want = span / (width / 2.5);
+  const step = [60, 300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400].find(x => x >= want);
+  if (!step) return [series, 0];
+  let used = 0;
+  const out = series.map(s => {
+    if (s.t.length < 3 || (s.t[s.t.length - 1] - s.t[0]) / (s.t.length - 1) >= step * 0.75) return s;
+    const t = [], v = []; let sum = 0, n = 0, cur = null;
+    const flush = () => { if (cur != null) { t.push(cur); v.push(n ? sum / n : null); } };
+    s.t.forEach((x, i) => { const b = Math.floor(x / step) * step; if (b !== cur) { flush(); cur = b; sum = n = 0; } if (s.v[i] != null) { sum += s.v[i]; n++; } });
+    flush(); used = step;
+    return { ...s, t, v };
+  });
+  return [out, used];
+}
+
+function LineChart({ series: input, height = 260, unit = "W", range }) {
   const ref = useRef(), plot = useRef();
   const width = useWidth(ref);
+  const small = width > 0 && width < 520;
+  const [series, step] = useMemo(() => small ? thinSeries(input, width, range) : [input, 0], [input, width, small, range?.[0], range?.[1]]);
   useEffect(() => {
     if (!ref.current) return;
     const ts = [...new Set(series.flatMap(s => s.t))].sort((a, b) => a - b);
     const idx = new Map(ts.map((t, i) => [t, i]));
     const cols = series.map(s => { const a = new Array(ts.length).fill(null); s.t.forEach((t, i) => { a[idx.get(t)] = s.v[i]; }); return a; });
-    const fmt = (v) => v == null ? "–" : unit === "W" ? W(v) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`;
+    const none = (u) => small && u.cursor.idx == null ? "" : "–";
+    const fmt = (v) => v == null ? "–" : unit === "W" ? W(Math.abs(v) < 0.5 ? 0 : v) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`;
     const axis = { stroke: cssVar("--text-2"), grid: { stroke: cssVar("--grid"), width: 1 }, ticks: { stroke: cssVar("--grid"), width: 1 } };
     const lineKey = (label) => `${location.hash.slice(2) || "overview"}|${unit}|${label}`;
     const opts = {
       width, height,
       hooks: { setSeries: [(u, i, o) => { if (i && o?.show != null) u.series.forEach((x, k) => { if (k) hiddenLines[x.show ? "delete" : "add"](lineKey(x.label)); }); if (i && o?.show != null) lsSet(HIDDEN_KEY, [...hiddenLines]); }] },
       cursor: { points: { size: 8 }, drag: { x: true, y: false } },
-      legend: { live: true },
+      legend: { live: true, markers: { dash: (u, i) => series[i - 1]?.dash ? "dashed" : "solid" } },
       scales: { x: { time: true, ...(range ? { range: () => [range[0] / 1000, range[1] / 1000] } : {}) } },
       axes: [{ ...axis, values: (u, vals) => { const span = (u.scales.x.max - u.scales.x.min) || 1;
-        return vals.map(v => { const d = new Date(v * 1000); return span > 800 * 86400 ? String(d.getFullYear()) : span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: 70, values: (u, vals) => vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`) }],
-      series: [{ label: "Zeit", value: (u, v) => v == null ? "–" : unit === "€" ? new Date(v * 1000).toLocaleDateString("de-DE", { month: "2-digit", year: "numeric" }) : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
-        ...series.map((s, i) => ({ label: s.label, show: !hiddenLines.has(lineKey(s.label)), stroke: s.color || color(s.key, i), width: s.width || 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => fmt(v), points: { show: ts.length < 40, size: 6 } }))],
+        return vals.map(v => { const d = new Date(v * 1000); return span > 800 * 86400 ? String(d.getFullYear()) : span > 2 * 86400 ? d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); }); } }, { ...axis, size: !small ? 70 : unit === "W" ? 54 : 62, values: (u, vals) => small && unit === "W" && vals.some(v => Math.abs(v) >= 1000)
+        ? vals.map(v => `${(v / 1000).toLocaleString("de-DE", { maximumFractionDigits: 2 })} kW`) : vals.map(v => unit === "W" ? (Math.abs(v) >= 10000 ? `${nf0.format(v / 1000)} kW` : `${nf0.format(v)} W`) : unit === "€" ? `${nf0.format(v)} €` : `${nf1.format(v)} ${unit}`) }],
+      series: [{ label: "Zeit", value: (u, v) => v == null ? (small && matchMedia("(hover: none)").matches ? "Diagramm antippen" : "–") : unit === "€" ? new Date(v * 1000).toLocaleDateString("de-DE", { month: "2-digit", year: "numeric" }) : new Date(v * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) },
+        ...series.map((s, i) => ({ label: s.label, show: !hiddenLines.has(lineKey(s.label)), stroke: s.color || color(s.key, i), width: s.width || 2, ...(s.dash ? { dash: s.dash } : {}), spanGaps: !!s.span, value: (u, v) => v == null ? none(u) : fmt(v), points: { show: ts.length < 40, size: 6 } }))],
     };
     plot.current?.destroy();
-    plot.current = new uPlot(opts, [ts, ...cols], ref.current);
+    const u = plot.current = new uPlot(opts, [ts, ...cols], ref.current);
+    // Finger: antippen oder seitlich ziehen zeigt die Werte, senkrecht wischen scrollt die Seite
+    const touch = (e) => { if (e.touches.length !== 1) return; const b = u.over.getBoundingClientRect(), p = e.touches[0];
+      u.setCursor({ left: Math.min(b.width, Math.max(0, p.clientX - b.left)), top: Math.min(b.height, Math.max(0, p.clientY - b.top)) }); };
+    u.over.addEventListener("touchstart", touch, { passive: true }); u.over.addEventListener("touchmove", touch, { passive: true });
     return () => { plot.current?.destroy(); plot.current = null; };
   }, [series, width, height, range?.[0]]);
   if (!series.length || !series.some(s => s.t.length)) return html`<div class="muted" style="padding:40px 0;text-align:center">Noch keine Daten für diesen Zeitraum.</div>`;
-  return html`<div class="chart" ref=${ref}></div>`;
+  return html`<div><div class=${`chart line${small ? " small-chart" : ""}`} ref=${ref}></div>${step > 0 && html`<div class="muted small" style="text-align:center;margin-top:4px">Mittelwerte je ${step < 3600 ? `${step / 60} min` : `${step / 3600} h`}</div>`}</div>`;
 }
 
 // Gestapelte Säulen (Energie): oben Herkunft des Verbrauchs, unten Einspeisung/Speicherladung
@@ -926,15 +955,19 @@ function Overview({ user }) {
   const [today] = usePoll(() => api("/api/energy?group=hour"), 60000);
   const [hist] = usePoll(() => api(`/api/history?keys=site:pv,site:grid,site:battery,site:home&start=${isoLocal(startOf(new Date(), "day"))}`), 60000);
   const [fc] = usePoll(() => api("/api/forecast").catch(() => null), 300000);
+  // nur bei neuen Verlaufsdaten neu zeichnen, nicht bei jedem Status – sonst verschwinden angetippte Werte
+  const series = useMemo(() => {
+    const out = hist ? Object.entries(hist.series).map(([k, v]) => ({ key: k.slice(5), label: METRIC[k.slice(5)], t: v.t, v: v.avg })) : [];
+    const fcDay = fc?.enabled ? fc.series.filter(x => x.t < +addUnit(startOf(new Date(), "day"), "day", 1) / 1000) : [];
+    if (fcDay.length && out.length) out.push({ key: "pv", label: "PV-Prognose", t: fcDay.map(x => x.t + 1800), v: fcDay.map(x => x.pv_w), dash: [6, 4], span: true });
+    return out;
+  }, [hist, fc]);
   if (!st) return html`<p class="muted">Lade …</p>`;
   const s = st.site, admin = user.role === "admin";
   const devs = st.devices;
   const loads = devs.filter(d => ["wallbox", "heater", "heatpump", "switch"].includes(d.kind) && d.function !== "monitor");
   const limits = Object.entries(st.flex?.limits || {});
   const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
-  const series = hist ? Object.entries(hist.series).map(([k, v]) => ({ key: k.slice(5), label: METRIC[k.slice(5)], t: v.t, v: v.avg })) : [];
-  const fcDay = fc?.enabled ? fc.series.filter(x => x.t < +addUnit(startOf(new Date(), "day"), "day", 1) / 1000) : [];
-  if (fcDay.length && series.length) series.push({ key: "pv", label: "PV-Prognose", t: fcDay.map(x => x.t + 1800), v: fcDay.map(x => x.pv_w), dash: [6, 4], span: true });
   return html`
     ${(st.flow_warnings || []).map(w => html`<div class="alert warn">⚠ ${w} <a href="#/devices">Geräte</a></div>`)}
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}

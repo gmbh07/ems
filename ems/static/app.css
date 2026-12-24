@@ -155,6 +155,16 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .uplot, .uplot * { font-family: inherit !important; }
 .u-legend { font-size: .82rem; color: var(--text-2); }
 .u-legend .u-value { color: var(--text); font-variant-numeric: tabular-nums; }
+.u-legend :is(th, td) { border-bottom: 0; }
+.chart.line .u-over { touch-action: pan-y; }
+/* Handy: Legende zweispaltig, Werte rechtsbündig – springt beim Antippen nicht */
+.small-chart .u-legend, .small-chart .u-legend tbody { display: block; width: 100%; text-align: left; margin: 0; }
+.small-chart .u-legend tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+.small-chart .u-legend .u-series { display: flex; justify-content: space-between; align-items: center; min-height: 32px; margin: 0; }
+.small-chart .u-legend .u-series > * { padding: 2px 0; white-space: nowrap; }
+.small-chart .u-legend .u-series > th::after { content: none; }
+.small-chart .u-legend .u-series:first-child { grid-column: 1 / -1; justify-content: center; }
+.small-chart .u-legend .u-series:first-child > th { display: none; }
 
 /* Energiefluss */
 .flow svg[role=group] { width: 100%; height: auto; max-height: 460px; display: block; }
