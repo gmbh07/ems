@@ -655,6 +655,7 @@ const SETTINGS = {
     ["meter_loss_wait_s", "… Wartezeit davor", "num", { unit: "s", nullable: false, help: "so lange bleibt die letzte Leistung bestehen; 0 = sofort", show: d => d.mode === "self_consumption" && d.meter_loss_action !== "hold" }],
     ["meter_loss_power_w", "… Ersatzwert (+ laden / − entladen)", "num", { unit: "W", nullable: false, help: "0 = Speicher ruht", show: d => d.mode === "self_consumption" && d.meter_loss_action !== "hold" }],
     ["balance_soc", "Ladezustände mehrerer Speicher angleichen", "bool"],
+    ["backup_share_pct", "Anteil Notstromspeicher beim Entladen", "num", { unit: "%", nullable: false, help: "20 = 80 % kommen aus den anderen Speichern; 0 = die anderen zuerst ganz entladen" }],
     ["deadband_w", "Totband", "num", { unit: "W" }],
     ["refresh_s", "Vorgabe auffrischen alle", "num", { unit: "s" }],
     ["charge_delay_until", "Netzdienliches Laden: nicht laden vor", "text", { nullable: true, placeholder: "z. B. 11:00", help: "Vormittags geht der PV-Strom ins Netz bzw. an Verbraucher, der Speicher lädt erst danach (schont die Netzspitze zu Mittag, Speicher ist trotzdem abends voll). Leer = aus", show: d => d.mode === "self_consumption" }],
@@ -783,6 +784,7 @@ const FIELD_INFO = {
   "nak.ev_contact_required": "Ab 3,68 kVA muss der Netzbetreiber die Ladeleistung reduzieren können. Bis Ende 2024 errichtete Ladestationen dürfen dafür einen potenzialfreien Kontakt nutzen, ab 2025 ist eine digitale Schnittstelle vorgeschrieben. Im EMS: Stufe unter Regelung → Netzbetreiber mit „Laden max. W“ oder „Verbraucher sperren“.",
   "battery_control.mode": "Aus: Der Speicher regelt sich selbst (eigene Logik des Wechselrichters). Eigenverbrauch optimieren: Das EMS gibt Lade- und Entladeleistung so vor, dass möglichst wenig Netzbezug und Einspeisung entsteht, mit Tarif und Prognose. Feste Leistung: konstant laden bzw. entladen. Externe Vorgabe: Leistung kommt von einem anderen System.",
   "battery_control.gain": "Wie stark der Speicherregler je Durchlauf auf eine Abweichung reagiert. Kleiner = ruhiger, größer = schneller, kann pendeln.",
+  "battery_control.backup_share_pct": "Gilt, wenn mehrere Speicher vom EMS geregelt werden und einer als „notstromfähig“ markiert ist (Geräte → Bearbeiten). Sind die anderen Speicher leer oder reicht ihre Leistung nicht, übernimmt der Notstromspeicher mehr – bis zu seiner Notstromreserve. Beim Laden kommt er zuerst dran, solange er unter der Reserve liegt.",
   "battery_control.balance_soc": "Bei mehreren Speichern wird die Leistung so verteilt, dass sich ihre Ladezustände angleichen, statt nach Größe.",
   "battery_control.deadband_w": "Kleinere Änderungen der Speicherleistung werden nicht geschrieben – schont das Gerät.",
   "battery_control.refresh_s": "Die Vorgabe wird spätestens nach dieser Zeit erneut geschrieben, damit der Speicher nicht in seine eigene Regelung zurückfällt.",
@@ -1884,6 +1886,8 @@ function deviceFields(kind, entry, devices, selfId, missing) {
     hybrid: [rated, ["max_power_w", "Feste Obergrenze", "num", { unit: "W" }],
       ["control.pv_limit", "EMS darf die PV-Leistung begrenzen", "bool", { dflt: true }], ["control.battery", "EMS darf den Speicher steuern", "bool", { dflt: true }],
       ["battery.min_soc", "Speicher nicht entladen unter", "num", { unit: "%" }], ["battery.max_soc", "Speicher nicht laden über", "num", { unit: "%" }],
+      ["battery.backup", "Notstromfähig – versorgt das Haus bei Stromausfall", "bool", { info: "Nur ankreuzen, wenn dieser Wechselrichter bei Stromausfall das Haus versorgt. Das EMS schont dann seinen Speicher: Andere Speicher werden zuerst entladen, dieser liefert nur den kleinen Anteil, der unter Regelung → Speicher eingestellt ist. Sind die anderen leer oder reicht ihre Leistung nicht, springt er ein – aber nie unter die Notstromreserve." }],
+      ["battery.backup_soc", "Notstromreserve (Ladestand)", "num", { unit: "%", nullable: true, show: d => d.battery?.backup, help: "leer = keine eigene Reserve im EMS", info: "Unter diesen Ladestand entlädt das EMS den Speicher nicht, solange das Netz da ist. Liegt er darunter, wird er bei PV-Überschuss vor den anderen Speichern geladen (nicht aus dem Netz). Bei Stromausfall gibt das EMS den Speicher ganz frei. Ist die Reserve schon im Wechselrichter eingestellt (z. B. Fronius: Reservekapazität), hier denselben Wert eintragen – sonst rechnet das EMS mit Leistung, die der Wechselrichter nicht mehr liefert." }],
       ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W", required: reqBatt("max_charge_w"), help: own.includes("max_charge_w") ? "leer = Wert des Geräts bzw. Profils" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }],
       ["battery.max_discharge_w", "Max. Entladeleistung", "num", { unit: "W", required: reqBatt("max_discharge_w"), help: own.includes("max_discharge_w") ? "leer = Wert des Geräts bzw. Profils" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }]],
     ems: [["grid_meter", "Netzleistung dieses Geräts als Netzanschlusspunkt verwenden", "bool", { help: "nur, wenn kein eigener Netzzähler im EMS eingebunden ist" }],
@@ -1942,6 +1946,37 @@ function deviceFields(kind, entry, devices, selfId, missing) {
   ] : [];
   return { common, specific: [...fn, ...(by[kind] || [])], extra: [["enabled", "Gerät aktiv (Messwerte lesen)", "bool"], ["control.active", "Regelung durch das EMS freigegeben", "bool", { help: "Neue Geräte starten ohne Regelung. Erst wenn das hier an ist und die Funktion „Energiefluss“ gewählt ist, gibt das EMS dem Gerät Leistungen oder Schaltbefehle vor." }], ["timeout_s", "Zeitlimit Kommunikation", "num", { unit: "s" }],
     ...(kind === "meter" ? [] : [["min_write_s", "Mindestabstand Regelbefehle", "num", { unit: "s", help: "leer = Vorgabe des Geräts (Wallboxen 5 s, KEBA P40 5,5 s, OCPP 10 s, sonst jeder Durchlauf). Abschalten und Drosseln zum Schutz gehen sofort" }]])] };
+}
+
+// Empfehlung für die Notstromreserve aus Verbrauch, PV des Geräts, Prognose und Jahreszeit
+const BK_LOAD = { season: "gemessener Verbrauch in dieser Jahreszeit", recent: "gemessener Verbrauch der letzten 30 Tage", base: "eingestellte Grundlast (noch zu wenig Messwerte)" };
+const BK_PV = { measured: "gemessene Erzeugung in dieser Jahreszeit (eher trüber Tag)", model: "geschätzte Erzeugung aus Sonnenstand, Dachflächen und Leistung" };
+const MONTHS_SHORT = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+function BackupAdvice({ id, battery, onTake, title }) {
+  const b = battery || {}, [r, setR] = useState(null), [err, setErr] = useState(null);
+  useEffect(() => {
+    const q = new URLSearchParams(Object.entries({ capacity_wh: b.capacity_wh, max_soc: b.max_soc, soc: b.backup_soc }).filter(([k, v]) => v != null && v !== "" && (v > 0 || (k === "soc" && v >= 0))));
+    let live = true;
+    const t = setTimeout(() => api(`/api/devices/${id}/backup?${q}`).then(x => { if (live) { setR(x); setErr(null); } }).catch(e => { if (live) setErr(e.message); }), 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [id, b.capacity_wh, b.max_soc, b.backup_soc]);
+  if (err) return html`<div class="alert warn small">Empfehlung nicht verfügbar: ${err}</div>`;
+  if (!r) return html`<p class="muted small">Empfehlung wird berechnet …</p>`;
+  const now = new Date().getMonth(), hrs = (h) => h >= r.cover_max_h ? `über ${r.cover_max_h} h` : `rund ${h} h`;
+  const low = r.soc != null && b.backup_soc != null && b.backup_soc < r.soc - 5;
+  return html`<div class="alert small" style="margin-top:12px">
+    ${title && html`<div><strong>${title}</strong></div>`}
+    ${r.soc == null ? html`<strong>Empfehlung Notstromreserve:</strong> Bedarf rund ${kWh(r.need_wh)}. Für den Ladestand bitte die Speicherkapazität eintragen.` : html`
+      <div class="row" style="align-items:center"><span style="flex:1"><strong>Empfehlung Notstromreserve: ${r.soc} %</strong> – Bedarf rund ${kWh(r.need_wh)}, reicht ${hrs(r.cover_h)}</span>
+        ${onTake && b.backup_soc !== r.soc && html`<button class="small" onClick=${() => onTake(r.soc)}>${r.soc} % übernehmen</button>`}</div>
+      ${!r.enough && html`<div>Der Speicher ist zu klein für ${r.horizon_h} Stunden in dieser Jahreszeit. Ein niedrigerer Wert lässt mehr für den Alltag übrig.</div>`}
+      ${r.cover_set_h != null && b.backup_soc != null && html`<div>${low ? "⚠ " : ""}Eingetragen: ${b.backup_soc} % – reicht ab dem ungünstigsten Zeitpunkt ${hrs(r.cover_set_h)}.</div>`}
+      <div class="row" style="gap:4px 12px;margin:8px 0" role="list" aria-label="Empfehlung je Monat">${r.months.map((v, i) => html`<span role="listitem" key=${i} style=${i === now ? "font-weight:700" : ""}>${MONTHS_SHORT[i]} ${v} %</span>`)}</div>`}
+    <details><summary class="muted">So wird gerechnet</summary><div class="muted" style="margin-top:6px">
+      Gesucht ist die Energie, mit der das Haus ab dem ungünstigsten Zeitpunkt (derzeit ${r.start_hour} Uhr) ${r.horizon_h} Stunden auskommt. Tagsüber hilft nur die PV dieses Wechselrichters.
+      Grundlage: ${BK_LOAD[r.load_source]} (${kWh(r.load_day_wh)} je Tag, mit 10 % Zuschlag${r.shed ? ", ohne Wallboxen und Heizstäbe" : ""}) und ${BK_PV[r.pv_source]} (${kWh(r.pv_day_wh)} je Tag).${" "}
+      ${r.forecast_need_wh == null ? "Ohne Wetterprognose." : r.forecast_need_wh > r.season_need_wh ? "Die Wetterprognose ist schlechter als üblich und erhöht die Empfehlung." : "Die Wetterprognose ändert die Empfehlung derzeit nicht."}${" "}
+      Der eingetragene Wert ändert sich nicht von selbst – im Herbst und Frühjahr anpassen.</div></details></div>`;
 }
 
 function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset }) {
@@ -2007,6 +2042,7 @@ function DeviceWizard({ mode, dev, catalog, devices, onClose, onSaved, preset })
       <${Fields} fields=${fields.common} data=${cfg} onChange=${onField} />
       ${editing && html`<div class="alert small">Funktion im Energiefluss, Einbauort und Datenpunkte: <a href="#/assign" onClick=${onClose}>Geräte → Zuordnung</a></div>`}
       ${fields.specific.length > 0 && html`<h3>Regelung</h3><${Fields} fields=${fields.specific} data=${cfg} onChange=${onField} />`}
+      ${kind === "hybrid" && cfg.battery?.backup && (editing ? html`<${BackupAdvice} id=${dev.id} battery=${cfg.battery} onTake=${v => onField("battery.backup_soc", v)} />` : html`<p class="muted small">Die Empfehlung für die Notstromreserve erscheint nach dem Anlegen unter „Bearbeiten“.</p>`)}
       ${lack.length > 0 && html`<div class="alert warn small" role="status"><strong>Pflichtangaben fehlen:</strong> ${lack.map(f => f[1]).join(", ")}. ${editing ? "" : "Das Gerät lässt sich anlegen und lesen. "}Die Regelung lässt sich erst freigeben, wenn sie eingetragen sind.</div>`}
       <details><summary class="muted">Erweitert</summary><div style="margin-top:12px"><${Fields} fields=${fields.extra} data=${cfg} onChange=${onField} /></div></details>
       <div>${compat && html`<${CompatResult} res=${compat} catalog=${catalog} onSwitch=${(id) => { const { port, unit_id } = cfg; switchVariant(id); setCfg(c => ({ ...c, port, unit_id })); }} />`}</div>
@@ -2980,10 +3016,14 @@ function NetPointField({ d, setD, cp }) {
 }
 function ControlBattery() {
   const [s, reload] = useSettings();
+  const [devs] = usePoll(() => api("/api/devices"), 0);
+  const backup = (devs || []).filter(d => d.kind === "hybrid" && d.config.battery?.backup);
   const cp = Math.max(0, s?.site?.control_point_w ?? 20);
   return html`<h1>Speicher</h1><${ControlTabs} active="control-battery" />
     ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="battery_control" data=${s.battery_control} onSaved=${reload}
-      extra=${(d, setD) => d.mode === "self_consumption" && html`<div class="fields"><${NetPointField} d=${d} setD=${setD} cp=${cp} /></div>`} /></div>`}`;
+      extra=${(d, setD) => d.mode === "self_consumption" && html`<div class="fields"><${NetPointField} d=${d} setD=${setD} cp=${cp} /></div>`} />
+      <div class="card"><h2>Notstrom</h2>${!devs ? html`<p class="muted">Lade …</p>` : !backup.length ? html`<p class="muted small">Kein Wechselrichter ist als notstromfähig markiert. Unter <a href="#/devices">Geräte</a> → Bearbeiten den Haken „Notstromfähig“ setzen, dann schont das EMS diesen Speicher.</p>`
+        : backup.map(d => html`<${BackupAdvice} key=${d.id} id=${d.id} title=${`${d.name}: ${d.config.battery.backup_soc != null ? `Reserve ${d.config.battery.backup_soc} %` : "keine Reserve eingetragen"}${d.live?.values?.battery_soc != null ? `, Ladestand ${nf0.format(d.live.values.battery_soc)} %` : ""}`} battery=${d.config.battery} />`)}</div></div>`}`;
 }
 // Vorlage „Netzspitze 2027“: Grenze im Viertelstundenmittel, Speicherreserve und langsames Nachladen aus dem Netz
 const PEAK_STATE = { normal: "Eigenverbrauch", hold: "Reserve wird gehalten", recharge: "lädt nach" };

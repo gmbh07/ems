@@ -134,6 +134,7 @@ class Controller:
         self._hold_pv: float | None = None                    # letzte Werte mit gültiger Netzleistung
         self._hold_batt: float | None = None
         self._hold_loads = 0.0
+        self._backup_held: set[str] = set()                   # Speicher (nur Betriebsarten) an der Notstromreserve
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -635,9 +636,18 @@ class Controller:
 
     # ------------------------------------------------------------------ Vorlage „Netzspitze 2027“
     def _min_soc(self, d) -> float:
-        """Entladegrenze eines Speichers; mit der Vorlage „Netzspitze“ mindestens deren Entladegrenze."""
-        p = self.cfg.peak
-        return max(d.cfg.battery.min_soc, p.floor_soc) if p.enabled else d.cfg.battery.min_soc
+        """Entladegrenze eines Speichers: Mindest-SOC bzw. Notstromreserve; mit der Vorlage „Netzspitze“ mindestens
+        deren Entladegrenze."""
+        p, low = self.cfg.peak, d.cfg.battery.reserve_soc
+        return max(low, p.floor_soc) if p.enabled else low
+
+    def _backup_hold(self, d) -> bool:
+        """Notstromreserve erreicht (Speicher, die nur Betriebsarten kennen)? Freigabe erst 2 % darüber."""
+        soc, b = d.v("battery_soc"), d.cfg.battery
+        hold = (b.backup and b.backup_soc is not None and soc is not None
+                and soc <= b.reserve_soc + (2.0 if d.id in self._backup_held else 0.0))
+        (self._backup_held.add if hold else self._backup_held.discard)(d.id)
+        return hold
 
     def _peak_state(self) -> str | None:
         """normal: Eigenverbrauch · hold: Speicher deckt nur Spitzen über der Grenze · recharge: zusätzlich langsam
@@ -718,19 +728,19 @@ class Controller:
             if not d.state.online or bc.mode == "off" or d.island:
                 mode = None
             elif bc.mode == "self_consumption":
-                mode = 2 if block_discharge else None
+                mode = 2 if block_discharge or self._backup_hold(d) else None
                 if self.peak_state in ("hold", "recharge"):
                     # Reserve: nur entladen, wenn der Bezug ohne Speicher über der Grenze läge
                     need = (self.site.get("grid_power") or 0.0) - (d.v("battery_power") or 0.0)
                     soc = d.v("battery_soc")
                     over = self.import_limit_w is not None and need > self.import_limit_w
-                    mode = None if over and (soc is None or soc > self._min_soc(d)) else 2
+                    mode = None if over and (soc is None or soc > self._min_soc(d)) and not self._backup_hold(d) else 2
             elif total is not None:
                 soc = d.v("battery_soc")
                 if total > bc.deadband_w:
                     mode = 2 if soc is not None and soc >= d.cfg.battery.max_soc else 3
                 elif total < -bc.deadband_w:
-                    full_stop = soc is not None and soc <= d.cfg.battery.min_soc
+                    full_stop = soc is not None and soc <= d.cfg.battery.reserve_soc
                     mode = 2 if full_stop else (5 if 5 in d.driver.battery_modes else None)
                 else:
                     mode = 2
@@ -760,7 +770,8 @@ class Controller:
         p = self.cfg.peak
 
         def keep(d):                            # Reserve für Netzspitzen zählt nicht als nutzbar
-            return max(d.cfg.battery.min_soc, p.reserve_soc) if p.enabled else d.cfg.battery.min_soc
+            low = d.cfg.battery.reserve_soc
+            return max(low, p.reserve_soc) if p.enabled else low
         for d in self.flow_devices:
             if not d.can_control_battery:
                 continue
@@ -938,8 +949,12 @@ class Controller:
                 total += over if not any(d.can_limit_pv for d in self.flow_devices) else min(over, max(0.0, -total))
 
         units = [BatteryUnit(d.id, d.v("battery_soc"), self._min_soc(d), d.cfg.battery.max_soc,
-                             d.max_charge, d.max_discharge) for d in ctrl]
-        alloc = allocate_battery(total, units, bc.balance_soc)
+                             d.max_charge, d.max_discharge, d.cfg.battery.backup) for d in ctrl]
+        alloc = allocate_battery(total, units, bc.balance_soc, bc.backup_share_pct / 100)
+        held = [d for d in ctrl if d.cfg.battery.backup and d.cfg.battery.backup_soc is not None
+                and d.v("battery_soc") is not None and d.v("battery_soc") <= self._min_soc(d)]
+        if total < 0 and held and self.battery_note is None:
+            self.battery_note = f"Notstromreserve {self._min_soc(held[0]):g} % in {held[0].name} wird gehalten"
         alloc_total = sum(alloc.values())
         if bc.mode == "self_consumption":
             chargeable = sum(u.max_charge for u in units if (u.soc if u.soc is not None else 50) < u.max_soc)

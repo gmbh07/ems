@@ -27,6 +27,13 @@ class BatteryConfig(BaseModel):
     max_charge_w: float | None = None     # überschreibt den Gerätewert
     max_discharge_w: float | None = None
     capacity_wh: float | None = None
+    backup: bool = False           # versorgt das Haus bei Stromausfall (Notstrom): andere Speicher zuerst entladen
+    backup_soc: float | None = Field(None, ge=0, le=100)   # % – Notstromreserve, bei vorhandenem Netz nicht unterschreiten
+
+    @property
+    def reserve_soc(self) -> float:
+        """Entladegrenze bei vorhandenem Netz."""
+        return max(self.min_soc, self.backup_soc) if self.backup and self.backup_soc is not None else self.min_soc
 
 
 class DeviceControl(BaseModel):
@@ -212,6 +219,7 @@ class BatteryControlConfig(BaseModel):
     meter_loss_action: Literal["fixed", "hold"] = "fixed"
     meter_loss_power_w: float = 0.0      # Ersatzwert: + laden / - entladen
     balance_soc: bool = True             # SOC-Ausgleich zwischen mehreren Speichern
+    backup_share_pct: float = Field(20.0, ge=0, le=100)  # Anteil notstromfähiger Speicher am Entladen, solange andere können
     # Netzdienliches Laden: morgens erst ab dieser Uhrzeit laden (Einspeisung zur Mittagsspitze in den Speicher)
     charge_delay_until: str | None = None    # "HH:MM", leer = aus
     charge_delay_min_soc: float = 20.0       # darunter normal laden

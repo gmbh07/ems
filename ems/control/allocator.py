@@ -71,10 +71,33 @@ class BatteryUnit:
     max_soc: float
     max_charge: float
     max_discharge: float
+    backup: bool = False          # Notstromspeicher: min_soc enthält die Notstromreserve
 
 
-def allocate_battery(total: float, units: list[BatteryUnit], balance_soc: bool = True) -> dict[str, float]:
-    """Teilt eine Gesamt-Batterieleistung auf (+ laden / - entladen).
+def allocate_battery(total: float, units: list[BatteryUnit], balance_soc: bool = True,
+                     backup_share: float = 0.2) -> dict[str, float]:
+    """Teilt eine Gesamt-Batterieleistung auf (+ laden / - entladen); Notstromspeicher werden geschont.
+
+    Entladen: Notstromspeicher liefern nur backup_share, die übrigen den Rest. Was eine Gruppe nicht schafft (leer oder
+    Leistungsgrenze), übernimmt die andere. Laden: Notstromspeicher unter ihrer Reserve zuerst.
+    """
+    if total < 0:
+        first = [u for u in units if not u.backup]
+        second = [u for u in units if u.backup]
+    else:
+        first = [u for u in units if u.backup and u.soc is not None and u.soc < u.min_soc]
+        second = [u for u in units if u not in first]
+    if not first or not second:
+        return _allocate(total, units, balance_soc)
+    part = total * (1.0 - backup_share) if total < 0 else total
+    a = _allocate(part, first, balance_soc)
+    b = _allocate(total - sum(a.values()), second, balance_soc)
+    a = _allocate(total - sum(b.values()), first, balance_soc)      # Rest, den die zweite Gruppe nicht schafft
+    return {u.id: {**a, **b}[u.id] for u in units}
+
+
+def _allocate(total: float, units: list[BatteryUnit], balance_soc: bool) -> dict[str, float]:
+    """Aufteilung innerhalb einer Gruppe.
 
     Gewichtung nach maximaler Lade-/Entladeleistung. Mit balance_soc laden leere Speicher
     bevorzugt bzw. entladen volle Speicher bevorzugt, sodass sich die SOCs angleichen.

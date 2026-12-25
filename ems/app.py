@@ -607,6 +607,40 @@ class EmsApp:
             })
         return out
 
+    async def backup_advice(self, dev_id: str, capacity_wh: float | None = None, max_soc: float | None = None,
+                            soc: float | None = None) -> dict:
+        """Empfehlung für die Notstromreserve eines Speichers. Angaben aus dem Formular haben Vorrang."""
+        from . import backup as bk
+        row = self.db.get_device(dev_id)
+        if not row or row["deleted_at"]:
+            raise KeyError(dev_id)
+        rt = self._runtime(dev_id)
+        dc = DeviceConfig.model_validate({**row["config"], "id": dev_id})
+        cache = self.__dict__.setdefault("_backup_cache", {})
+        hit = cache.get(dev_id)
+        if not hit or time.monotonic() - hit[0] > 600:
+            inv = [d for d in self.devices if d.kind in ("inverter", "hybrid")]
+            rated = rt.rated_power if rt else dc.rated_power_w
+            planner = bk.BackupPlanner(self.db, self.cfg, self.forecast)
+            base = await asyncio.to_thread(planner.compute, row["series_id"], rated, sum(d.rated_power or 0 for d in inv) or None)
+            hit = cache[dev_id] = (time.monotonic(), base)
+        base = {**hit[1]}
+        hours = base.pop("hours")
+        cap = capacity_wh or dc.battery.capacity_wh or (
+            (rt.v("battery_capacity_wh") or rt.driver.last.get("battery_capacity_wh")) if rt else None)
+        top = max_soc if max_soc is not None else dc.battery.max_soc
+        out = {**base, "capacity_wh": cap, "soc": None, "horizon_h": bk.HORIZON_H, "cover_max_h": bk.COVER_MAX_H,
+               "battery_soc": rt.v("battery_soc") if rt else None, "shed": self.cfg.site.island_shed_loads}
+        if cap:
+            out["soc"], out["enough"] = bk.recommend(base["need_wh"], cap, top)
+            out["months"] = [bk.recommend(n, cap, top)[0] for n in base["months"]]
+            out["cover_h"] = bk.cover_hours(out["soc"], cap, hours, base["start_hour"])
+            set_soc = soc if soc is not None else dc.battery.backup_soc
+            out["cover_set_h"] = None if set_soc is None else bk.cover_hours(set_soc, cap, hours, base["start_hour"])
+        else:
+            out["months"] = None
+        return out
+
     def _storage_eff(self, row: dict, rt) -> dict | None:
         """Wirkungsgrad Laden → Entladen je Speicher (zwischengespeichert, alle 15 Minuten neu)."""
         kind = row["kind"] or (rt.kind if rt else None)

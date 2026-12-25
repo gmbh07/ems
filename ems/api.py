@@ -412,6 +412,15 @@ def create_app(ems: EmsApp) -> FastAPI:
                 return d
         raise HTTPException(404, "Gerät nicht gefunden")
 
+    @app.get("/api/devices/{dev_id}/backup", dependencies=[Depends(viewer)])
+    async def device_backup(dev_id: str, capacity_wh: float | None = Query(None, gt=0), max_soc: float | None = Query(None, gt=0, le=100),
+                            soc: float | None = Query(None, ge=0, le=100)):
+        """Empfehlung für die Notstromreserve (SoC)."""
+        try:
+            return await ems.backup_advice(dev_id, capacity_wh, max_soc, soc)
+        except KeyError:
+            raise HTTPException(404, "Gerät nicht gefunden")
+
     @app.post("/api/devices", dependencies=[Depends(admin)])
     async def add_device(body: DeviceIn):
         try:

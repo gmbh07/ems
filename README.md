@@ -718,6 +718,21 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT/Modbus TCP (`battery_power_w`) |
 
+**Notstromfähiger Speicher:** Versorgt ein Hybrid-Wechselrichter das Haus bei Stromausfall, unter Geräte → Bearbeiten
+„Notstromfähig“ ankreuzen. Das EMS schont dann diesen Speicher:
+
+- **Entladen:** Er liefert nur den „Anteil Notstromspeicher beim Entladen“ (Regelung → Speicher, Standard 20 %; 0 = andere
+  zuerst ganz entladen). Sind die anderen Speicher leer oder an ihrer Leistungsgrenze, übernimmt er den Rest.
+- **Notstromreserve (Ladestand):** Darunter entlädt ihn das EMS bei vorhandenem Netz nicht. Liegt er darunter, wird er bei
+  PV-Überschuss zuerst geladen. Ist die Reserve schon im Wechselrichter eingestellt, im EMS denselben Wert eintragen.
+- **Empfehlung:** Energie, mit der das Haus ab dem ungünstigsten Zeitpunkt 24 Stunden auskommt – aus dem gemessenen Verbrauch
+  der Jahreszeit (ohne Wallboxen und Heizstäbe, wenn sie im Inselbetrieb abgeschaltet werden, plus 10 %) und der PV dieses
+  Wechselrichters an einem eher trüben Tag. Ohne genug Messwerte wird aus Sonnenstand, Dachflächen und Leistung
+  geschätzt. Schlechtes Wetter laut Prognose erhöht die Empfehlung. Dazu gibt es eine Übersicht je Monat. Der eingetragene Wert
+  ändert sich nicht von selbst.
+
+Speicher, die nur Betriebsarten kennen, halten die Reserve ein, lassen sich aber nicht anteilig entladen.
+
 ### Netzentgelte & Peak Shaving (Wirtschaftlichkeit → Netzentgelte)
 
 Ab 01.01.2027 gilt in Österreich die neue Systemnutzungsentgelte-Grundsatzverordnung (SNE-G-V, BGBl. II Nr. 299/2026). Für Haushalte (Netzebene 7) zählt dann:
