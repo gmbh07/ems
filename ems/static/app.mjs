@@ -1309,13 +1309,13 @@ const IMP_KEYS = { pv: "PV", home: "Verbrauch", grid_import: "Bezug", grid_expor
 const impKeys = (m) => Object.entries(m || {}).filter(([, n]) => n).map(([k, n]) => `${IMP_KEYS[k] || (k.startsWith("dev:") ? "Geräteverbrauch" : k)} ${nf0.format(n)}`).join(", ");
 
 // Monate, in denen die Beträge der Energiegemeinschaften noch fehlen oder nur berechnet sind (list: Aufteilungen je Zeitraum)
-function CommunityNotice({ list }) {
+function CommunityNotice({ list, until = "der Einspeise- bzw. Bezugstarif" }) {
   const l = list.filter(Boolean), uniq = (x) => [...new Set(x)].sort();
   const mon = (m) => m.slice(0, 3).map(x => `${x.slice(5)}/${x.slice(0, 4)}`).join(", ") + (m.length > 3 ? ` und ${m.length - 3} weitere` : "");
   const pend = l.flatMap(e => e.pending), calc = uniq(l.flatMap(e => e.calculated));
   if (!pend.length && !calc.length) return null;
   return html`<div class="alert small"><strong>Energiegemeinschaften vorläufig:</strong>
-    ${pend.length > 0 && html`<div>Werte fehlen noch: ${mon(uniq(pend.map(m => m.month)))} (${uniq(pend.flatMap(m => m.names)).join(", ")}) – bis dahin zählt der Einspeise- bzw. Bezugstarif.</div>`}
+    ${pend.length > 0 && html`<div>Werte fehlen noch: ${mon(uniq(pend.map(m => m.month)))} (${uniq(pend.flatMap(m => m.names)).join(", ")}) – bis dahin zählt ${until}.</div>`}
     ${calc.length > 0 && html`<div>Ohne Abrechnungsbetrag: ${mon(calc)} – aus kWh und dem eingetragenen Preis berechnet.</div>`}
     <div class="muted">Die Beträge ändern sich rückwirkend, sobald die Werte eingetragen sind.</div></div>`;
 }
@@ -5719,7 +5719,7 @@ function Vehicles({ user }) {
           <td class="r num">${kWh(r.energy_wh)}</td><td class="r num">${r.energy_wh ? pct(100 * r.pv_wh / r.energy_wh) : "–"}</td><td class="r num">${money(r.cost)}</td>
           <td class="small">${r.soc_start != null || r.soc_end != null ? `${pct(r.soc_start)} → ${pct(r.soc_end)}` : "–"}</td><td class="small">${r.stop_reason || ""}</td></tr>`)}</tbody>
           <tfoot><tr><th colspan="4">Summe</th><th class="r num">${kWh(sumE)}</th><th class="r num">${sumE ? pct(100 * sumPv / sumE) : "–"}</th><th class="r num">${money(ses.sessions.reduce((a, r) => a + (r.cost || 0), 0))}</th><th colspan="2"></th></tr></tfoot></table></div>
-        <p class="muted small">Kosten: Netzbezug zum Bezugspreis, PV-Strom zum entgangenen Einspeisetarif – mit den Tarifen der <a href="#/economy-tariffs">Wirtschaftlichkeit</a>, wie auf der Energie-Seite. Kommt später eine OeMAG-Gutschrift oder ein Tarif dazu, ändern sich die Kosten auch rückwirkend.</p>`}</div>
+        <p class="muted small">Kosten: Netzbezug zum Bezugspreis, PV-Strom zum entgangenen Einspeisetarif – mit den Tarifen der <a href="#/economy-tariffs">Wirtschaftlichkeit</a>, wie auf der Energie-Seite. Energiegemeinschaften zählen beim Netzbezug mit ihrem Anteil am Bezug des Monats, PV-Überschuss immer nur mit dem Einspeisetarif. Kommt später eine Gutschrift, eine Abrechnung oder ein Tarif dazu, ändern sich die Kosten auch rückwirkend.</p><${CommunityNotice} list=${[ses.communities]} until="der Bezugstarif" />`}</div>
 
     ${form && html`<${Dialog} title=${form.what === "vehicle" ? (form.idx == null ? "Neues Fahrzeug" : "Fahrzeug bearbeiten") : (form.idx == null ? "Neue Kennung" : "Kennung bearbeiten")} onClose=${() => setForm(null)}
       footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${submit}>Speichern</button>`}>

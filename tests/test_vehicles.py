@@ -30,7 +30,7 @@ class Prices:
 
 
 def manager():
-    app = SimpleNamespace(db=Database(":memory:"), alerts=Alerts(), tariff_price=lambda: Prices().price)
+    app = SimpleNamespace(db=Database(":memory:"), alerts=Alerts(), charging_price=lambda a, b: Prices().price)
     return VehicleManager(app)
 
 
@@ -180,7 +180,7 @@ def test_session_cost_follows_tariffs_per_hour():
     vm = manager()
     vm.db.execute("INSERT INTO charge_sessions(device_id,start_ts,stop_ts,energy_wh,pv_wh,cost) VALUES('wb',?,?,2000,1000,9)", (h, h + 60))
     assert vm.sessions()[0]["cost"] == pytest.approx(0.38)
-    vm.app.tariff_price = lambda: lambda key, t: 30.0 if key == "grid_import" else 5.0
+    vm.app.charging_price = lambda a, b: lambda key, t: 30.0 if key == "grid_import" else 5.0
     assert vm.sessions()[0]["cost"] == pytest.approx(0.35)
 
 

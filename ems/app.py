@@ -660,6 +660,11 @@ class EmsApp:
         return tariff_price(self.cfg.economy, self.prices.price, self.cfg.site.timezone, load_data(self.db, self.cfg.economy),
                             getattr(self.gridfees, "kwh_ct", None), self.prices.grid_part)
 
+    def charging_price(self, start: float, end: float):
+        """Preisfunktion für Ladevorgänge im Zeitraum: Tarife, Netzbezug samt Energiegemeinschaften."""
+        from .economy import community_price
+        return community_price(self.cfg.economy, self.db, self.tariff_price(), self.cfg.site.timezone, start, end, self.gridfees)
+
     async def backup_advice(self, dev_id: str, capacity_wh: float | None = None, max_soc: float | None = None,
                             soc: float | None = None) -> dict:
         """Empfehlung für die Notstromreserve eines Speichers. Angaben aus dem Formular haben Vorrang."""

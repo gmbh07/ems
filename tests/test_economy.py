@@ -325,3 +325,34 @@ def test_compare_with_communities(tmp_path):
     # Tageswerte nur mit Tarif, Summe des Monats mit Gemeinschaft
     day, = cmp(("2026-10-01", "2026-11-01"), group="day")
     assert day["costs"]["export_revenue"] == 9.8 and sum(x["export_revenue"] for x in day["series"]) == pytest.approx(8.0)
+
+
+def test_charging_price_with_communities(tmp_path):
+    """Ladevorgänge: Netzbezug mit Gemeinschaft im Monatsdurchschnitt, PV-Überschuss immer nur zum Einspeisetarif."""
+    from ems.config import CommunityMonth, EnergyCommunity
+    from ems.economy import add_communities, community_price, community_state, tariff_price
+    from ems.recorder import energy_report
+    db = Database(str(tmp_path / "l.db"))
+    db.executemany("INSERT INTO energy(key, bucket, wh) VALUES(?,?,?)", [
+        (k, int(ts(day)), wh) for day in ("2026-10-10", "2026-11-05")
+        for k, wh in (("site:grid_export", 100000.0), ("site:grid_import", 20000.0), ("site:home", 60000.0))])
+    c = EnergyCommunity(name="EEG", from_date="2026-10-01", export_ct=12.0, import_ct=10.0, grid_saving_ct=2.0, vat_pct=0,
+                        months=[CommunityMonth(month="2026-10", export_kwh=40, import_kwh=10, export_eur=6.0)])
+    cfg = EconomyConfig(export_prices=FEED, communities=[c])
+    base = tariff_price(cfg, price, TZ)
+    fn = community_price(cfg, db, base, TZ, ts("2026-10-12"), ts("2026-11-06"))
+    assert fn("grid_export", ts("2026-10-12")) == 8.0        # trotz Gutschrift der Gemeinschaft: Einspeisetarif
+    assert fn("grid_import", ts("2026-10-12")) == pytest.approx(0.5 * 30 + 0.5 * (10 - 2))  # Hälfte zu 10 ct, 2 ct Netzersparnis
+    assert (fn("grid_export", ts("2026-11-05")), fn("grid_import", ts("2026-11-05"))) == (8.0, 30.0)   # Werte fehlen noch
+    r = energy_report(db, ts("2026-10-01", 0), ts("2026-11-01", 0), "day", TZ, base)
+    add_communities(cfg, r, base, TZ, ts("2026-10-01", 0), ts("2026-11-01", 0))
+    assert r["costs"]["import_cost"] == pytest.approx(20 * fn("grid_import", ts("2026-10-12")) / 100)
+    # Gemeinschaft meldet mehr als gemessen: höchstens deren Preis
+    c.months = [CommunityMonth(month="2026-10", import_kwh=400, export_kwh=5)]
+    assert community_price(cfg, db, base, TZ, ts("2026-10-12"), ts("2026-10-13"))("grid_import", ts("2026-10-12")) == pytest.approx(8.0)
+    assert community_state([c], ["2026-10"], "2026-12", export=False)["calculated"] == ["2026-10"]
+    c.months = [CommunityMonth(month="2026-10", export_kwh=400)]            # nur Einspeisung: für das Laden ohne Belang
+    assert community_price(cfg, db, base, TZ, ts("2026-10-12"), ts("2026-10-13")) is base
+    assert community_state([c], ["2026-10"], "2026-12", export=False) == {"pending": [], "calculated": []}
+    assert community_price(cfg, db, base, TZ, ts("2026-11-12"), ts("2026-11-13")) is base
+    assert community_state([c], ["2026-09", "2026-10", "2026-11"], "2026-12") == {"pending": [{"month": "2026-11", "names": ["EEG"]}], "calculated": ["2026-10"]}

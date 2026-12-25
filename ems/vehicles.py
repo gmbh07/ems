@@ -378,7 +378,8 @@ class VehicleManager:
             for sid, *part in self.db.rows("SELECT session_id, bucket, wh, pv_wh FROM charge_hours WHERE session_id "
                                            "BETWEEN ? AND ? ORDER BY session_id, bucket", (min(ids), max(ids))):
                 hours.setdefault(sid, []).append(tuple(part))
-            price = self.app.tariff_price()
+            price = self.app.charging_price(min(r["start_ts"] for r in rows),
+                                            max(r["stop_ts"] or time.time() for r in rows))
         for r in rows:
             r["cost"] = session_cost(r, hours.get(r["id"], []), price)
             r["open"] = r["id"] in self.open.values()

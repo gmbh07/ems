@@ -879,7 +879,11 @@ def create_app(ems: EmsApp) -> FastAPI:
             name = f"ladevorgaenge-{start or 'alle'}.csv"
             return Response(ems.vehicles.sessions_csv(rows), media_type="text/csv; charset=utf-8",
                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
-        return {"sessions": rows, **ems.vehicles.summary(rows)}
+        from .economy import community_state
+        tz = ZoneInfo(ems.cfg.site.timezone)
+        months = sorted({datetime.fromtimestamp(r["start_ts"], tz).strftime("%Y-%m") for r in rows if r["energy_wh"]})
+        return {"sessions": rows, **ems.vehicles.summary(rows),
+                "communities": community_state(ems.cfg.economy.communities, months, datetime.now(tz).strftime("%Y-%m"), export=False)}
 
     # ------------------------------------------------------------------ Logik (frei verknüpfbare Bausteine)
     def _logic_view() -> dict:

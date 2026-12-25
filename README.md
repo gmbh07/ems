@@ -438,8 +438,8 @@ z. B. um kurze Netzbezugsspitzen eines Speichers zu finden.
   und lassen sich mit einem Klick übernehmen. Die Prüfung läuft über OCPP (`Authorize`, `StartTransaction`,
   `TransactionEvent`); Wallboxen mit eigener Kartenliste (Modbus/HTTP) prüfen selbst.
 - **Ladevorgänge:** jede Ladung an jeder Wallbox mit Dauer, Energie, PV-Anteil, Kosten (Netzbezug zum Bezugspreis,
-  PV zum entgangenen Einspeisetarif; Tarife der Wirtschaftlichkeit, auch rückwirkend, wenn Tarif oder Gutschrift erst
-  später eingetragen werden), SOC Beginn/Ende, Kennung und Stoppgrund. Filter nach Zeitraum und Fahrzeug,
+  PV zum entgangenen Einspeisetarif; Tarife der Wirtschaftlichkeit; Energiegemeinschaften zählen beim Netzbezug mit ihrem
+  Anteil am Bezug des Monats, PV-Überschuss immer nur mit dem Einspeisetarif; auch rückwirkend, wenn Tarif, Abrechnung oder Gutschrift erst später eingetragen werden), SOC Beginn/Ende, Kennung und Stoppgrund. Filter nach Zeitraum und Fahrzeug,
   Summen je Fahrzeug, **CSV-Export** (z. B. für die Abrechnung eines Dienstwagens).
 
 **ISO 15118 – was das EMS liest:** Bei OCPP 2.0.1 meldet die Wallbox die Ladewünsche des Fahrzeugs
