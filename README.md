@@ -573,6 +573,9 @@ Zuordnung auf das neue Gerät über.
 Jeder Preis wird mit dem Tag gespeichert, ab dem er gilt; vergangene Tage behalten ihren Preis, auch wenn der Link
 später nicht erreichbar ist. Fehlende Monate lassen sich unter „Preisverlauf“ nachtragen. Die Energie-Seite zeigt
 für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch und den Vorteil gegenüber „ohne Anlage“.
+Gerechnet wird dort mit denselben Tarifen wie in der Wirtschaftlichkeit (Bezugstarif, OeMAG-Gutschrift bzw. Einspeisetarif des
+jeweiligen Monats; ohne Bezugstarif gelten die Strompreise). Unter den Beträgen stehen der Durchschnittspreis und die Herkunft
+der Vergütung; die Vergütung aus Energiegemeinschaften ist nicht enthalten.
 
 **Wirtschaftlichkeit** (eigene Seite mit Unterpunkten): *Übersicht* (Amortisation, Rendite, aktueller Bezugspreis aufgeteilt in Energiepreis + Netzentgelte & Abgaben
 mit Netznutzung, Netzverlust und Abgaben laut Wirtschaftlichkeit → Netzentgelte, Verlauf, Netzentgelte

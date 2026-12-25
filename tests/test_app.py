@@ -511,3 +511,41 @@ async def test_home_screen_app(client, ems):
     assert (await client.get("/manifest.webmanifest")).json()["short_name"] == "EMS"
     ui = (await client.get("/api/auth/state")).json()["ui"]
     assert f"/static/app.mjs?v={ui}" in (await client.get("/")).text
+
+
+async def test_energy_uses_economy_tariffs(client, ems):
+    """Energie-Seite: Tarife der Wirtschaftlichkeit statt „Strompreise“ (z. B. Börsenpreis)."""
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+    from ems import oemag
+    from ems.config import EconomyConfig
+    await login_admin(client)
+    tz = ZoneInfo("Europe/Vienna")
+    ems.prices.record("grid_export", int(datetime(2025, 1, 1, tzinfo=tz).timestamp()), 25.0, "spot")
+    ems.prices.record("grid_import", int(datetime(2025, 1, 1, tzinfo=tz).timestamp()), 33.0, "link")
+    ems.db.executemany("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", [
+        (k, int(datetime(2025, m, 10, 12, tzinfo=tz).timestamp()), wh) for m in (2, 5, 6)
+        for k, wh in (("site:grid_export", 10000.0), ("site:grid_import", 5000.0), ("site:home", 20000.0))])
+
+    async def month(a, b):
+        return (await client.get(f"/api/energy?start=2025-{a:02d}-01T00:00:00%2B02:00&end=2025-{b:02d}-01T00:00:00%2B02:00&group=month")).json()
+    r = await month(5, 6)                                           # noch gar kein Einspeisetarif
+    assert r["costs"]["export_revenue"] == 0 and r["prices"]["missing"][0]["month"] == "2025-05"
+    assert r["prices"]["import_ct"] == 33.0                         # ohne Bezugstarif: Strompreise
+    ems.cfg.economy = EconomyConfig.model_validate({
+        "import_tariffs": [{"from_date": "2025-01-01", "ct": 40.0}],
+        "export_tariffs": [{"from_date": "2025-01-01", "to_date": "2025-04-30", "ct": 7.0, "label": "Alt"}]})
+    ems.market.store([(date(2025, 4, 1), 10.0)])
+    oemag.ensure_schema(ems.db)
+    months = oemag.months
+    oemag.months = lambda db: {"2025-05-01": {"ct": 8.0}}
+    try:
+        assert (await month(5, 6))["prices"] == {"import_ct": 40.0, "export_ct": 8.0, "export_source": "OeMAG-Gutschrift",
+                                                 "communities": False, "missing": []}
+        r = await month(6, 7)                                       # Gutschrift steht noch aus: 60 % vom Marktpreis
+        assert r["costs"]["export_revenue"] == 0.6 and r["costs"]["import_cost"] == 2.0
+        assert r["prices"]["export_ct"] == 6.0 and "60 % vom Marktpreis Q2/2025, vorläufig" in r["prices"]["export_source"]
+        r = await month(2, 7)
+        assert r["prices"]["export_ct"] == 7.0 and "3 Tarife, teils vorläufig" in r["prices"]["export_source"]
+    finally:
+        oemag.months = months

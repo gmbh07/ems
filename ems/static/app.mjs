@@ -1319,7 +1319,8 @@ function Energy({ user }) {
       .then(d => live && setData(d)).catch(e => toast(e.message, true)).finally(() => live && setBusy(false));
     return () => { live = false; };
   }, [unit, start]);
-  const s = data?.site || {}, k = data?.kpi || {};
+  const s = data?.site || {}, k = data?.kpi || {}, pr = data?.prices || {};
+  const ct = (v) => `Ø ${nf2.format(v)} ct/kWh`;
   const DEV_E = { pv: "Erzeugung", import: "Bezug", export: "Einspeisung", charge: "Ladung", discharge: "Entladung", in: "Verbrauch" };
   return html`<h1>Energie</h1>
     <${RangePicker} unit=${unit} start=${start} onChange=${(u, d) => { setUnit(u); setStart(d); }} />
@@ -1333,11 +1334,12 @@ function Energy({ user }) {
       <div class="tile"><div class="label">Eigenverbrauch</div><div class="value">${pct(k.self_consumption)}</div><div class="sub">Anteil PV selbst genutzt</div></div>
     </div>
     ${data?.costs && html`<div class="tiles">
-      <div class="tile"><div class="label">Stromkosten (Bezug)</div><div class="value">${money(data.costs.import_cost, data.currency)}</div><div class="sub">abzüglich Einspeisung ${money(data.costs.net, data.currency)}</div></div>
-      <div class="tile"><div class="label">Einspeiseerlös</div><div class="value">${money(data.costs.export_revenue, data.currency)}</div></div>
+      <div class="tile"><div class="label">Stromkosten (Bezug)</div><div class="value">${money(data.costs.import_cost, data.currency)}</div>${pr.import_ct != null && html`<div class="sub">${ct(pr.import_ct)}</div>`}<div class="sub">abzüglich Einspeisung ${money(data.costs.net, data.currency)}</div></div>
+      <div class="tile"><div class="label">Einspeiseerlös</div><div class="value">${money(data.costs.export_revenue, data.currency)}</div>${pr.export_ct != null && html`<div class="sub">${ct(pr.export_ct)}${pr.export_source ? ` · ${pr.export_source}` : ""}</div>`}${pr.communities && html`<div class="sub">ohne Vergütung der <a href="#/economy-communities">Energiegemeinschaften</a></div>`}</div>
       <div class="tile"><div class="label">Ersparnis Eigenverbrauch</div><div class="value">${money(data.costs.pv_savings, data.currency)}</div><div class="sub">vermiedener Netzbezug × Bezugspreis</div></div>
       <div class="tile"><div class="label">Vorteil durch PV + Speicher</div><div class="value">${money(data.costs.benefit, data.currency)}</div><div class="sub">ohne Anlage hätte der Verbrauch ${money(data.costs.without_pv, data.currency)} gekostet</div></div>
     </div>`}
+    ${pr.missing?.length > 0 && html`<div class="alert warn small">Preisangaben fehlen, die Beträge sind unvollständig: ${pr.missing.slice(0, 3).map(m => `${m.month.slice(5)}/${m.month.slice(0, 4)} (${m.text})`).join(", ")}${pr.missing.length > 3 ? ` und ${pr.missing.length - 3} weitere Monate` : ""}. Tarife: <a href="#/economy-tariffs">Bezug</a>, <a href="#/economy-feedin">Einspeisevergütung</a></div>`}
     <div class="card"><${EnergyBars} buckets=${data?.buckets || []} group=${GROUP[unit]} start=${start} unit=${unit} /></div>
     <div class="grid g2">
       <div class="card"><h2>Anlage</h2><table><tbody>

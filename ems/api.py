@@ -1227,7 +1227,14 @@ def create_app(ems: EmsApp) -> FastAPI:
                      group: Literal["hour", "day", "month", "year"] = "hour"):
         s, e = _range(start, end)
         await ems.recorder.save()
-        res = await db.read(energy_report, db, s, e, group, ems.cfg.site.timezone, ems.prices.price)
+
+        def calc():
+            from .economy import load_data, price_info
+            tz, price = ems.cfg.site.timezone, _tariff_price()     # dieselben Tarife wie in der Wirtschaftlichkeit
+            rep = energy_report(db, s, e, group, tz, price)
+            rep["prices"] = price_info(ems.cfg.economy, rep, price, tz, s, e, load_data(db, ems.cfg.economy))
+            return rep
+        res = await db.read(calc)
         res["currency"] = ems.cfg.prices.currency
         return res
 

@@ -15,6 +15,7 @@ Investition zu ihrem Datum und verschiebt so die Amortisation; ihr zusätzlicher
 from __future__ import annotations
 
 import bisect
+import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -268,6 +269,31 @@ def export_source(cfg: EconomyConfig, data: dict, tz_name: str, today: date) -> 
         return "kein Tarif"
     q = est[2]
     return f"{est[1] * 100:.0f} % vom Marktpreis Q{(q.month - 1) // 3 + 1}/{q.year}, vorläufig bis zur OeMAG-Gutschrift"
+
+
+def price_info(cfg: EconomyConfig, rep: dict, price, tz_name: str, start: float, end: float, data: dict) -> dict:
+    """Welche Preise in einer Energieauswertung stecken: Durchschnitt in ct/kWh, Herkunft der Einspeisevergütung und
+    Monate ohne Preis."""
+    tz, site, money = ZoneInfo(tz_name), rep["site"], rep["costs"]
+
+    def avg(eur, wh):
+        return round(eur / wh * 100000, 2) if wh >= 100 else None
+    first = datetime.fromtimestamp(start, tz).date()
+    last = datetime.fromtimestamp(min(end, time.time()) - 1, tz).date()
+    sources, d = [], first
+    while d <= last and site["grid_export"] >= 100:
+        s = export_source(cfg, data, tz_name, d)
+        if s not in sources:
+            sources.append(s)
+        d = (d.replace(day=1) + timedelta(days=32)).replace(day=1)
+    provisional = any("vorläufig" in s for s in sources)
+    text = sources[0] if len(sources) == 1 else \
+        f"{len(sources)} Tarife{', teils vorläufig bis zur OeMAG-Gutschrift' if provisional else ''}" if sources else ""
+    return {"import_ct": avg(money["import_cost"], site["grid_import"]),
+            "export_ct": avg(money["export_revenue"], site["grid_export"]),
+            "export_source": text, "communities": bool(cfg.communities),
+            "missing": [{"month": m, "text": t} for m, t in sorted(price.missing.items())]
+            if site["grid_export"] >= 100 or site["grid_import"] >= 100 else []}
 
 
 def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_name: str, gridfees=None,
