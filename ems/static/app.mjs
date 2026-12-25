@@ -1308,6 +1308,18 @@ function EnergyImport() {
 const IMP_KEYS = { pv: "PV", home: "Verbrauch", grid_import: "Bezug", grid_export: "Einspeisung", battery_charge: "Speicher +", battery_discharge: "Speicher −" };
 const impKeys = (m) => Object.entries(m || {}).filter(([, n]) => n).map(([k, n]) => `${IMP_KEYS[k] || (k.startsWith("dev:") ? "Geräteverbrauch" : k)} ${nf0.format(n)}`).join(", ");
 
+// Monate, in denen die Beträge der Energiegemeinschaften noch fehlen oder nur berechnet sind (list: Aufteilungen je Zeitraum)
+function CommunityNotice({ list }) {
+  const l = list.filter(Boolean), uniq = (x) => [...new Set(x)].sort();
+  const mon = (m) => m.slice(0, 3).map(x => `${x.slice(5)}/${x.slice(0, 4)}`).join(", ") + (m.length > 3 ? ` und ${m.length - 3} weitere` : "");
+  const pend = l.flatMap(e => e.pending), calc = uniq(l.flatMap(e => e.calculated));
+  if (!pend.length && !calc.length) return null;
+  return html`<div class="alert small"><strong>Energiegemeinschaften vorläufig:</strong>
+    ${pend.length > 0 && html`<div>Werte fehlen noch: ${mon(uniq(pend.map(m => m.month)))} (${uniq(pend.flatMap(m => m.names)).join(", ")}) – bis dahin zählt der Einspeise- bzw. Bezugstarif.</div>`}
+    ${calc.length > 0 && html`<div>Ohne Abrechnungsbetrag: ${mon(calc)} – aus kWh und dem eingetragenen Preis berechnet.</div>`}
+    <div class="muted">Die Beträge ändern sich rückwirkend, sobald die Werte eingetragen sind.</div></div>`;
+}
+
 function Energy({ user }) {
   const [unit, setUnit] = useState("day");
   const [start, setStart] = useState(startOf(new Date(), "day"));
@@ -1320,7 +1332,6 @@ function Energy({ user }) {
     return () => { live = false; };
   }, [unit, start]);
   const s = data?.site || {}, k = data?.kpi || {}, pr = data?.prices || {}, eg = data?.communities;
-  const mon = (l) => l.slice(0, 3).map(m => `${m.slice(5)}/${m.slice(0, 4)}`).join(", ") + (l.length > 3 ? ` und ${l.length - 3} weitere` : "");
   const ct = (v) => `Ø ${nf2.format(v)} ct/kWh`;
   const DEV_E = { pv: "Erzeugung", import: "Bezug", export: "Einspeisung", charge: "Ladung", discharge: "Entladung", in: "Verbrauch" };
   return html`<h1>Energie</h1>
@@ -1335,17 +1346,14 @@ function Energy({ user }) {
       <div class="tile"><div class="label">Eigenverbrauch</div><div class="value">${pct(k.self_consumption)}</div><div class="sub">Anteil PV selbst genutzt</div></div>
     </div>
     ${data?.costs && html`<div class="tiles">
-      <div class="tile"><div class="label">Stromkosten (Bezug)</div><div class="value">${money(data.costs.import_cost, data.currency)}</div>${pr.import_ct != null && html`<div class="sub">${ct(pr.import_ct)}</div>`}${eg?.import_kwh > 0 && html`<div class="sub">mit ${kWh(eg.import_kwh * 1000)} aus Gemeinschaften (Ersparnis ${money(eg.import_saving, data.currency)})</div>`}<div class="sub">abzüglich Einspeisung ${money(data.costs.net, data.currency)}</div></div>
+      <div class="tile"><div class="label">Stromkosten (Bezug)</div><div class="value">${money(data.costs.import_cost, data.currency)}</div>${pr.import_ct != null && html`<div class="sub">${ct(pr.import_ct)}</div>`}${eg?.import_kwh > 0 && html`<div class="sub">mit ${kWh(eg.import_kwh * 1000)} aus Gemeinschaften (${eg.import_saving < 0 ? "Mehrkosten" : "Ersparnis"} ${money(Math.abs(eg.import_saving), data.currency)})</div>`}<div class="sub">abzüglich Einspeisung ${money(data.costs.net, data.currency)}</div></div>
       <div class="tile"><div class="label">Einspeiseerlös</div><div class="value">${money(data.costs.export_revenue, data.currency)}</div>${eg ? html`${pr.export_ct != null && html`<div class="sub">${ct(pr.export_ct)}</div>`}
         <div class="sub">Einspeisetarif ${money(eg.export_grid, data.currency)} + <a href="#/economy-communities">Gemeinschaften</a> ${money(eg.export_community, data.currency)}</div>${pr.export_source && html`<div class="sub">Einspeisetarif: ${pr.export_source}</div>`}`
         : html`${pr.export_ct != null && html`<div class="sub">${ct(pr.export_ct)}${pr.export_source ? ` · ${pr.export_source}` : ""}</div>`}${pr.communities && html`<div class="sub">ohne Vergütung der <a href="#/economy-communities">Energiegemeinschaften</a> (nur je Monat bekannt)</div>`}`}</div>
       <div class="tile"><div class="label">Ersparnis Eigenverbrauch</div><div class="value">${money(data.costs.pv_savings, data.currency)}</div><div class="sub">vermiedener Netzbezug × Bezugspreis</div></div>
       <div class="tile"><div class="label">Vorteil durch PV + Speicher</div><div class="value">${money(data.costs.benefit, data.currency)}</div><div class="sub">ohne Anlage hätte der Verbrauch ${money(data.costs.without_pv, data.currency)} gekostet</div></div>
     </div>`}
-    ${(eg?.pending.length > 0 || eg?.calculated.length > 0) && html`<div class="alert small"><strong>Energiegemeinschaften vorläufig:</strong>
-      ${eg.pending.length > 0 && html`<div>Werte fehlen noch: ${mon(eg.pending.map(m => m.month))} (${[...new Set(eg.pending.flatMap(m => m.names))].join(", ")}) – bis dahin zählt der Einspeise- bzw. Bezugstarif.</div>`}
-      ${eg.calculated.length > 0 && html`<div>Ohne Abrechnungsbetrag: ${mon(eg.calculated)} – aus kWh und dem eingetragenen Preis berechnet.</div>`}
-      <div class="muted">Die Beträge ändern sich rückwirkend, sobald die Werte eingetragen sind.</div></div>`}
+    <${CommunityNotice} list=${[eg]} />
     ${pr.missing?.length > 0 && html`<div class="alert warn small">Preisangaben fehlen, die Beträge sind unvollständig: ${pr.missing.slice(0, 3).map(m => `${m.month.slice(5)}/${m.month.slice(0, 4)} (${m.text})`).join(", ")}${pr.missing.length > 3 ? ` und ${pr.missing.length - 3} weitere Monate` : ""}. Tarife: <a href="#/economy-tariffs">Bezug</a>, <a href="#/economy-feedin">Einspeisevergütung</a></div>`}
     <div class="card"><${EnergyBars} buckets=${data?.buckets || []} group=${GROUP[unit]} start=${start} unit=${unit} /></div>
     <div class="grid g2">
@@ -1374,7 +1382,7 @@ const CMP_ROWS = [
   ["autarky", "Autarkie", "pct"], ["self_consumption", "Eigenverbrauchsquote", "pct"],
   ["avg_import", "Ø Bezugspreis (für Eigenverbrauch)", "ct"], ["avg_export", "Ø Einspeisevergütung", "ct"],
   ["import_cost", "Bezugskosten", "eur"], ["without_pv", "Kosten ohne Anlage", "eur"], ["pv_savings", "Ersparnis Eigenverbrauch", "eur"],
-  ["export_revenue", "Einspeiseerlös (Tarif)", "eur"], ["benefit", "Vorteil durch PV + Speicher", "eur"],
+  ["export_revenue", "Einspeiseerlös", "eur"], ["benefit", "Vorteil durch PV + Speicher", "eur"],
 ];
 const CMP_SHORT = { self_used: "Eigenverbrauch", benefit: "Vorteil PV + Speicher", export_revenue: "Einspeiseerlös", avg_import: "Ø Bezugspreis",
   pv_savings: "Ersparnis Eigenverbr.", without_pv: "Kosten ohne Anlage" };
@@ -1579,7 +1587,7 @@ function EnergyCompare({ user }) {
       </tbody></table></div>` : html`<p class="muted">Oben Werte auswählen.</p>`}
       ${res.periods.some(p => p.costs) && html`<${BenefitBreakdown} periods=${res.periods} cur=${cur} user=${user} />`}
       <${CompareData} periods=${res.periods} sel=${sel} cur=${cur} />
-      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren und Energiegemeinschaften). Zusammensetzung des Vorteils und alle Werte je Abschnitt darunter. Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. Abschnitte ohne Daten bleiben im Diagramm leer. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p></div>`}
+      <p class="muted small">Änderung jeweils gegenüber der ersten Spalte. Kosten mit den Tarifen unter Wirtschaftlichkeit (ohne Grundgebühren). ${res.periods.some(p => p.communities) ? `Energiegemeinschaften sind in ganzen Kalendermonaten eingerechnet${group === "day" ? ", in den Tageswerten nicht" : ""}${res.periods.some(p => p.communities?.partial.length) ? "; angebrochene Monate rechnen nur mit dem Tarif" : ""}. ` : ""}Zusammensetzung des Vorteils und alle Werte je Abschnitt darunter. Fehlt in einer Stunde der Verbrauch, gilt Bezug + selbst genutzter PV-Strom. Abschnitte ohne Daten bleiben im Diagramm leer. ⚠ = weniger als 90 % der Tage mit Daten – die Summen sind dort zu niedrig.</p></div>`}
     </div>
     <${PlantAnalysis} an=${an} user=${user} />`;
 }
@@ -1605,11 +1613,13 @@ function BenefitBreakdown({ periods, cur, user }) {
   const warn = periods.filter(p => unexplainedBig({ ...p.kwh, unexplained_kwh: p.unexplained_kwh }));
   return html`<h3>Zusammensetzung des Vorteils</h3><div class="scroll"><table class="cmp"><thead><tr><th></th>${periods.map(p => html`<th class="r">${p.label}</th>`)}</tr></thead><tbody>
     <tr><td>Ersparnis Eigenverbrauch<div class="small muted">vermiedener Netzbezug (Verbrauch − Bezug) × Bezugspreis</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.pv_savings, cur)}<div class="small muted">${nf0.format(p.kwh.self_used)} kWh × ${ct(p.costs?.pv_savings, p.kwh.self_used)}</div></td>`)}</tr>
-    <tr><td>+ Einspeiseerlös<div class="small muted">Einspeisung × Vergütung laut Tarif bzw. OeMAG</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.export_revenue, cur)}<div class="small muted">${nf0.format(p.kwh.grid_export)} kWh × ${ct(p.costs?.export_revenue, p.kwh.grid_export)}</div></td>`)}</tr>
+    <tr><td>+ Einspeiseerlös<div class="small muted">Einspeisung × Vergütung laut Tarif, OeMAG bzw. Gemeinschaft</div></td>${periods.map(p => html`<td class="r">${money(p.costs?.export_revenue, cur)}<div class="small muted">${nf0.format(p.kwh.grid_export)} kWh × ${ct(p.costs?.export_revenue, p.kwh.grid_export)}</div>${p.communities && html`<div class="small muted">davon Gemeinschaften ${money(p.communities.export_community, cur)}</div>`}</td>`)}</tr>
+    ${periods.some(p => p.communities?.import_kwh > 0) && html`<tr><td>+ Ersparnis Gemeinschaftsbezug<div class="small muted">Strom und Netzentgelte gegenüber dem Bezugstarif, negativ = teurer</div></td>${periods.map(p => html`<td class="r">${p.communities?.import_kwh > 0 ? html`${money(p.costs?.community_saving, cur)}<div class="small muted">${nf0.format(p.communities.import_kwh)} kWh</div>` : "–"}</td>`)}</tr>`}
     <tr><td><strong>= Vorteil durch PV + Speicher</strong></td>${periods.map(p => html`<td class="r"><strong>${money(p.costs?.benefit, cur)}</strong></td>`)}</tr>
     <tr><td class="muted small">zum Vergleich: Bezugskosten</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.import_cost, cur)}</td>`)}</tr>
     <tr><td class="muted small">Kosten ohne Anlage</td>${periods.map(p => html`<td class="r small muted">${money(p.costs?.without_pv, cur)}</td>`)}</tr>
   </tbody></table></div>
+  <${CommunityNotice} list=${periods.map(p => p.communities)} />
   <${Notices} user=${user} items=${warn.map(p => gapNotice(p, cur))} />`;
 }
 

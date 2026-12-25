@@ -101,10 +101,11 @@ def _money(c: dict | None) -> dict:
     if c is None:
         return {}
     v = {k: round(c.get(k, 0.0), 2) for k in COSTS}
+    v["community_saving"] = round(c.get("community_saving", 0.0), 2)       # günstigerer Bezug aus Energiegemeinschaften
     v["benefit"] = round(v["without_pv"] - v["import_cost"] + v["export_revenue"], 2)
-    # Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös; die Ersparnis ist (Verbrauch − Bezug) × Bezugspreis, der Rest
+    # Vorteil = Ersparnis Eigenverbrauch + Einspeiseerlös + Ersparnis Gemeinschaftsbezug; die Ersparnis ist (Verbrauch − Bezug) × Bezugspreis, der Rest
     # nur Rundung (Datenabweichungen stehen in kWh unter unexplained_kwh)
-    v["unexplained"] = round(v["without_pv"] - v["import_cost"] - v["pv_savings"], 2)
+    v["unexplained"] = round(v["without_pv"] - v["import_cost"] - v["pv_savings"] - v["community_saving"], 2)
     return v
 
 
@@ -136,10 +137,12 @@ def _unexplained_kwh(days: dict) -> float:
     return _kwh(sum(v["home"] - v.get("grid_import", 0.0) - _self_used(v) for v in days.values() if v.get("home")))
 
 
-def compare(db, periods: list[dict], tz_name: str, price=None, group: str | None = None) -> list[dict]:
+def compare(db, periods: list[dict], tz_name: str, price=None, group: str | None = None,
+            communities=None) -> list[dict]:
     """periods: [{label, start: JJJJ-MM-TT, end: JJJJ-MM-TT (ausschließlich)}] → Kennzahlen je Zeitraum.
 
     group: Auflösung des Verlaufs je Zeitraum („day“ oder „month“); ohne Angabe Tage bis 62 Tage Länge, sonst Monate.
+    communities(rep, start, end): rechnet Energiegemeinschaften in die Auswertung ein (economy.add_communities).
     """
     tz = ZoneInfo(tz_name)
     spans = [(date.fromisoformat(p["start"]), date.fromisoformat(p["end"])) for p in periods]
@@ -152,9 +155,10 @@ def compare(db, periods: list[dict], tz_name: str, price=None, group: str | None
             raise ValueError(f"Zeitraum „{p.get('label') or p['start']}“: Ende liegt vor dem Beginn")
         ta, tb = _ts(a, tz), _ts(b, tz)
         rep = energy_report(db, ta, tb, group, tz_name, price, devices=False)
+        eg = communities(rep, ta, tb) if communities is not None and price is not None else None
         costs = None
         if price is not None:
-            costs = {bk["t"]: {k: bk.get(f"cost_{k}", 0.0) for k in COSTS} for bk in rep["buckets"]}
+            costs = {bk["t"]: {k: bk.get(f"cost_{k}", 0.0) for k in (*COSTS, "community_saving")} for bk in rep["buckets"]}
         site = {k: rep["site"].get(k, 0.0) for k in KEYS}
         days = daily(db, tz, ta, tb)
         n_days = (b - a).days
@@ -167,7 +171,7 @@ def compare(db, periods: list[dict], tz_name: str, price=None, group: str | None
                             "self_used": _kwh(r["self_used"])},
                     "autarky": r["autarky"], "self_consumption": r["self_consumption"],
                     "costs": {**rep["costs"], **_money(rep["costs"])} if rep.get("costs") else None,
-                    "unexplained_kwh": _unexplained_kwh(days),
+                    "communities": eg, "unexplained_kwh": _unexplained_kwh(days),
                     "group": group, "series": _series(days, a, b, group, costs)})
     return out
 

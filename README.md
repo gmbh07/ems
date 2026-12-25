@@ -914,7 +914,8 @@ Die Prüfung ersetzt nicht die Abnahme durch Errichter und Netzbetreiber.
 
 **Zeiträume vergleichen** – nebeneinander mit Balken und Änderung gegenüber der ersten Spalte: PV-Erzeugung,
 Verbrauch, Netzbezug, Einspeisung, selbst genutzter PV-Strom, Speicher, Autarkie, Eigenverbrauchsquote, Bezugskosten,
-Einspeiseerlös und Vorteil (mit den Tarifen der Wirtschaftlichkeit, ohne Grundgebühren und Energiegemeinschaften).
+Einspeiseerlös und Vorteil (mit den Tarifen der Wirtschaftlichkeit, ohne Grundgebühren). Energiegemeinschaften sind in ganzen
+Kalendermonaten eingerechnet und werden rückwirkend korrigiert; Tageswerte und angebrochene Monate rechnen nur mit den Tarifen.
 Auswahl: **Jahre**, **gleicher Monat** in allen Jahren, **Jahr bis heute** (1. Jänner bis zum Stichtag in jedem
 Jahr – fair für das laufende Jahr) oder **frei** (bis zu 8 eigene Zeiträume). Zeiträume mit weniger als 90 % der Tage
 mit Daten sind markiert.

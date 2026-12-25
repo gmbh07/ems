@@ -291,3 +291,37 @@ def test_energy_report_with_communities(tmp_path):
     assert [p["month"] for p in eg["pending"]] == ["2026-11", "2026-12"]             # Zukunft und vor dem Beitritt nicht
     assert rep("2026-10-10", "2026-10-11", "hour")[1] is None                        # Tag: nur Tarif
     assert rep("2026-08-01", "2026-09-01", "day")[1] is None                         # vor dem Beitritt
+
+
+def test_compare_with_communities(tmp_path):
+    """Vergleich: Gemeinschaften in ganzen Monaten, Summe = Monatswerte, angebrochene Monate nur mit Tarif."""
+    from ems import analysis
+    from ems.config import CommunityMonth, EnergyCommunity
+    from ems.economy import add_communities, tariff_price
+    db = Database(str(tmp_path / "v.db"))
+    db.executemany("INSERT INTO energy(key, bucket, wh) VALUES(?,?,?)", [
+        (k, int(ts(day)), wh) for day in ("2025-10-10", "2026-10-10", "2026-11-05", "2026-11-20")
+        for k, wh in (("site:grid_export", 100000.0), ("site:grid_import", 20000.0), ("site:home", 60000.0))])
+    cfg = EconomyConfig(export_prices=FEED, communities=[EnergyCommunity(
+        name="EEG", from_date="2026-10-01", export_ct=12.0, import_ct=10.0, grid_saving_ct=2.0, vat_pct=0,
+        months=[CommunityMonth(month="2026-10", export_kwh=40, import_kwh=10, export_eur=5.0, import_eur=1.0),
+                CommunityMonth(month="2026-11", export_kwh=50, export_eur=7.0)])])
+    fn = tariff_price(cfg, price, TZ)
+
+    def cmp(*spans, group=None):
+        return analysis.compare(db, [{"start": a, "end": b} for a, b in spans], TZ, fn, group,
+                                lambda r, a, b: add_communities(cfg, r, fn, TZ, a, b, None, ts("2026-12-05")))
+    old, new = cmp(("2025-01-01", "2026-01-01"), ("2026-01-01", "2027-01-01"))
+    assert old["communities"] is None and old["costs"]["export_revenue"] == 8.0
+    c = new["costs"]
+    assert c["export_revenue"] == pytest.approx((60 * 0.08 + 5) + (150 * 0.08 + 7)) and c["community_saving"] == pytest.approx(2.2)
+    assert c["unexplained"] == 0 and c["benefit"] == pytest.approx(c["pv_savings"] + c["export_revenue"] + 2.2)
+    for k in ("export_revenue", "import_cost", "community_saving", "benefit"):
+        assert sum(m[k] for m in new["series"]) == pytest.approx(c[k], abs=0.02)
+    # bis zum Stichtag 10. November: Oktober mit, der angebrochene November ohne Gemeinschaft
+    part, = cmp(("2026-01-01", "2026-11-11"))
+    assert part["costs"]["export_revenue"] == pytest.approx(9.8 + 8.0) and part["communities"]["partial"] == ["2026-11"]
+    assert part["communities"]["export_grid"] == pytest.approx(4.8 + 8.0)
+    # Tageswerte nur mit Tarif, Summe des Monats mit Gemeinschaft
+    day, = cmp(("2026-10-01", "2026-11-01"), group="day")
+    assert day["costs"]["export_revenue"] == 9.8 and sum(x["export_revenue"] for x in day["series"]) == pytest.approx(8.0)

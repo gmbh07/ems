@@ -352,7 +352,7 @@ def energy_report(db: Database, start: float, end: float, group: str, tz_name: s
         e["energy"][kind] = round(wh, 1)
     return {
         "group": group,
-        "buckets": [{"t": b, **{k.split(":", 1)[1] if k.startswith("site:") else k: round(v, 1)
+        "buckets": [{"t": b, **{k.split(":", 1)[1] if k.startswith("site:") else k: round(v, 4 if k.startswith("site:cost_") else 1)
                                 for k, v in vals.items()}} for b, vals in sorted(buckets.items())],
         "site": site,
         "kpi": kpi,

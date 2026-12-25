@@ -1252,7 +1252,13 @@ def create_app(ems: EmsApp) -> FastAPI:
             for p in periods:
                 date.fromisoformat(str(p.get("start"))), date.fromisoformat(str(p.get("end")))
             group = body.get("group") if body.get("group") in ("day", "month") else None
-            res = await db.read(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, ems.tariff_price(), group))
+
+            def calc():
+                from .economy import add_communities
+                tz, price = ems.cfg.site.timezone, ems.tariff_price()
+                return analysis.compare(db, periods, tz, price, group, lambda rep, a, b: add_communities(
+                    ems.cfg.economy, rep, price, tz, a, b, ems.gridfees))
+            res = await db.read(calc)
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, f"Zeitraum ungültig: {exc}")
         return {"periods": res, "currency": ems.cfg.prices.currency}

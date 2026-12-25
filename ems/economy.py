@@ -300,41 +300,58 @@ def price_info(cfg: EconomyConfig, rep: dict, price, tz_name: str, start: float,
 
 def add_communities(cfg: EconomyConfig, rep: dict, price, tz_name: str, start: float, end: float, gridfees=None,
                     now: float | None = None) -> dict | None:
-    """Energiegemeinschaften in die Beträge einer Energieauswertung (rep["costs"]) einrechnen, wie in der
-    Wirtschaftlichkeit. Nur bei ganzen Monaten: die Gemeinschaften liefern ihre Werte je Monat. Liefert die Aufteilung
-    oder None (keine Gemeinschaft im Zeitraum bzw. keine ganzen Monate)."""
+    """Energiegemeinschaften in die Beträge einer Energieauswertung einrechnen, wie in der Wirtschaftlichkeit: in
+    rep["costs"] und – bei Auswertung je Monat – in die Abschnitte. Nur ganze Kalendermonate, weil die Gemeinschaften
+    ihre Werte je Monat liefern; angebrochene Monate bleiben beim Tarif („partial“). Liefert die Aufteilung oder None
+    (kein ganzer Monat mit Mitgliedschaft im Zeitraum)."""
     tz = ZoneInfo(tz_name)
     a, b = datetime.fromtimestamp(start, tz), datetime.fromtimestamp(end, tz)
-    if any((x.day, x.hour, x.minute) != (1, 0, 0) for x in (a, b)) or a >= b:
-        return None
-    first, last = a.strftime("%Y-%m"), (b - timedelta(days=1)).strftime("%Y-%m")
+    whole, partial = [], []
+    d = date(a.year, a.month, 1)
+    while (m0 := datetime(d.year, d.month, 1, tzinfo=tz)) < b:
+        d = (d + timedelta(days=32)).replace(day=1)
+        (whole if m0 >= a and datetime(d.year, d.month, 1, tzinfo=tz) <= b else partial).append(m0.strftime("%Y-%m"))
     this = datetime.fromtimestamp(now or time.time(), tz).strftime("%Y-%m")
-    members = [c.model_copy(update={"months": [m for m in c.months if first <= m.month <= last]})
-               for c in cfg.communities if c.from_date[:7] <= last and (c.to_date is None or c.to_date[:7] >= first)]
+
+    def active(c, k):
+        return c.from_date[:7] <= k and (c.to_date is None or c.to_date[:7] >= k)
+    members = [c.model_copy(update={"months": [m for m in c.months if m.month in whole]})
+               for c in cfg.communities if any(active(c, k) for k in whole)]
     if not members:
         return None
-    months: dict[str, dict] = {}
+    months = {k: {"grid_export": 0.0, "cost_export_revenue": 0.0} for k in whole}
     for bk in rep["buckets"]:                               # Tage bzw. Monate der Auswertung → Monatssummen
-        m = months.setdefault(bk["t"][:7], {"grid_export": 0.0, "cost_export_revenue": 0.0})
-        for k in m:
-            m[k] += bk.get(k, 0.0)
+        for k, v in months.get(bk["t"][:7], {}).items():
+            months[bk["t"][:7]][k] = v + bk.get(k, 0.0)
     _, summary = community_effects(cfg.model_copy(update={"communities": members}), months, price, tz_name, gridfees)
-    feed, saving = feed_in_income(months, summary, first, last), sum(c["import_effect"] for c in summary)
-    pending: dict[str, list[str]] = {}
-    for c in members:
-        have, d = {m.month for m in c.months}, date(int(first[:4]), int(first[5:7]), 1)
-        while (k := d.strftime("%Y-%m")) <= min(last, this):
-            if c.from_date[:7] <= k and (c.to_date is None or c.to_date[:7] >= k) and k not in have:
-                pending.setdefault(k, []).append(c.name)
-            d = (d + timedelta(days=32)).replace(day=1)
+    out = {"export_grid": 0.0, "export_community": 0.0, "export_kwh": 0.0, "import_saving": 0.0}
+    delta = 0.0
+    by_month = {bk["t"]: bk for bk in rep["buckets"]} if rep.get("group") == "month" else {}
+    for k in whole:
+        feed = feed_in_income(months, summary, k, k)
+        saving = sum(c["import_effect_by_month"].get(k, 0.0) for c in summary)
+        change = feed["total"] - months[k]["cost_export_revenue"] if feed["communities"] or feed["community_kwh"] else 0.0
+        delta += change
+        for x, v in (("export_grid", feed["grid"]), ("export_community", feed["communities"]),
+                     ("export_kwh", feed["community_kwh"]), ("import_saving", saving)):
+            out[x] += v
+        if k in by_month:
+            bk = by_month[k]
+            bk["cost_export_revenue"] = round(bk.get("cost_export_revenue", 0.0) + change, 4)
+            bk["cost_import_cost"] = round(bk.get("cost_import_cost", 0.0) - saving, 4)
+            bk["cost_community_saving"] = round(saving, 4)
+    pending = [{"month": k, "names": n} for k in whole if k <= this
+               and (n := [c.name for c in members if active(c, k) and k not in {m.month for m in c.months}])]
     money = rep["costs"]
-    money["import_cost"] = round(money["import_cost"] - saving, 2)
-    money["export_revenue"] = feed["total"]
+    for k in partial:                                       # angebrochene Monate: alles zum Einspeisetarif
+        out["export_grid"] += sum(bk.get("cost_export_revenue", 0.0) for bk in rep["buckets"] if bk["t"][:7] == k)
+    money["import_cost"] = round(money["import_cost"] - out["import_saving"], 2)
+    money["export_revenue"] = round(money["export_revenue"] + delta, 2)
+    money["community_saving"] = round(out["import_saving"], 2)
     money["net"] = round(money["import_cost"] - money["export_revenue"], 2)
     money["benefit"] = round(money["without_pv"] - money["net"], 2)
-    return {"export_grid": feed["grid"], "export_community": feed["communities"], "export_kwh": feed["community_kwh"],
-            "import_kwh": round(sum(c["import_kwh"] for c in summary), 1), "import_saving": round(saving, 2),
-            "pending": [{"month": k, "names": v} for k, v in sorted(pending.items())],
+    return {**{k: round(v, 2) for k, v in out.items()}, "import_kwh": round(sum(c["import_kwh"] for c in summary), 1),
+            "pending": pending, "partial": [k for k in partial if any(active(c, k) for c in cfg.communities)],
             "calculated": sorted({m.month for c in members for m in c.months if (m.export_kwh > 0 and m.export_eur is None)
                                   or (m.import_kwh > 0 and m.import_eur is None)})}
 
@@ -355,7 +372,7 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
                "export_kwh": 0.0, "paid": 0.0, "received": 0.0, "zero_kwh": 0.0, "zero_income": 0.0, "effect": 0.0,
                "months": len(c.months), "grid_saving": 0.0, "grid_saving_auto": not c.grid_saving_ct,
                "pending": community_pending(c, today) if today else [], "export_by_month": {},
-               "export_kwh_by_month": {}, "import_effect": 0.0}
+               "export_kwh_by_month": {}, "import_effect_by_month": {}}
         for m in c.months:
             b = buckets.get(m.month, {})
             mid = datetime(int(m.month[:4]), int(m.month[5:7]), 15, 12, tzinfo=tz).timestamp()
@@ -381,7 +398,7 @@ def community_effects(cfg: EconomyConfig, buckets: dict[str, dict], price, tz_na
             tot["export_by_month"][m.month] = tot["export_by_month"].get(m.month, 0.0) + received + zero_income
             tot["export_kwh_by_month"][m.month] = tot["export_kwh_by_month"].get(m.month, 0.0) + m.export_kwh
             eff_imp = m.import_kwh * energy + grid_saving - paid         # Bezug: Gemeinschaft statt Lieferant
-            tot["import_effect"] += eff_imp
+            tot["import_effect_by_month"][m.month] = tot["import_effect_by_month"].get(m.month, 0.0) + eff_imp
             eff = eff_exp + eff_imp
             per[m.month] = per.get(m.month, 0.0) + eff
             tot["import_kwh"] += m.import_kwh
