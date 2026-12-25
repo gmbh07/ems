@@ -12,7 +12,7 @@ from ems.control.flex import FlexController
 from ems.db import Database
 from ems.device import Device
 from ems.ocpp import SERVER, OcppDriver, OcppServer
-from ems.vehicles import VehicleManager, norm_token, token_type
+from ems.vehicles import VehicleManager, norm_token, session_cost, token_type
 from tests.test_flex import FakeDriver, plan_of
 
 
@@ -30,7 +30,7 @@ class Prices:
 
 
 def manager():
-    app = SimpleNamespace(db=Database(":memory:"), alerts=Alerts(), prices=Prices())
+    app = SimpleNamespace(db=Database(":memory:"), alerts=Alerts(), tariff_price=lambda: Prices().price)
     return VehicleManager(app)
 
 
@@ -164,6 +164,24 @@ def test_charge_sessions_recorded():
     wb.state.values = {"status": 0, "power": 0, "energy_total_wh": 12000}
     vm.hook(ctrl, 10)
     assert len(vm.sessions()) == 1
+
+
+def test_session_cost_follows_tariffs_per_hour():
+    h = 3600 * 100000
+    price = lambda key, t: (40.0 if t >= h else 20.0) if key == "grid_import" else 8.0      # Preiswechsel zur Stunde h
+    row = {"start_ts": h - 1800, "stop_ts": h + 1800, "energy_wh": 3000.0, "pv_wh": 1000.0}
+    assert session_cost(row, [(h - 3600, 1000.0, 0.0), (h, 2000.0, 1000.0)], price) == pytest.approx(0.20 + 0.40 + 0.08)
+    # ältere Aufzeichnung ohne Stundenwerte: gleichmäßig verteilt
+    assert session_cost(row, [], price) == pytest.approx(1.0 * 0.20 + 1.0 * 0.40 + 0.08)
+    # beim Update laufender Ladevorgang: Rest liegt vor der ersten Stunde mit Werten
+    assert session_cost(row, [(h, 2000.0, 1000.0)], price) == pytest.approx(0.20 + 0.40 + 0.08)
+    assert session_cost({**row, "stop_ts": None}, [], price) == pytest.approx(2 * 0.20 + 0.08)
+    # spätere Gutschrift ändert die Kosten gespeicherter Ladevorgänge
+    vm = manager()
+    vm.db.execute("INSERT INTO charge_sessions(device_id,start_ts,stop_ts,energy_wh,pv_wh,cost) VALUES('wb',?,?,2000,1000,9)", (h, h + 60))
+    assert vm.sessions()[0]["cost"] == pytest.approx(0.38)
+    vm.app.tariff_price = lambda: lambda key, t: 30.0 if key == "grid_import" else 5.0
+    assert vm.sessions()[0]["cost"] == pytest.approx(0.35)
 
 
 # ----------------------------------------------------------------------------- OCPP

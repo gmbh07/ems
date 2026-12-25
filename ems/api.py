@@ -1230,18 +1230,13 @@ def create_app(ems: EmsApp) -> FastAPI:
 
         def calc():
             from .economy import load_data, price_info
-            tz, price = ems.cfg.site.timezone, _tariff_price()     # dieselben Tarife wie in der Wirtschaftlichkeit
+            tz, price = ems.cfg.site.timezone, ems.tariff_price()     # dieselben Tarife wie in der Wirtschaftlichkeit
             rep = energy_report(db, s, e, group, tz, price)
             rep["prices"] = price_info(ems.cfg.economy, rep, price, tz, s, e, load_data(db, ems.cfg.economy))
             return rep
         res = await db.read(calc)
         res["currency"] = ems.cfg.prices.currency
         return res
-
-    def _tariff_price():
-        from .economy import load_data, tariff_price
-        return tariff_price(ems.cfg.economy, ems.prices.price, ems.cfg.site.timezone, load_data(db, ems.cfg.economy),
-                            getattr(ems.gridfees, "kwh_ct", None), ems.prices.grid_part)
 
     @app.post("/api/analysis/compare", dependencies=[Depends(viewer)])
     async def analysis_compare(body: dict):
@@ -1255,7 +1250,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             for p in periods:
                 date.fromisoformat(str(p.get("start"))), date.fromisoformat(str(p.get("end")))
             group = body.get("group") if body.get("group") in ("day", "month") else None
-            res = await db.read(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, _tariff_price(), group))
+            res = await db.read(lambda: analysis.compare(db, periods, ems.cfg.site.timezone, ems.tariff_price(), group))
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, f"Zeitraum ungültig: {exc}")
         return {"periods": res, "currency": ems.cfg.prices.currency}
@@ -1267,7 +1262,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         await ems.recorder.save()
         tz = ZoneInfo(ems.cfg.site.timezone)
         res = await db.read(lambda: analysis.analyse(db, ems.cfg.site.timezone, datetime.now(tz).date(),
-                                                     ems.cfg.forecast.planes, _tariff_price()))
+                                                     ems.cfg.forecast.planes, ems.tariff_price()))
         res["currency"] = ems.cfg.prices.currency
         return res
 

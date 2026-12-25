@@ -5702,7 +5702,7 @@ function Vehicles({ user }) {
           <td class="r num">${kWh(r.energy_wh)}</td><td class="r num">${r.energy_wh ? pct(100 * r.pv_wh / r.energy_wh) : "–"}</td><td class="r num">${money(r.cost)}</td>
           <td class="small">${r.soc_start != null || r.soc_end != null ? `${pct(r.soc_start)} → ${pct(r.soc_end)}` : "–"}</td><td class="small">${r.stop_reason || ""}</td></tr>`)}</tbody>
           <tfoot><tr><th colspan="4">Summe</th><th class="r num">${kWh(sumE)}</th><th class="r num">${sumE ? pct(100 * sumPv / sumE) : "–"}</th><th class="r num">${money(ses.sessions.reduce((a, r) => a + (r.cost || 0), 0))}</th><th colspan="2"></th></tr></tfoot></table></div>
-        <p class="muted small">Kosten: Netzbezug zum Bezugspreis, PV-Strom zum entgangenen Einspeisetarif (Strompreise unter „Strompreise“).</p>`}</div>
+        <p class="muted small">Kosten: Netzbezug zum Bezugspreis, PV-Strom zum entgangenen Einspeisetarif – mit den Tarifen der <a href="#/economy-tariffs">Wirtschaftlichkeit</a>, wie auf der Energie-Seite. Kommt später eine OeMAG-Gutschrift oder ein Tarif dazu, ändern sich die Kosten auch rückwirkend.</p>`}</div>
 
     ${form && html`<${Dialog} title=${form.what === "vehicle" ? (form.idx == null ? "Neues Fahrzeug" : "Fahrzeug bearbeiten") : (form.idx == null ? "Neue Kennung" : "Kennung bearbeiten")} onClose=${() => setForm(null)}
       footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${submit}>Speichern</button>`}>

@@ -654,6 +654,12 @@ class EmsApp:
             except asyncio.TimeoutError:
                 pass
 
+    def tariff_price(self):
+        """Preisfunktion (ct/kWh) mit den Tarifen der Wirtschaftlichkeit; ohne Bezugstarif gelten die Strompreise."""
+        from .economy import load_data, tariff_price
+        return tariff_price(self.cfg.economy, self.prices.price, self.cfg.site.timezone, load_data(self.db, self.cfg.economy),
+                            getattr(self.gridfees, "kwh_ct", None), self.prices.grid_part)
+
     async def backup_advice(self, dev_id: str, capacity_wh: float | None = None, max_soc: float | None = None,
                             soc: float | None = None) -> dict:
         """Empfehlung für die Notstromreserve eines Speichers. Angaben aus dem Formular haben Vorrang."""

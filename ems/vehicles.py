@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS charge_sessions(
   start_ts REAL, stop_ts REAL, energy_wh REAL DEFAULT 0, pv_wh REAL DEFAULT 0, cost REAL DEFAULT 0,
   max_power REAL DEFAULT 0, soc_start REAL, soc_end REAL, stop_reason TEXT, meter_start REAL, meter_last REAL);
 CREATE INDEX IF NOT EXISTS charge_sessions_start ON charge_sessions(start_ts);
+CREATE TABLE IF NOT EXISTS charge_hours(
+  session_id INTEGER, bucket INTEGER, wh REAL, pv_wh REAL, PRIMARY KEY(session_id, bucket)) WITHOUT ROWID;
 """
 
 
@@ -55,6 +57,20 @@ def token_type(token: str, hint: str | None = None) -> str:
     if h in ("iso14443", "iso15693") or re.fullmatch(r"[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20}", token or ""):
         return "rfid"
     return "other"
+
+
+def session_cost(row: dict, hours: list[tuple[int, float, float]], price) -> float:
+    """Kosten eines Ladevorgangs (€): Netzbezug zum Bezugspreis, PV-Strom zum entgangenen Einspeisetarif – je Stunde.
+    Energie ohne Stundenwerte (Aufzeichnung vor deren Einführung) wird gleichmäßig auf die Zeit davor verteilt."""
+    parts = list(hours)
+    wh, pv = (max(0.0, (row[k] or 0.0) - sum(h[i] for h in hours)) for k, i in (("energy_wh", 1), ("pv_wh", 2)))
+    if wh > 0.5:
+        first = int(row["start_ts"]) // 3600 * 3600
+        end = hours[0][0] if hours else row["stop_ts"] or row["start_ts"]
+        slots = range(first, max(first + 1, int(end)), 3600)
+        parts += [(t, wh / len(slots), min(pv, wh) / len(slots)) for t in slots]
+    return sum((w - p) * (price("grid_import", t) or 0.0) + p * (price("grid_export", t) or 0.0)
+               for t, w, p in parts) / 100000
 
 
 class VehicleManager:
@@ -304,16 +320,13 @@ class VehicleManager:
             grid = site.get("grid_power")
             pv_share = 1.0 if grid is None or power <= 0 else max(0.0, min(1.0, 1.0 - max(0.0, grid) / power))
             pv_wh = delta * pv_share
-            cost = 0.0
-            try:
-                imp = self.app.prices.price("grid_import", now)
-                exp = self.app.prices.price("grid_export", now)
-                cost = ((delta - pv_wh) * (imp or 0.0) + pv_wh * (exp or 0.0)) / 100000.0
-            except Exception:                           # noqa: BLE001 – ohne Preise kein Abbruch
-                pass
-            self.db.execute("UPDATE charge_sessions SET energy_wh=energy_wh+?, pv_wh=pv_wh+?, cost=cost+?, "
+            # Kosten entstehen erst bei der Abfrage (sessions): Tarife und Gutschriften kommen oft später
+            self.db.execute("INSERT INTO charge_hours(session_id, bucket, wh, pv_wh) VALUES(?,?,?,?) ON CONFLICT(session_id, "
+                            "bucket) DO UPDATE SET wh=wh+excluded.wh, pv_wh=pv_wh+excluded.pv_wh",
+                            (sid, int(now) // 3600 * 3600, delta, pv_wh))
+            self.db.execute("UPDATE charge_sessions SET energy_wh=energy_wh+?, pv_wh=pv_wh+?, "
                             "max_power=MAX(max_power, ?), soc_end=COALESCE(?, soc_end), meter_last=COALESCE(?, meter_last) "
-                            "WHERE id=?", (delta, pv_wh, cost, power, soc, meter, sid))
+                            "WHERE id=?", (delta, pv_wh, power, soc, meter, sid))
             self._refresh_vehicle(d.id, sid, soc)
 
     def _refresh_vehicle(self, device_id: str, sid: int, soc) -> None:
@@ -334,6 +347,7 @@ class VehicleManager:
         row = self.db.one("SELECT * FROM charge_sessions WHERE id=?", (sid,))
         if row and row["energy_wh"] < 1:               # nur angesteckt, nichts geladen: nicht aufheben
             self.db.execute("DELETE FROM charge_sessions WHERE id=?", (sid,))
+            self.db.execute("DELETE FROM charge_hours WHERE session_id=?", (sid,))
 
     def stop_reason(self, device_id: str, reason: str | None) -> None:
         sid = self.open.get(device_id)
@@ -358,7 +372,15 @@ class VehicleManager:
         sql += " ORDER BY start_ts DESC LIMIT ?"
         args.append(max(1, min(5000, limit)))
         rows = self.db.query(sql, args)
+        hours: dict[int, list] = {}
+        if rows:
+            ids = [r["id"] for r in rows]
+            for sid, *part in self.db.rows("SELECT session_id, bucket, wh, pv_wh FROM charge_hours WHERE session_id "
+                                           "BETWEEN ? AND ? ORDER BY session_id, bucket", (min(ids), max(ids))):
+                hours.setdefault(sid, []).append(tuple(part))
+            price = self.app.tariff_price()
         for r in rows:
+            r["cost"] = session_cost(r, hours.get(r["id"], []), price)
             r["open"] = r["id"] in self.open.values()
             c = self.card(r["token"]) if r.get("token") else None
             r["card_label"] = c["label"] if c else None
