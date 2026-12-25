@@ -8,7 +8,7 @@ from ems.app import EmsApp
 from ems.config import Config
 from ems.mqtt import discovery, device_state, site_state
 
-PORT = 5312
+PORT = 5352
 
 
 class FakeClient:

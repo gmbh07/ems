@@ -576,7 +576,9 @@ const SETTINGS = {
   pv_control: { title: "PV-Regelung", fields: [
     ["mode", "Betriebsart", "sel", { options: [["off", "Aus – Wechselrichter regeln selbst"], ["export_limit", "Einspeisebegrenzung"], ["fixed", "Feste Grenze"], ["external", "Externe Vorgabe (API/MQTT/Modbus)"]] }],
     ["fixed_limit_w", "Feste Gesamtgrenze", "num", { unit: "W", help: "für die Betriebsart „Feste Grenze“ und als Rückfallwert" }],
-    ["failsafe_limit_w", "Grenze bei Ausfall des Netzzählers", "num", { unit: "W", help: "leer = Einspeisegrenze" }],
+    ["meter_loss_action", "Bei Ausfall des Netzzählers", "sel", { options: [["limit", "Sichere Grenze setzen"], ["hold", "Letzten Wert halten"]], show: d => d.mode === "export_limit" }],
+    ["meter_loss_wait_s", "… Wartezeit davor", "num", { unit: "s", nullable: false, help: "so lange bleibt die letzte Grenze bestehen; 0 = sofort", show: d => d.mode === "export_limit" && d.meter_loss_action !== "hold" }],
+    ["failsafe_limit_w", "Sichere Grenze bei Ausfall des Netzzählers", "num", { unit: "W", help: "leer = Einspeisegrenze" }],
     ["stop_action", "Beim Beenden des EMS", "sel", { options: [["release", "Wechselrichter freigeben"], ["failsafe", "sichere Grenze setzen"]], help: "sichere Grenze = Einspeisegrenze als Erzeugungsgrenze. Bei einer Einspeisebegrenzung laut Netzanschlusskonzept: sichere Grenze – zusammen mit Rückfallzeit 0 im Gerät bleibt sie auch ohne EMS bestehen", show: d => d.mode === "export_limit" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
     ["ramp_up_w", "Max. Anstieg je Zyklus für Speicher", "num", { unit: "W" }],
@@ -648,6 +650,9 @@ const SETTINGS = {
     ["grid_target_w", "Ziel-Netzleistung (Verschiebung)", "num", { unit: "W", show: () => false }],   // als „Netzregelpunkt“ unter Regelung → Speicher
     ["fixed_power_w", "Feste Leistung (+ laden / − entladen)", "num", { unit: "W" }],
     ["gain", "Reglerverstärkung (0–1)", "num", { step: 0.05 }],
+    ["meter_loss_action", "Bei Ausfall des Netzzählers", "sel", { options: [["fixed", "Ersatzwert vorgeben"], ["hold", "Letzten Wert halten"]], show: d => d.mode === "self_consumption" }],
+    ["meter_loss_wait_s", "… Wartezeit davor", "num", { unit: "s", nullable: false, help: "so lange bleibt die letzte Leistung bestehen; 0 = sofort", show: d => d.mode === "self_consumption" && d.meter_loss_action !== "hold" }],
+    ["meter_loss_power_w", "… Ersatzwert (+ laden / − entladen)", "num", { unit: "W", nullable: false, help: "0 = Speicher ruht", show: d => d.mode === "self_consumption" && d.meter_loss_action !== "hold" }],
     ["balance_soc", "Ladezustände mehrerer Speicher angleichen", "bool"],
     ["deadband_w", "Totband", "num", { unit: "W" }],
     ["refresh_s", "Vorgabe auffrischen alle", "num", { unit: "s" }],
@@ -749,6 +754,10 @@ const FIELD_INFO = {
   "site.surplus_offset_w": "Ab dem Vorrang-Ladestand wird so viel Überschuss weiterhin eingespeist und nicht an Verbraucher verteilt – etwa um eine Mindesteinspeisung für eine Energiegemeinschaft zu halten.",
   "site.control_interval_s": "Wie oft das EMS alle Geräte liest und neue Vorgaben rechnet. 2 s sind üblich. Kürzer belastet Modbus und Geräte stärker, länger regelt träger.",
   "pv_control.mode": "Aus: Die Wechselrichter laufen frei, das EMS schreibt keine Grenzen. Einspeisebegrenzung: Das EMS regelt so ab, dass am Netzanschluss höchstens die Einspeisegrenze ins Netz geht. Feste Grenze: Alle steuerbaren Wechselrichter zusammen erzeugen höchstens den festen Wert. Externe Vorgabe: Die Grenze kommt über API, MQTT oder Modbus von einem anderen System.",
+  "pv_control.meter_loss_action": "Ohne Netzzähler weiß das EMS nicht, wie viel eingespeist wird. Sichere Grenze: Die Erzeugung wird auf den Wert unten begrenzt – immer auf der sicheren Seite, nötig bei einer Einspeisebegrenzung laut NAK. Letzten Wert halten: Die zuletzt berechnete PV-Grenze bleibt, bis der Zähler wieder da ist; sinkt der Verbrauch, kann mehr als erlaubt eingespeist werden. Eine Netzbetreibervorgabe gilt immer sofort. Im Inselbetrieb (Stromausfall) gibt das EMS die Wechselrichter frei.",
+  "pv_control.meter_loss_wait_s": "Überbrückt kurze Aussetzer des Zählers. Ein Gerät gilt nach drei fehlenden Antworten (längstens rund 12 s) als ausgefallen, erst dann beginnt die Wartezeit. Bei einer Einspeisebegrenzung laut NAK: 0 s.",
+  "battery_control.meter_loss_action": "Gilt für „Eigenverbrauch optimieren“. Ersatzwert: feste Lade- oder Entladeleistung, 0 = der Speicher ruht. Letzten Wert halten: Der Speicher lädt oder entlädt mit der letzten Leistung weiter, bis der Zähler wieder da ist – das passt nur ungefähr zum Verbrauch, es kann Netzbezug oder Einspeisung entstehen. Ladegrenzen (SOC) gelten immer.",
+  "battery_control.meter_loss_wait_s": "Überbrückt kurze Aussetzer des Zählers mit der letzten Leistung. Die Wartezeit beginnt, sobald der Zähler als ausgefallen gilt (längstens rund 12 s nach der letzten Antwort).",
   "pv_control.failsafe_limit_w": "Fällt der Netzzähler aus, weiß das EMS nicht mehr, wie viel eingespeist wird. Dann begrenzt es die Erzeugung der Wechselrichter auf diesen Wert – so kann die Einspeisung die Grenze auch ohne Verbrauch nicht überschreiten. Leer = Einspeisegrenze.",
   "pv_control.stop_action": "Was beim Beenden oder Neustart des EMS mit den Wechselrichtern passiert. Freigeben: volle Leistung. Sichere Grenze: Die Erzeugung wird auf die Einspeisegrenze gesetzt – nötig, wenn das NAK eine Begrenzung verlangt. Zusammen mit „Rückfallzeit 0“ in den Geräteeinstellungen hält der Wechselrichter diese Grenze auch, solange das EMS nicht läuft.",
   "pv_control.gain": "Wie stark der Regler je Durchlauf auf eine Abweichung reagiert: 1 = die ganze Abweichung sofort ausgleichen, 0,5 = die Hälfte. Kleiner regelt ruhiger, aber langsamer; größer schneller, kann aber pendeln.",
@@ -973,7 +982,8 @@ function Overview({ user }) {
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
     ${devs.length > 0 && devs.every(d => d.function === "monitor") && html`<div class="alert">Alle Geräte sind auf „Nur Monitoring“ – die Übersicht bleibt leer, bis geprüfte Geräte in den Energiefluss aufgenommen werden. <a href="#/devices">Geräte</a></div>`}
     ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
-    ${s.grid_power == null && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid" && d.function !== "monitor") ? "der Netzzähler antwortet nicht." : devs.some(d => d.role === "grid") ? html`der Netzzähler ist auf „Nur Monitoring“. <a href="#/assign">Zuordnung</a>` : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
+    ${st.island && html`<div class="alert warn">Stromausfall: ${st.island.join(", ")} im Inselbetrieb. Das EMS hat PV und Speicher freigegeben, Überschussladen ist aus.</div>`}
+    ${s.grid_power == null && !st.island && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid" && d.function !== "monitor") ? html`der Netzzähler antwortet nicht.${st.meter_loss?.pv ? ` PV: ${st.meter_loss.pv}.` : ""}${st.meter_loss?.battery ? ` Speicher: ${st.meter_loss.battery}.` : ""}` : devs.some(d => d.role === "grid") ? html`der Netzzähler ist auf „Nur Monitoring“. <a href="#/assign">Zuordnung</a>` : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
     <div class="tiles">
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
         <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>

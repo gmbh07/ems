@@ -173,9 +173,21 @@ def check(cfg, ctrl, today: date | None = None, archived: set | None = None, rul
         fs = pc.failsafe_limit_w if pc.failsafe_limit_w is not None else (
             ctrl.export_p_limit(lim, measured=False) if hasattr(ctrl, "export_p_limit") else lim)
         if pc.mode == "export_limit" and fs is not None:
-            items.append(_item("meter", "Ausfall des Netzzählers", "ok" if fs <= cw + 1 else "err",
-                               f"Fällt der Netzzähler aus, werden die Wechselrichter auf {_kw(fs)} Erzeugung begrenzt."
-                               + ("" if fs <= cw + 1 else " Das liegt über der netzwirksamen Leistung.")))
+            bc = cfg.battery_control
+            wait = f" nach {pc.meter_loss_wait_s:.0f} s" if pc.meter_loss_wait_s else ""
+            hold = pc.meter_loss_action == "hold"
+            txt = (f"Fällt der Netzzähler aus, werden die Wechselrichter{wait} auf {_kw(fs)} Erzeugung begrenzt."
+                   + ("" if fs <= cw + 1 else " Das liegt über der netzwirksamen Leistung."))
+            if hold:
+                txt = ("Fällt der Netzzähler aus, bleibt die letzte PV-Grenze bestehen. Sinkt der Verbrauch, kann die "
+                       "Einspeisung die netzwirksame Leistung überschreiten – „Sichere Grenze setzen“ wählen.")
+            elif pc.meter_loss_wait_s > 0:
+                txt += " In der Wartezeit kann die Einspeisung die Grenze überschreiten."
+            risky = bc.mode == "self_consumption" and (bc.meter_loss_action == "hold" or bc.meter_loss_power_w < 0)
+            if risky:
+                txt += " Der Speicher darf bei Zählerausfall entladen – auch das kann ins Netz gehen."
+            items.append(_item("meter", "Ausfall des Netzzählers", "err" if not hold and fs > cw + 1 else
+                               "warn" if hold or pc.meter_loss_wait_s > 0 or risky else "ok", txt))
 
     # Abschaltung durch den Netzbetreiber
     zero = [i for i, st in enumerate(go.stages) if st.power_pct == 0 or st.power_w == 0]
@@ -337,7 +349,8 @@ def apply_export(cfg, nak) -> dict[str, dict]:
     if cw is None:
         raise ValueError("Netzwirksame Leistung im NAK eintragen")
     site = {**cfg.site.model_dump(), "max_export_w": cw, "export_limit_va": nak.contract_unit == "kVA"}
-    pv = {**cfg.pv_control.model_dump(), "mode": "export_limit", "stop_action": "failsafe"}
+    pv = {**cfg.pv_control.model_dump(), "mode": "export_limit", "stop_action": "failsafe",
+          "meter_loss_action": "limit", "meter_loss_wait_s": 0.0}
     if pv.get("failsafe_limit_w") is not None and pv["failsafe_limit_w"] > cw:
         pv["failsafe_limit_w"] = None
     return {"site": site, "pv_control": pv}

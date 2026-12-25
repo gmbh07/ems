@@ -68,6 +68,7 @@ class EmsApp:
         self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
         self.ctrl.gridop.on_change = self._grid_operator_changed
         self.ctrl.on_grid_violation = self._grid_operator_violation
+        self.ctrl.on_island = self._island_changed
         from .modbus_scan import ModbusScanner
         self.discovery = Discovery(self.profile_dirs, self.db)
         self.scanner = ModbusScanner(lambda host, port: self.pool._conns.get((host, port)))
@@ -199,6 +200,14 @@ class EmsApp:
         level = "info" if new is None or new.get("free") else "warning"
         self.alerts.event(level, "Netzbetreibervorgabe: " + self._grid_text(new),
                           f"vorher {self._grid_text(old)} · Auslöser: {reason}", notify=level != "info")
+
+    def _island_changed(self, names: list[str] | None) -> None:
+        if names:
+            self.alerts.event("warning", "Stromausfall: Inselbetrieb",
+                              f"{', '.join(names)} versorgt das Haus ohne Netz. PV-Begrenzung und Speichervorgabe sind "
+                              "freigegeben, Überschussladen ist aus.")
+        else:
+            self.alerts.event("info", "Inselbetrieb beendet", "Die Regelung läuft wieder normal.")
 
     def _grid_operator_violation(self, st: dict, measured: float | None) -> None:
         what = "Einspeisung" if st["target"] == "feed_in" else "Erzeugung"

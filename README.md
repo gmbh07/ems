@@ -365,6 +365,25 @@ abrufen“ bleiben auch gesperrt bedienbar, ebenso Schalter für den laufenden B
 wird im Hintergrund alle 5–15 s neu versucht und hält die übrige Regelung nicht auf. Ist es zurück, schreibt das EMS die
 aktuelle Vorgabe erneut. Lehnt ein Gerät Vorgaben dreimal hintereinander ab, folgt der nächste Versuch nach 10 s.
 
+**Ausfall des Netzzählers:** Getrennt für PV (Betriebsart Einspeisebegrenzung) und Speicher (Eigenverbrauch) einstellbar:
+
+| | Nach der Wartezeit | Standard |
+|---|---|---|
+| PV | sichere Grenze setzen oder letzten Wert halten | sofort die sichere Grenze (leer = Einspeisegrenze) |
+| Speicher | Ersatzwert (+ laden / − entladen) oder letzten Wert halten | sofort 0 W |
+
+In der Wartezeit bleibt der letzte Wert bestehen. Sie beginnt, sobald der Zähler als offline gilt. Ohne letzten Wert (z. B.
+nach einem Neustart) gilt sofort der sichere Wert. Eine Netzbetreibervorgabe wartet nie. Verlangt das NAK eine
+Einspeisebegrenzung, gehören PV auf „Sichere Grenze“ und die Wartezeit auf 0 s – die NAK-Prüfung weist darauf hin.
+Verbraucher im Überschussmodus schalten wie bisher sofort ab.
+
+**Stromausfall mit Inselbetrieb (Notstrom):** Das EMS erkennt ihn an der Meldung des Wechselrichters (Solinteg) oder an
+einer Frequenz von 52–57 Hz (Fronius GEN24 arbeitet im Notstrombetrieb laut Anleitung mit 53 Hz). Ein Wechselrichter
+im Inselbetrieb kann nicht einspeisen: PV-Begrenzung und Speichervorgabe werden für ihn freigegeben, damit er
+das Haus selbst versorgt; Überschussladen ist aus, und es erscheint eine Meldung. Nur eine *Erzeugungs*grenze des Netzbetreibers
+gilt weiter. Sofort- und Min+PV-Laden sowie dauerhaft eingeschaltete Verbraucher laufen weiter. EMS, Netzwerk und Gateways
+müssen aus dem Notstromkreis versorgt sein – sonst bleibt je nach Gerät die letzte Vorgabe stehen.
+
 **Abstände:** Gelesen wird im Regelintervall (Standard 2 s). Geschrieben wird nur bei einer Änderung – Leistungen ab dem
 Totband (PV und Speicher 50 W, Heizstab 20 W), Ladestrom, Ein/Aus und Betriebsarten immer – und zur Wiederholung, wenn
 das Gerät eine Zeitüberwachung hat. Zwischen zwei Befehlen liegt ein Mindestabstand: Wallboxen 5 s, KEBA P40 5,5 s

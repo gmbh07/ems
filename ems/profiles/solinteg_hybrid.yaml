@@ -77,6 +77,7 @@ values:
   current_l3: i_c
   frequency: freq
   status: run_status
+  island: "1 if run_status == 5 else 0"
   battery_voltage: bat_v
   battery_current: "abs(bat_i) * (1 if bat_mode == 1 else -1)"
   battery_soh: bat_soh

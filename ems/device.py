@@ -38,6 +38,9 @@ def _min_nonzero(*vals: float) -> float:
     return min(nz) if nz else 0.0
 
 
+ISLAND_HZ = (52.0, 57.0)       # Netzfrequenz, die es nur im Inselbetrieb gibt
+
+
 @dataclass
 class _Setpoint:
     params: dict | None = None       # zuletzt geschriebene Werte (None = freigegeben)
@@ -147,6 +150,17 @@ class Device:
     def can_control_battery(self) -> bool:
         return (self.in_flow and self.state.online and self.cfg.control.active and self.cfg.control.battery
                 and self.can("battery_power"))
+
+    @property
+    def island(self) -> bool:
+        """Inselbetrieb (Notstrom): vom Gerät gemeldet oder an der erhöhten Frequenz erkannt (z. B. 53 Hz). Am
+        öffentlichen Netz trennen Wechselrichter schon bei 51,5 Hz. Ein Gerät im Inselbetrieb kann nicht einspeisen."""
+        if self.kind not in ("inverter", "hybrid") or not self.state.online:
+            return False
+        if self.driver.last.get("island"):
+            return True
+        f = self.v("frequency")
+        return f is not None and ISLAND_HZ[0] <= f <= ISLAND_HZ[1]
 
     @property
     def battery_mode_only(self) -> bool:

@@ -188,6 +188,9 @@ class PvControlConfig(BaseModel):
     gain: float = 0.7                    # Reglerverstärkung (0..1) im Modus export_limit
     ramp_up_w: float = 300.0             # max. Zusatz-Spielraum je Zyklus für Speicher/Verbraucher
     failsafe_limit_w: float | None = None  # Grenze bei Ausfall des Netzzählers (None = max_export_w)
+    # Ausfall des Netzzählers: so lange die letzte Grenze behalten, danach sichere Grenze oder weiter halten
+    meter_loss_wait_s: float = Field(0.0, ge=0, le=3600)
+    meter_loss_action: Literal["limit", "hold"] = "limit"
     deadband_w: float = 50.0
     refresh_s: float = 30.0              # Vorgabe spätestens nach dieser Zeit erneut schreiben
     # Beim Beenden des EMS: Wechselrichter freigeben oder auf die sichere Grenze setzen (Einspeisebegrenzung)
@@ -203,6 +206,10 @@ class BatteryControlConfig(BaseModel):
     track_w: float = 1500.0              # Anti-Windup: max. Abweichung Vorgabe <-> Messung
     deadband_w: float = 50.0
     refresh_s: float = 30.0
+    # Ausfall des Netzzählers (Eigenverbrauch): Wartezeit mit letztem Wert, danach Ersatzwert oder weiter halten
+    meter_loss_wait_s: float = Field(0.0, ge=0, le=3600)
+    meter_loss_action: Literal["fixed", "hold"] = "fixed"
+    meter_loss_power_w: float = 0.0      # Ersatzwert: + laden / - entladen
     balance_soc: bool = True             # SOC-Ausgleich zwischen mehreren Speichern
     # Netzdienliches Laden: morgens erst ab dieser Uhrzeit laden (Einspeisung zur Mittagsspitze in den Speicher)
     charge_delay_until: str | None = None    # "HH:MM", leer = aus

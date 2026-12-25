@@ -145,3 +145,17 @@ async def test_nak_api(tmp_path):
         assert (await c.post("/api/nak/apply", json={"what": "?"})).status_code == 400
         assert (await c.post("/api/nak/apply", json={"what": "failsafe"})).status_code == 200
     await app.stop()
+
+
+async def test_nak_check_flags_meter_loss_settings():
+    from ems import nak as nakmod
+    base = {"nak": {"enabled": True, "max_capacity_kva": 30, "contract_kva": 18}}
+
+    def meter(**pv):
+        ctl, _ = _plant(site={"export_limit_va": True}, pv_control=pv, **base)
+        return next(i for i in nakmod.check(ctl.cfg, ctl)["items"] if i["key"] == "meter")
+    assert meter()["state"] == "ok"
+    assert meter(meter_loss_action="hold")["state"] == "warn" and meter(meter_loss_wait_s=30)["state"] == "warn"
+    ctl, _ = _plant(pv_control={"meter_loss_action": "hold", "meter_loss_wait_s": 30}, **base)
+    new = nakmod.apply_export(ctl.cfg, ctl.cfg.nak)["pv_control"]
+    assert new["meter_loss_action"] == "limit" and new["meter_loss_wait_s"] == 0

@@ -1,0 +1,115 @@
+"""Ausfall des Netzzählers (Wartezeit, halten, Ersatzwert) und Stromausfall mit Inselbetrieb."""
+import pytest
+
+from test_multi_inverter import Plant
+
+
+def plant(pv=None, batt=None, export=6000, **kw):
+    return Plant(soc_dc=50, soc_ac=50, site={"control_point_w": 0, "max_export_w": export},
+                 pv_control={"mode": "export_limit", **(pv or {})},
+                 battery_control={"mode": "self_consumption", **(batt or {})}, **kw)
+
+
+def later(p, s):
+    p.ctl.meter_loss["since"] -= s
+
+
+async def lose(p):
+    p.meter_ok = False
+    return await p.run(5)
+
+
+async def test_defaults_are_safe_at_once():
+    p = await lose(await plant(load=3000).run(sun_s=0, sun_h=0))
+    assert p.ctl.targets["battery_total_w"] == 0 and p.ctl.targets["pv_limit_total_w"] == 6000
+    assert p.ctl.status()["meter_loss"]["pv"] == "sichere Grenze"
+
+
+async def test_wait_then_replacement_value():
+    p = await plant(pv={"meter_loss_wait_s": 60}, batt={"meter_loss_wait_s": 30, "meter_loss_power_w": 1000}, load=3000).run(
+        sun_s=0, sun_h=0)
+    pv, batt = p.ctl._hold_pv, p.ctl.targets["battery_total_w"]
+    assert batt == pytest.approx(-3000, abs=60) and pv > 6000
+    await lose(p)
+    assert p.ctl.targets["battery_total_w"] == pytest.approx(batt)
+    assert p.ctl.targets["pv_limit_total_w"] == pytest.approx(pv, abs=1)
+    later(p, 40)
+    await p.run(3)
+    assert p.ctl.targets["battery_total_w"] == 1000 and p.ctl.targets["pv_limit_total_w"] == pytest.approx(pv, abs=1)
+    later(p, 40)
+    await p.run(3)
+    assert p.ctl.targets["pv_limit_total_w"] == 6000
+    p.meter_ok = True
+    await p.run(sun_s=0, sun_h=0)
+    assert p.ctl.meter_loss is None and abs(p.grid) < 100
+
+
+async def test_hold_keeps_value_but_not_after_restart():
+    p = await plant(batt={"meter_loss_action": "hold"}, pv={"meter_loss_action": "hold"}, load=3000).run(sun_s=0, sun_h=0)
+    await lose(p)
+    later(p, 5000)
+    await p.run(5)
+    assert p.ctl.targets["battery_total_w"] == pytest.approx(-3000, abs=60) and p.ctl.targets["pv_limit_total_w"] > 6000
+    fresh = await lose(plant(batt={"meter_loss_action": "hold"}, pv={"meter_loss_action": "hold"}))
+    assert fresh.ctl.targets["battery_total_w"] == 0 and fresh.ctl.targets["pv_limit_total_w"] == 6000
+
+
+async def test_operator_limit_does_not_wait():
+    p = await plant(batt={"meter_loss_action": "hold"}, pv={"meter_loss_action": "hold"}, load=3000).run(sun_s=0, sun_h=0)
+    p.e.raw["kontakt"] = 1.0
+    await lose(p)
+    assert p.ctl.targets["pv_limit_total_w"] == 0 and p.ctl.targets["battery_total_w"] == 0
+
+
+async def test_held_discharge_lowers_safe_pv_limit():
+    p = await lose(await plant(batt={"meter_loss_power_w": -2000}).run())
+    ac = p.ctl.devices[2].batt_sp.value                      # nur der AC-gekoppelte Speicher zählt
+    assert ac < 0 and p.ctl.targets["pv_limit_total_w"] == pytest.approx(6000 + ac, abs=1)
+
+
+@pytest.mark.parametrize("meter", [True, False])
+@pytest.mark.parametrize("sign", ["frequency", "island"])
+async def test_island_releases_inverter(meter, sign):
+    p = await plant(export=0, load=1500).run()
+    events = []
+    p.ctl.on_island = events.append
+    assert p.ctl.targets["pv_limit_total_w"] is not None
+    orig = p.step
+
+    def step(a, b):                                          # Netz weg: Zähler meldet 0 W oder gar nichts
+        orig(a, b)
+        p.m.values["power"] = 0.0 if meter else None
+    p.step = step
+    if sign == "frequency":
+        p.h.values["frequency"] = 53.0
+    else:
+        p.h.raw["island"] = 1
+    p.e.raw["kontakt"] = 1.0                                 # auch eine Einspeisegrenze 0 % sperrt die Insel nicht
+    await p.run(10)
+    by = {d.id: d for d in p.ctl.devices}
+    assert by["h"].pv_sp.value is None and by["h"].batt_sp.value is None
+    assert by["s"].pv_sp.value == 0 and p.ctl.targets["battery_total_w"] == 0       # nicht in der Insel: sicher
+    assert p.ctl.status()["island"] == ["h"] and events == [["h"]] and p.ctl.flex.surplus_w is None
+    p.h.values["frequency"], p.h.raw["island"], p.step = 50.0, 0, orig
+    p.e.raw["kontakt"] = 0.0
+    await p.run()
+    assert events == [["h"], None] and by["h"].batt_sp.value is not None and p.grid > -150
+
+
+async def test_island_flag_with_live_grid_keeps_limit_for_others():
+    p = await plant(export=0, load=5000).run(sun_s=0, sun_h=0)
+    p.h.raw["island"] = 1
+    p.ctl.cfg.battery_control.mode = "off"
+    await p.run(5, sun_s=0, sun_h=0)
+    assert p.ctl.island is False and p.ctl.status()["island"] is None
+
+
+async def test_generation_limit_still_applies_in_island():
+    p = plant(export=0, grid_operator={"enabled": True, "target": "generation", "rated_w": 16000, "debounce_s": 0,
+              "inputs": [{"source": "dev:e:kontakt"}], "stages": [{"label": "30 %", "when": ["on"], "power_pct": 30}]})
+    p.e.raw["kontakt"] = 1.0
+    p.h.raw["island"] = 1
+    p.meter_ok = False
+    await p.run(5)
+    assert next(d for d in p.ctl.devices if d.id == "h").pv_sp.value is not None
+    assert p.ctl.targets["pv_limit_total_w"] <= 4800

@@ -120,6 +120,12 @@ class Controller:
         self.grid_limit: dict | None = None                   # aktive Netzbetreibervorgabe in diesem Zyklus
         self.envelope: dict | None = None                     # Hüllkurve: aktuelle Einspeisegrenze
         self.on_grid_violation = None                         # Meldung: Vorgabe wird nicht eingehalten
+        self.island = False                                   # Stromausfall: Wechselrichter im Inselbetrieb, Netz weg
+        self.on_island = None                                 # Meldung: Inselbetrieb beginnt/endet
+        self.meter_loss: dict | None = None                   # Ausfall des Netzzählers: {since, pv, battery}
+        self._hold_pv: float | None = None                    # letzte Werte mit gültiger Netzleistung
+        self._hold_batt: float | None = None
+        self._hold_loads = 0.0
 
     # ------------------------------------------------------------------ Laufzeit
     async def run(self) -> None:
@@ -186,6 +192,7 @@ class Controller:
     async def cycle(self) -> None:
         await self._poll()
         self.site = self._site_values()
+        self._grid_state()
         self.quarter.tz = self.cfg.site.timezone
         self.quarter.update(self.site.get("grid_power"), self.site.get("load_power"))
         self.grid_limit = self._grid_operator()
@@ -208,7 +215,7 @@ class Controller:
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
         logic = self.logic if self.logic is not None and self.logic.enabled else None
-        self.flex = self.flex_ctl.compute(self.flow_devices, self.site, self.cfg.site, self._curtailed(),
+        self.flex = self.flex_ctl.compute(self.flow_devices, {**self.site, "grid_power": self._grid()}, self.cfg.site, self._curtailed(),
                                           battery_headroom_w=self._batt_charge_reserve,
                                           exclude=set(logic.controlled) if logic else None,
                                           import_limit_w=flex_limit, ev_no_discharge=self.cfg.peak.enabled,
@@ -326,6 +333,53 @@ class Controller:
                 out.append(f"Hausverbrauch rechnerisch negativ ({_kw(load)}): Netz + Erzeugung − Speicherladung ergibt weniger "
                            "als 0 – eine Erzeugung fehlt im Energiefluss oder das Vorzeichen des Netzzählers ist falsch.")
         return out
+
+    # ------------------------------------------------------------------ Netzausfall und Ausfall des Netzzählers
+    def _grid(self) -> float | None:
+        """Netzleistung für die Regelung: None, wenn sie unbekannt ist oder das Netz fehlt (Inselbetrieb) – sonst würde
+        die Regelung auf einen Zähler warten, der sich nicht mehr bewegt."""
+        return None if self.island else self.site.get("grid_power")
+
+    def _flex_loads(self) -> float:
+        return sum(self.site.get(k) or 0.0 for k in ("ev_power", "heater_power", "switch_power"))
+
+    def _grid_state(self) -> None:
+        grid = self.site.get("grid_power")
+        names = [d.name for d in self.flow_devices if d.island]
+        # Zeigt der Netzzähler Leistung, ist das Netz da: dann gilt nur das einzelne Gerät als Insel
+        island = bool(names) and (grid is None or abs(grid) <= 100)
+        if island != self.island:
+            self.island = island
+            log.warning("Inselbetrieb %s", f"erkannt ({', '.join(names)})" if island else "beendet")
+            if self.on_island:
+                try:
+                    self.on_island(names if island else None)
+                except Exception:                            # noqa: BLE001
+                    log.exception("Meldung Inselbetrieb")
+        if island or not any(d.cfg.grid_meter for d in self.flow_devices):
+            self._hold_pv = self._hold_batt = None           # nach einem Netzausfall gelten alte Werte nicht mehr
+            self.meter_loss = None
+        elif grid is not None:
+            if self.meter_loss:
+                log.info("Netzzähler liefert wieder Werte")
+            self.meter_loss = None
+            self._hold_loads = self._flex_loads()
+        elif self.meter_loss is None:
+            self.meter_loss = {"since": time.monotonic(), "pv": None, "battery": None}
+            log.warning("Netzzähler ausgefallen – Netzleistung unbekannt")
+
+    def _held(self, cfg, value: float | None) -> tuple[bool, str]:
+        """Gilt bei ausgefallenem Netzzähler noch der letzte Wert? (Wartezeit oder „letzten Wert halten“)"""
+        if self.meter_loss is None or value is None:
+            return False, ""
+        left = cfg.meter_loss_wait_s - (time.monotonic() - self.meter_loss["since"])
+        if left > 0:
+            return True, f"noch {left:.0f} s letzter Wert"
+        return cfg.meter_loss_action == "hold", "letzter Wert wird gehalten"
+
+    def _loads_dropped(self) -> float:
+        """So viel weniger nehmen Wallboxen, Heizstäbe und Schalter seit dem Ausfall ab (Überschuss unbekannt → aus)."""
+        return max(0.0, self._hold_loads - self._flex_loads())
 
     def _site_values(self) -> dict:
         online = [d for d in self.flow_devices if d.state.online]
@@ -636,7 +690,7 @@ class Controller:
         out: dict[str, int | None] = {}
         for d in devs:
             mode: int | None = None
-            if not d.state.online or bc.mode == "off":
+            if not d.state.online or bc.mode == "off" or d.island:
                 mode = None
             elif bc.mode == "self_consumption":
                 mode = 2 if block_discharge else None
@@ -770,7 +824,7 @@ class Controller:
     def _battery_targets(self, flex_delta: float = 0.0, block_discharge: bool = False
                          ) -> tuple[dict[str, float | None], float]:
         bc, ext_to = self.cfg.battery_control, self.cfg.external.timeout_s
-        ctrl = [d for d in self.flow_devices if d.can_control_battery]
+        ctrl = [d for d in self.flow_devices if d.can_control_battery and not d.island]   # Insel: regelt selbst
         all_batt = [d for d in self.flow_devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
         release = {d.id: None for d in all_batt}
         self._batt_charge_reserve = 0.0
@@ -781,11 +835,13 @@ class Controller:
         self._dc_delta_w = 0.0
         if bc.mode == "off" or not ctrl:
             self.targets["battery_total_w"] = None
-            self._last_batt_total = None
+            self._last_batt_total = self._hold_batt = None
+            if self.island and bc.mode != "off":
+                self.battery_note = "Inselbetrieb: Wechselrichter regelt den Speicher selbst"
             return release, 0.0
 
         actual = sum(d.v("battery_power") or 0 for d in ctrl)
-        grid = self.site.get("grid_power")
+        grid = self._grid()
         if grid is not None:
             grid += flex_delta          # erwartete Änderung durch Wallboxen/Heizstäbe/Schalter
         total: float | None
@@ -803,7 +859,7 @@ class Controller:
                 # Regelpunkt: leichte Einspeisung halten (Netz + = Bezug)
                 target = bc.grid_target_w - max(0.0, self.cfg.site.control_point_w or 0.0)
             if grid is None:
-                total = 0.0
+                total = self._battery_without_meter()
             else:
                 # Inkrementell auf der letzten Vorgabe aufbauen (träge Speicher würden sonst die eigene
                 # Vorgabe zurücknehmen). Anti-Windup: höchstens track_w von der Messung entfernt.
@@ -866,27 +922,51 @@ class Controller:
             self._batt_charge_reserve = 0.0 if self._delay_active else max(0.0, chargeable - alloc_total)
         self.targets["battery_total_w"] = round(alloc_total, 1)
         self._last_batt_total = alloc_total
+        if grid is not None:
+            self._hold_batt = alloc_total if bc.mode == "self_consumption" else None
         # DC-gekoppelte Speicher ändern die AC-Abgabe ihres Wechselrichters selbst (für die PV-Grenze herausrechnen)
         self._dc_delta_w = sum(alloc[d.id] - (d.v("battery_power") or 0) for d in ctrl if d.driver.limit_is_ac)
         targets: dict[str, float | None] = {**release, **alloc}
         return targets, alloc_total - actual
 
+    def _battery_without_meter(self) -> float:
+        """Speicherleistung im Eigenverbrauch, wenn der Netzzähler ausgefallen ist."""
+        bc = self.cfg.battery_control
+        if self.meter_loss is None:                 # kein Netzzähler eingerichtet oder Inselbetrieb
+            return 0.0
+        held, text = self._held(bc, self._hold_batt)
+        if held:
+            total = self._hold_batt
+            if total < 0:                           # Verbraucher sind aus: ihren Anteil nicht ins Netz entladen
+                total = min(0.0, total + self._loads_dropped())
+        else:
+            total, text = bc.meter_loss_power_w, "Ersatzwert"
+        if total < 0 and self._grid_export_limit() is not None:
+            total, text = 0.0, "nicht entladen (Netzbetreibervorgabe)"
+        self.meter_loss["battery"] = text
+        self.battery_note = f"Netzzähler ausgefallen: {text}"
+        return total
+
     # ------------------------------------------------------------------ PV
     def _pv_targets(self, batt_delta: float) -> dict[str, float | None]:
         pc, ext_to = self.cfg.pv_control, self.cfg.external.timeout_s
-        ctrl = [d for d in self.flow_devices if d.can_limit_pv]
+        gl = self.grid_limit if self.grid_limit and self.grid_limit.get("limit_w") is not None else None
+        # Im Inselbetrieb kann ein Gerät nicht einspeisen und muss frei regeln; nur eine Erzeugungsgrenze des
+        # Netzbetreibers gilt weiter
+        gen_only = gl is not None and gl["target"] != "feed_in"
+        ctrl = [d for d in self.flow_devices if d.can_limit_pv and (gen_only or not d.island)]
         all_pv = [d for d in self.flow_devices if "pv_limit" in d.driver.capabilities and d.cfg.control.pv_limit]
         release = {d.id: None for d in all_pv}
-        gl = self.grid_limit if self.grid_limit and self.grid_limit.get("limit_w") is not None else None
         if (pc.mode == "off" and gl is None) or not ctrl:
             self.targets["pv_limit_total_w"] = None
-            self._last_pv_total = None
+            self._last_pv_total = self._hold_pv = None
             return release
 
         rated_sum = sum(d.rated_power or 0 for d in ctrl)
         ctrl_ids = {d.id for d in ctrl}             # nicht regelbare Erzeuger (Laden eines AC-Speichers zählt nicht negativ)
         uncontrolled = sum(max(0.0, d.pv_basis) for d in self.flow_devices
-                           if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids)
+                           if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids
+                           and (gen_only or not d.island))
         limits: list[float] = []
 
         ext_w = self.external.get("pv_limit_w", ext_to)
@@ -912,21 +992,36 @@ class Controller:
             max_export = self.external.get("export_limit_w", ext_to)
             max_export = self.export_p_limit(self.site_export_limit() if max_export is None
                                              else self._min_none(max_export, self._envelope_w()))
-            grid = self.site.get("grid_power")
-            if grid is None:
-                # Netzzähler ausgefallen -> sichere Grenze
-                fs = pc.failsafe_limit_w if pc.failsafe_limit_w is not None else max_export
-                if fs is not None:
-                    fs = max(0.0, fs - uncontrolled)
-                    limits.append(fs)
-                log.warning("Netzleistung unbekannt – PV-Failsafe-Grenze %s W aktiv", fs)
+            if self._grid() is None:
+                # Netzzähler ausgefallen -> letzte Grenze (Wartezeit bzw. halten) oder sichere Grenze
+                held, text = self._held(pc, self._hold_pv)
+                if held:
+                    limits.append(max(0.0, self._hold_pv - self._loads_dropped()))
+                else:
+                    fs = pc.failsafe_limit_w if pc.failsafe_limit_w is not None else max_export
+                    if fs is not None:
+                        # Entladung AC-gekoppelter Speicher kommt am Netzanschluss dazu – außer sie steckt schon als
+                        # AC-Abgabe in uncontrolled (Speicher ohne PV)
+                        discharge = sum(max(0.0, -(d.batt_sp.value or 0.0)) for d in self.flow_devices
+                                        if d.can_control_battery and not d.driver.limit_is_ac and not d.island
+                                        and (d.id in ctrl_ids or d.v("pv_power") or not d.v("ac_power")))
+                        discharge = min(discharge, max(0.0, -(self._last_batt_total or 0.0)))
+                        fs = max(0.0, fs - uncontrolled - discharge)
+                        limits.append(fs)
+                    text = "sichere Grenze"
+                if self.meter_loss is not None:
+                    self.meter_loss["pv"] = text
             else:
-                limits.append(self._export_cap(ctrl, batt_delta, max_export))
+                cap = self._export_cap(ctrl, batt_delta, max_export)
+                limits.append(cap)
+                self._hold_pv = max(0.0, min(cap, rated_sum or float("inf")))
+        if pc.mode != "export_limit":
+            self._hold_pv = None
 
         # Netzbetreibervorgabe: höchste Priorität, als zusätzliche Obergrenze (min) – nichts kann sie lockern
         if gl is not None:
             gen_cap = max(0.0, gl["limit_w"] - uncontrolled)
-            if gl["target"] == "feed_in" and self.site.get("grid_power") is not None:
+            if gl["target"] == "feed_in" and self._grid() is not None:
                 go_cap = min(self._export_cap(ctrl, batt_delta, gl["limit_w"]), rated_sum or float("inf"))
                 # bei Einspeisegrenze 0 % darf trotzdem für den Eigenverbrauch erzeugt werden
             else:
@@ -1027,6 +1122,9 @@ class Controller:
             "peak": self.peak_status(),
             "flow_warnings": self.flow_warnings(),
             "battery_note": self.battery_note,
+            "island": [d.name for d in self.flow_devices if d.island] if self.island else None,
+            "meter_loss": {"since_s": round(time.monotonic() - self.meter_loss["since"]), "pv": self.meter_loss["pv"],
+                           "battery": self.meter_loss["battery"]} if self.meter_loss else None,
             "forecast": self.forecast_info,
             "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,
             "flex": {"surplus_w": self.flex.surplus_w, "delta_w": round(self.flex.delta_w),
