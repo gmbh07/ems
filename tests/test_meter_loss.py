@@ -113,3 +113,48 @@ async def test_generation_limit_still_applies_in_island():
     await p.run(5)
     assert next(d for d in p.ctl.devices if d.id == "h").pv_sp.value is not None
     assert p.ctl.targets["pv_limit_total_w"] <= 4800
+
+
+def _loads(p, wb="now", heater="on"):
+    from ems.config import DeviceConfig
+    from ems.device import Device
+    from test_multi_inverter import Drv
+    mk = lambda i, kind, cap, **k: Device(DeviceConfig(id=i, name=i, kind=kind, driver="x", host="x", **k),     # noqa: E731
+                                          Drv({cap}, {"power": 0.0, "status": 1}))
+    devs = [mk("wb", "wallbox", "charge", loadpoint={"mode": wb}), mk("hs", "heater", "power", heater={"mode": heater, "max_power_w": 3000}),
+            mk("sw", "switch", "switch", switch={"mode": "on", "power_w": 100})]
+    p.ctl.devices += devs
+    return [lambda d=d, c=c: d.setpoint(c).params for d, c in zip(devs, ("charge", "power", "switch"))]
+
+
+async def test_island_switches_off_wallbox_and_heater():
+    p = plant()
+    wb, hs, sw = _loads(p)
+    await p.run(5)
+    assert wb()["enabled"] and hs()["watts"] == 3000 and sw()["on"]
+    p.h.raw["island"], p.meter_ok = 1, False
+    await p.run(3)
+    assert not wb()["enabled"] and hs()["watts"] == 0 and sw()["on"]
+    assert p.ctl.status()["island_shed"] and "Inselbetrieb" in p.ctl.devices[-3].flex["note"]
+    # Wechselrichter kurz nicht erreichbar: Insel gilt weiter
+    h = next(d for d in p.ctl.devices if d.id == "h")
+    read = p.h.read
+
+    async def fail():
+        raise OSError("weg")
+    p.h.read = fail
+    await p.run(5)
+    assert not h.state.online and p.ctl.island and not wb()["enabled"]
+    p.h.read, p.h.raw["island"], p.meter_ok = read, 0, True
+    h._next_poll = h._next_setup = 0
+    await p.run(5)
+    assert not p.ctl.island and wb()["enabled"] and hs()["watts"] == 3000
+
+
+async def test_island_shedding_can_be_switched_off():
+    p = plant()
+    p.ctl.cfg.site.island_shed_loads = False
+    wb, hs, _ = _loads(p)
+    p.h.raw["island"], p.meter_ok = 1, False
+    await p.run(3)
+    assert p.ctl.island and wb()["enabled"] and hs()["watts"] == 3000

@@ -121,6 +121,8 @@ class Controller:
         self.envelope: dict | None = None                     # Hüllkurve: aktuelle Einspeisegrenze
         self.on_grid_violation = None                         # Meldung: Vorgabe wird nicht eingehalten
         self.island = False                                   # Stromausfall: Wechselrichter im Inselbetrieb, Netz weg
+        self.island_names: list[str] = []
+        self._island_ids: set[str] = set()
         self.on_island = None                                 # Meldung: Inselbetrieb beginnt/endet
         self.meter_loss: dict | None = None                   # Ausfall des Netzzählers: {since, pv, battery}
         self._hold_pv: float | None = None                    # letzte Werte mit gültiger Netzleistung
@@ -226,6 +228,8 @@ class Controller:
                 logic_targets = self.logic.evaluate()
             except Exception:
                 log.exception("Fehler in der Logik")
+        if self.island and self.cfg.site.island_shed_loads:
+            self._block_loads(logic_targets, "Inselbetrieb: abgeschaltet", lambda d: d.kind in ("wallbox", "heater"))
         self._grid_block(logic_targets)
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
         mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
@@ -345,9 +349,14 @@ class Controller:
 
     def _grid_state(self) -> None:
         grid = self.site.get("grid_power")
-        names = [d.name for d in self.flow_devices if d.island]
+        devs = [d for d in self.flow_devices if d.island]
+        if self.island and not devs and any(d.id in self._island_ids and not d.state.online for d in self.flow_devices):
+            # Wechselrichter antwortet gerade nicht: Insel gilt weiter, bis er oder der Netzzähler das Netz meldet
+            devs = [d for d in self.flow_devices if d.id in self._island_ids]
+        names = [d.name for d in devs]
         # Zeigt der Netzzähler Leistung, ist das Netz da: dann gilt nur das einzelne Gerät als Insel
         island = bool(names) and (grid is None or abs(grid) <= 100)
+        self.island_names, self._island_ids = (names, {d.id for d in devs}) if island else ([], set())
         if island != self.island:
             self.island = island
             log.warning("Inselbetrieb %s", f"erkannt ({', '.join(names)})" if island else "beendet")
@@ -474,8 +483,10 @@ class Controller:
         if not gl or not gl.get("block_loads"):
             return
         only = set(self.cfg.grid_operator.block_devices)
-        label = f"Netzbetreiber: gesperrt ({gl['label']})"
+        self._block_loads(logic_targets, f"Netzbetreiber: gesperrt ({gl['label']})", lambda d: not only or d.id in only)
 
+    def _block_loads(self, logic_targets: dict, label: str, match) -> None:
+        """Steuerbare Verbraucher abschalten, für die match(Gerät) gilt – auch von der Logik gesteuerte."""
         def params(d):
             c = CONTROL_OF[d.kind]
             if c == "charge":
@@ -488,7 +499,7 @@ class Controller:
 
         planned = set()
         for p in self.flex.plans:
-            if only and p.device.id not in only:
+            if not match(p.device):
                 continue
             planned.add(p.device.id)
             c, prm = params(p.device)
@@ -500,7 +511,7 @@ class Controller:
             self.flex.delta_w += p.planned_w - before
             p.device.flex = {**(p.device.flex or {}), "planned_w": round(p.planned_w), "note": label}
         for d in self.flow_devices:
-            if (d.kind not in FLEX_KINDS or d.id in planned or (only and d.id not in only)
+            if (d.kind not in FLEX_KINDS or d.id in planned or not match(d)
                     or not d.state.online or not d.cfg.control.active or not d.can(CONTROL_OF[d.kind])):
                 continue
             logic_targets[d.id] = params(d)          # auch von der Logik gesteuerte Geräte sperren
@@ -1122,7 +1133,8 @@ class Controller:
             "peak": self.peak_status(),
             "flow_warnings": self.flow_warnings(),
             "battery_note": self.battery_note,
-            "island": [d.name for d in self.flow_devices if d.island] if self.island else None,
+            "island": self.island_names if self.island else None,
+            "island_shed": self.island and self.cfg.site.island_shed_loads,
             "meter_loss": {"since_s": round(time.monotonic() - self.meter_loss["since"]), "pv": self.meter_loss["pv"],
                            "battery": self.meter_loss["battery"]} if self.meter_loss else None,
             "forecast": self.forecast_info,

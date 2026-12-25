@@ -381,7 +381,9 @@ Verbraucher im Überschussmodus schalten wie bisher sofort ab.
 einer Frequenz von 52–57 Hz (Fronius GEN24 arbeitet im Notstrombetrieb laut Anleitung mit 53 Hz). Ein Wechselrichter
 im Inselbetrieb kann nicht einspeisen: PV-Begrenzung und Speichervorgabe werden für ihn freigegeben, damit er
 das Haus selbst versorgt; Überschussladen ist aus, und es erscheint eine Meldung. Nur eine *Erzeugungs*grenze des Netzbetreibers
-gilt weiter. Sofort- und Min+PV-Laden sowie dauerhaft eingeschaltete Verbraucher laufen weiter. EMS, Netzwerk und Gateways
+gilt weiter. Wallboxen und Heizstäbe mit freigegebener Regelung werden abgeschaltet, auch in „Sofort“, „Min+PV“ und „Ein“
+(abschaltbar unter Regelung → Übersicht → Anlage); nach der Rückkehr des Netzes gelten wieder ihre Betriebsarten. Schalter und
+Wärmepumpen in „Ein“ laufen weiter. EMS, Netzwerk und Gateways
 müssen aus dem Notstromkreis versorgt sein – sonst bleibt je nach Gerät die letzte Vorgabe stehen.
 
 **Abstände:** Gelesen wird im Regelintervall (Standard 2 s). Geschrieben wird nur bei einer Änderung – Leistungen ab dem

@@ -393,9 +393,10 @@ def test_geosphere_source_with_uncertainty_band(tmp_path):
     row = next(x for x in st["series"] if x["t"] == noon) if any(x["t"] == noon for x in st["series"]) else None
     if row:
         assert row["lo_w"] < row["pv_w"] < row["hi_w"]
-    normal = svc.plan(now=t0 + 60)["remaining_surplus"] + svc.plan(now=t0 + 60)["next_surplus"]
+    night = (t0 // 86400 + 1) * 86400 + 60                         # ganzer Tag voraus, unabhängig von der Uhrzeit des Tests
+    normal = svc.plan(now=night)["remaining_surplus"] + svc.plan(now=night)["next_surplus"]
     cfg.plan_low = True
-    careful = svc.plan(now=t0 + 60)["remaining_surplus"] + svc.plan(now=t0 + 60)["next_surplus"]
+    careful = svc.plan(now=night)["remaining_surplus"] + svc.plan(now=night)["next_surplus"]
     assert careful < normal
     # außerhalb des Modellgebiets: verständliche Meldung
     cfg2 = ForecastConfig(enabled=True, latitude=40.0, longitude=-3.7, models=[], geosphere=True, planes=[{"kwp": 5}])

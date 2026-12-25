@@ -205,7 +205,8 @@ class EmsApp:
         if names:
             self.alerts.event("warning", "Stromausfall: Inselbetrieb",
                               f"{', '.join(names)} versorgt das Haus ohne Netz. PV-Begrenzung und Speichervorgabe sind "
-                              "freigegeben, Überschussladen ist aus.")
+                              "freigegeben, " + ("Wallboxen und Heizstäbe sind abgeschaltet."
+                                                 if self.cfg.site.island_shed_loads else "Überschussladen ist aus."))
         else:
             self.alerts.event("info", "Inselbetrieb beendet", "Die Regelung läuft wieder normal.")
 

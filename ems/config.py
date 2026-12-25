@@ -179,6 +179,7 @@ class SiteConfig(BaseModel):
     # Peak Shaving nach Viertelstundenmittel (Netzentgelt: höchste Viertelstunde im Monat zählt)
     peak_quarter: bool = True           # Bezugsgrenze auf den 15-Minuten-Mittelwert statt auf jeden Augenblick
     peak_auto_raise: bool = True        # Grenze auf die bisherige Monatsspitze anheben (darunter bringt nichts mehr)
+    island_shed_loads: bool = True      # Stromausfall: Wallboxen und Heizstäbe im Inselbetrieb abschalten
 
 
 class PvControlConfig(BaseModel):
