@@ -158,3 +158,48 @@ async def test_island_shedding_can_be_switched_off():
     p.h.raw["island"], p.meter_ok = 1, False
     await p.run(3)
     assert p.ctl.island and wb()["enabled"] and hs()["watts"] == 3000
+
+
+async def test_island_message_names_only_the_supplier():
+    p = await plant(load=1500).run()
+    events = []
+    p.ctl.on_island = events.append
+    p.meter_ok = False
+    p.a.values["frequency"] = 53.0                           # misst die Notstromfrequenz nur mit (0 W)
+    orig, on = p.step, {"h": False}
+
+    def step(a, b):
+        orig(a, b)
+        p.a.values["ac_power"] = p.a.values["battery_power"] = 0.0
+        p.h.values["ac_power"] = 1500.0 if on["h"] else 0.0
+    p.step = step
+    await p.run(3)
+    assert p.ctl.island and events == [] and p.ctl.status()["island"] == []
+    p.h.values["frequency"], on["h"] = 53.0, True
+    await p.run(3)
+    assert events == [["h"]] and p.ctl.status()["island"] == ["h"]
+    on["h"] = False                                          # kurz ohne Last: keine zweite Meldung
+    await p.run(3)
+    assert events == [["h"]]
+    p.a.values["frequency"] = p.h.values["frequency"] = 50.0
+    p.meter_ok, p.step = True, orig
+    await p.run(3)
+    assert events == [["h"], None]
+
+
+async def test_island_without_known_supplier_is_reported_later():
+    p = await plant().run(3)
+    events = []
+    p.ctl.on_island = events.append
+    p.a.raw["island"], p.meter_ok = 1, False
+    orig = p.step
+
+    def step(a, b):
+        orig(a, b)
+        p.a.values["ac_power"] = 0.0
+    p.step = step
+    await p.run(2)
+    assert events == []
+    p.ctl._island_since -= 60
+    await p.run(2)
+    assert events == [[]]

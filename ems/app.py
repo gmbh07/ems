@@ -202,9 +202,11 @@ class EmsApp:
                           f"vorher {self._grid_text(old)} · Auslöser: {reason}", notify=level != "info")
 
     def _island_changed(self, names: list[str] | None) -> None:
-        if names:
+        if names is not None:
+            who = (f"{' und '.join(names)} {'versorgen' if len(names) > 1 else 'versorgt'} das Haus ohne Netz." if names
+                   else "Das Netz fehlt, derzeit gibt kein Wechselrichter Leistung ab.")
             self.alerts.event("warning", "Stromausfall: Inselbetrieb",
-                              f"{', '.join(names)} versorgt das Haus ohne Netz. PV-Begrenzung und Speichervorgabe sind "
+                              f"{who} PV-Begrenzung und Speichervorgabe sind "
                               "freigegeben, " + ("Wallboxen und Heizstäbe sind abgeschaltet."
                                                  if self.cfg.site.island_shed_loads else "Überschussladen ist aus."))
         else:

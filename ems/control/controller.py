@@ -80,6 +80,10 @@ class ExternalSetpoints:
                 for k, (v, ts) in self._v.items()}
 
 
+ISLAND_SUPPLY_W = 30.0       # ab dieser AC-Abgabe gilt ein Wechselrichter im Inselbetrieb als Versorger
+ISLAND_REPORT_S = 30.0       # so lange auf den Versorger warten, bevor der Inselbetrieb ohne Namen gemeldet wird
+
+
 def _kw(w: float) -> str:
     return f"{w / 1000:.1f}".replace(".", ",") + " kW"
 
@@ -123,6 +127,8 @@ class Controller:
         self.island = False                                   # Stromausfall: Wechselrichter im Inselbetrieb, Netz weg
         self.island_names: list[str] = []
         self._island_ids: set[str] = set()
+        self._island_since = 0.0
+        self._island_reported = False
         self.on_island = None                                 # Meldung: Inselbetrieb beginnt/endet
         self.meter_loss: dict | None = None                   # Ausfall des Netzzählers: {since, pv, battery}
         self._hold_pv: float | None = None                    # letzte Werte mit gültiger Netzleistung
@@ -350,16 +356,24 @@ class Controller:
     def _grid_state(self) -> None:
         grid = self.site.get("grid_power")
         devs = [d for d in self.flow_devices if d.island]
+        # Nur wer Leistung abgibt, versorgt das Haus: ein zweiter Wechselrichter im selben Notstromkreis misst die
+        # erhöhte Frequenz mit, schaltet sich aber nicht zu
+        names = [d.name for d in devs if d.v("ac_power") is None or d.v("ac_power") > ISLAND_SUPPLY_W]
         if self.island and not devs and any(d.id in self._island_ids and not d.state.online for d in self.flow_devices):
             # Wechselrichter antwortet gerade nicht: Insel gilt weiter, bis er oder der Netzzähler das Netz meldet
-            devs = [d for d in self.flow_devices if d.id in self._island_ids]
-        names = [d.name for d in devs]
+            devs, names = [d for d in self.flow_devices if d.id in self._island_ids], self.island_names
         # Zeigt der Netzzähler Leistung, ist das Netz da: dann gilt nur das einzelne Gerät als Insel
-        island = bool(names) and (grid is None or abs(grid) <= 100)
+        island = bool(devs) and (grid is None or abs(grid) <= 100)
         self.island_names, self._island_ids = (names, {d.id for d in devs}) if island else ([], set())
         if island != self.island:
             self.island = island
-            log.warning("Inselbetrieb %s", f"erkannt ({', '.join(names)})" if island else "beendet")
+            log.warning("Inselbetrieb %s", f"erkannt ({', '.join(d.name for d in devs)})" if island else "beendet")
+            if island:
+                self._island_since = time.monotonic()
+        # Beginn erst melden, wenn der Versorger feststeht (Umschaltung dauert rund 10 s)
+        report = island and (bool(names) or time.monotonic() - self._island_since > ISLAND_REPORT_S)
+        if report != self._island_reported and (report or not island):
+            self._island_reported = report
             if self.on_island:
                 try:
                     self.on_island(names if island else None)
