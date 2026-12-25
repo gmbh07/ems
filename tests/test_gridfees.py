@@ -253,6 +253,19 @@ def test_values_2025_like_invoice():
     assert s.community_saving_ct(date(2025, 2, 1), "beg") == 0
 
 
+def test_values_2024_like_invoice():
+    """Netzebene 7 Steiermark, nicht gemessen, 2024: Netznutzung 6,64, Netzverlust 0,793, Elektrizitätsabgabe 0,10 ct/kWh,
+    kein Förderbeitrag, Leistungspauschale 3,00 €/Monat; ältere Tage nehmen den ältesten Zeitraum."""
+    s, _, _ = service()
+    for day in (date(2024, 1, 1), date(2024, 12, 31), date(2023, 6, 1)):
+        tf = s.tariff(day)
+        assert (tf["ap"], tf["loss"], tf["levies"], tf["flat_month"], tf["snap"]) == (6.64, 0.793, 0.10, 300, False)
+    assert s.kwh_ct(datetime(2024, 11, 15, 12, tzinfo=ZoneInfo(TZ)).timestamp()) == pytest.approx((6.64 + 0.793 + 0.10) * 1.2)
+    assert s.community_saving_ct(date(2024, 11, 1), "beg") == 0
+    assert s.community_saving_ct(date(2024, 11, 1), "eeg_regional") == pytest.approx((6.64 * 0.28 + 0.10) * 1.2)
+    assert s.tariff(date(2025, 1, 1))["ap"] == 9.13
+
+
 def test_month_reads_table_once_and_refresh_resets_cache():
     """Tariftabelle wird nicht je Stunde neu aus der Datenbank gelesen (Wirtschaftlichkeit über viele Jahre)."""
     s, db, c = service(new_system=True, new_system_from="2027-01-01")

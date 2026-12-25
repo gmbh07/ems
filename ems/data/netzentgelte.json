@@ -1,5 +1,5 @@
 {
- "version": "2027-entwurf-20261029-d",
+ "version": "2027-entwurf-20261029-e",
  "status": "Entwurf",
  "source": "SNE-T-V 2027, Begutachtungsentwurf der E-Control vom 29.10.2026 (Netzebene 7, § 5 und § 11); Übergangszeiträume: Entwurf der Novelle der SNE-G-V (§ 6 Abs. 3a); Struktur: SNE-G-V, BGBl. II Nr. 299/2026",
  "valid_from": "2027-01-01",
@@ -301,6 +301,88 @@
  "levies": 0.72,
  "levies_note": "Elektrizitätsabgabe + Erneuerbaren-Förderbeitrag Arbeit und Verlust, ct/kWh netto; 2027 angenommen wie 2026",
  "previous": [
+  {
+   "valid_from": "2024-01-01",
+   "source": "SNE-V 2018 – Novelle 2024, BGBl. II Nr. 395/2023 (§ 5 Abs. 1 Z 7, § 6 lit. b)",
+   "levies": 0.1,
+   "levies_note": "Elektrizitätsabgabe 0,10 ct/kWh (ElAbgG § 7 Abs. 11); Erneuerbaren-Förderbeitrag 2024 ausgesetzt (BGBl. I Nr. 198/2023)",
+   "areas": {
+    "burgenland": {
+     "ap": 5.74,
+     "loss": 0.209,
+     "flat_year": 3600
+    },
+    "kaernten": {
+     "ap": 8.08,
+     "loss": 1.154,
+     "flat_year": 3600
+    },
+    "klagenfurt": {
+     "ap": 5.61,
+     "loss": 1.002,
+     "flat_year": 3600
+    },
+    "niederoesterreich": {
+     "ap": 5.77,
+     "loss": 0.783,
+     "flat_year": 3600
+    },
+    "oberoesterreich": {
+     "ap": 4.66,
+     "loss": 0.796,
+     "flat_year": 3600
+    },
+    "linz": {
+     "ap": 4.43,
+     "loss": 0.483,
+     "flat_year": 3600
+    },
+    "salzburg": {
+     "ap": 6.38,
+     "loss": 0.808,
+     "flat_year": 3600
+    },
+    "steiermark": {
+     "ap": 6.64,
+     "loss": 0.793,
+     "flat_year": 3600
+    },
+    "graz": {
+     "ap": 5.73,
+     "loss": 1.108,
+     "flat_year": 3600
+    },
+    "tirol": {
+     "ap": 5.25,
+     "loss": 0.963,
+     "flat_year": 3600
+    },
+    "innsbruck": {
+     "ap": 7.55,
+     "loss": 1.003,
+     "flat_year": 3600
+    },
+    "vorarlberg": {
+     "ap": 4.71,
+     "loss": 0.707,
+     "flat_year": 3600
+    },
+    "wien": {
+     "ap": 5.3,
+     "loss": 0.866,
+     "flat_year": 3600
+    },
+    "kleinwalsertal": {
+     "ap": 16.01,
+     "loss": 0.861,
+     "flat_year": 3600
+    }
+   },
+   "community_reduction": {
+    "local": 57,
+    "regional": 28
+   }
+  },
   {
    "valid_from": "2025-01-01",
    "source": "SNE-V 2018 – Novelle 2025, BGBl. II Nr. 370/2024 (§ 5 Abs. 1 Z 6, § 6 lit. b)",
