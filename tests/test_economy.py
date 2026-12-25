@@ -356,3 +356,42 @@ def test_charging_price_with_communities(tmp_path):
     assert community_state([c], ["2026-10"], "2026-12", export=False) == {"pending": [], "calculated": []}
     assert community_price(cfg, db, base, TZ, ts("2026-11-12"), ts("2026-11-13")) is base
     assert community_state([c], ["2026-09", "2026-10", "2026-11"], "2026-12") == {"pending": [{"month": "2026-11", "names": ["EEG"]}], "calculated": ["2026-10"]}
+
+
+def test_manual_example():
+    """Rechenbeispiel der Betriebsanleitung (docs/Betriebsanleitung.md, „Durchgerechnetes Beispiel“): Zahlen dort anpassen,
+    wenn sich hier etwas ändert."""
+    from ems import costcenters
+    from ems.config import CommunityMonth, CostCenter, EnergyCommunity, GridFeeConfig, TariffPlan
+    from ems.economy import add_communities, community_price, tariff_price
+    from ems.gridfees import GridFeeService
+    from ems.recorder import energy_report
+    from ems.vehicles import session_cost
+    db = Database(":memory:")
+    day, night = int(ts("2026-10-10")), int(ts("2026-10-10", 22))
+    db.executemany("INSERT INTO energy(key, bucket, wh) VALUES(?,?,?)", [
+        ("site:pv", day, 900e3), ("site:grid_export", day, 500e3), ("site:home", day, 400e3),
+        ("site:grid_import", night, 200e3), ("site:home", night, 200e3), ("dev:hz:in", day, 90e3), ("dev:hz:in", night, 10e3)])
+    c = EnergyCommunity(name="EEG Muster", kind="eeg_regional", from_date="2026-10-01", export_ct=10, export_fee_ct=1,
+                        import_ct=10, import_fee_ct=1, months=[CommunityMonth(month="2026-10", export_kwh=200, import_kwh=50)])
+    cfg = EconomyConfig(communities=[c], cost_centers=[CostCenter(name="Heizung", devices=["hz"])],
+                        import_tariffs=[TariffPlan(from_date="2026-01-01", ct=15, grid_auto=True)],
+                        export_tariffs=[TariffPlan(from_date="2026-01-01", ct=6)])
+    gf = GridFeeService(db, lambda: GridFeeConfig(enabled=True, area="steiermark"), lambda: TZ)
+    fn = tariff_price(cfg, price, TZ, grid=gf.kwh_ct)
+    assert fn("grid_import", day) == pytest.approx(26.85, abs=0.005)
+    a, b = ts("2026-10-01", 0), ts("2026-11-01", 0)
+    r = energy_report(db, a, b, "month", TZ, fn)
+    m = r["costs"]
+    assert (m["without_pv"], m["import_cost"], m["export_revenue"], m["benefit"]) == (161.11, 53.70, 30.0, 137.40)
+    add_communities(cfg, r, fn, TZ, a, b, gf)
+    assert (m["import_cost"], m["export_revenue"], m["benefit"]) == (49.79, 36.0, 147.32)
+    cc = costcenters.calculate(db, cfg.cost_centers, fn, TZ, a, b, [])
+    k = cc["centers"][0]
+    assert (k["pv_eur"], k["grid_eur"], k["total_eur"], k["effect_eur"]) == (5.40, 2.69, 8.09, -18.77)
+    lp = community_price(cfg, db, fn, TZ, a, b - 1, gf)
+    assert lp("grid_import", day) == pytest.approx(24.89, abs=0.005) and lp("grid_export", day) == 6
+    assert session_cost({"energy_wh": 20e3, "pv_wh": 15e3, "start_ts": day}, [(day, 20e3, 15e3)], lp) == pytest.approx(2.14, abs=0.005)
+    new = GridFeeConfig(enabled=True, area="steiermark", new_system=True, new_system_from="2027-01-01")
+    tf = gf.tariff(date(2027, 2, 1), new)
+    assert [round(gf.power_cost(tf, kw)[0] * 1.2 / 100, 2) for kw in (6.0, 2.5)] == [23.11, 9.63]

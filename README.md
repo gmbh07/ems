@@ -4,6 +4,9 @@ Regelt PV-Wechselrichter, Hybrid-Wechselrichter, Batteriespeicher, Wallboxen, He
 verschiedener Hersteller **gemeinsam** – mit einer kompletten Weboberfläche, Langzeitstatistik und Lastmanagement.
 Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 
+**[Betriebsanleitung](docs/Betriebsanleitung.md)** – Bedienung, alle Einstellungen, alle Regelbausteine und die Berechnung von Kosten und
+Vergütungen.
+
 ![Übersicht](docs/uebersicht.png)
 
 ![Energie-Dashboard](docs/energie.png)
@@ -44,7 +47,7 @@ Läuft als Dienst in einer Ubuntu-VM, z. B. unter Proxmox.
 - **Heizstäbe** (z. B. Fronius Ohmpilot, my-PV AC•THOR, Relais-Heizstäbe in Stufen): PV-Überschuss oder Ein,
   Abschalten bei Temperatur
 - **Schalter/Relais** (Modbus-Coil, Shelly): Einschalten bei Überschuss mit Mindestlaufzeiten
-- **Logik & Regeln**: über 35 frei verknüpfbare Bausteine (Vergleich, Hysterese, UND/ODER, Zeitglieder, Zeitpläne,
+- **Logik & Regeln**: 34 frei verknüpfbare Bausteine (Vergleich, Hysterese, UND/ODER, Zeitglieder, Zeitpläne,
   Formeln, Mittelwert, Stufenschaltung, PI-Regler, Verbraucherstart, Legionellenschutz …) mit Ausgängen auf Shelly,
   Relais, Heizstäbe, Wallboxen, Wärmepumpen, Meldungen und den Modbus-Server – mit Vorlagen wie
   „Shelly bei PV-Überschuss“
