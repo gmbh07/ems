@@ -576,7 +576,9 @@ später nicht erreichbar ist. Fehlende Monate lassen sich unter „Preisverlauf�
 für jeden Zeitraum Stromkosten, Einspeiseerlös, Ersparnis durch Eigenverbrauch und den Vorteil gegenüber „ohne Anlage“.
 Gerechnet wird dort mit denselben Tarifen wie in der Wirtschaftlichkeit (Bezugstarif, OeMAG-Gutschrift bzw. Einspeisetarif des
 jeweiligen Monats; ohne Bezugstarif gelten die Strompreise). Unter den Beträgen stehen der Durchschnittspreis und die Herkunft
-der Vergütung; die Vergütung aus Energiegemeinschaften ist nicht enthalten.
+der Vergütung. In der Monats- und Jahresansicht sind Energiegemeinschaften eingerechnet (Einspeisung, Bezug und Ersparnis bei den
+Netzentgelten) und werden rückwirkend korrigiert, sobald Werte oder Gutschrift eintreffen; fehlende Monate werden genannt. Tag
+und Woche rechnen nur mit den Tarifen, weil die Gemeinschaften ihre Werte je Monat liefern.
 
 **Wirtschaftlichkeit** (eigene Seite mit Unterpunkten): *Übersicht* (Amortisation, Rendite, aktueller Bezugspreis aufgeteilt in Energiepreis + Netzentgelte & Abgaben
 mit Netznutzung, Netzverlust und Abgaben laut Wirtschaftlichkeit → Netzentgelte, Verlauf, Netzentgelte

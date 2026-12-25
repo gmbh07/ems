@@ -256,3 +256,38 @@ def test_import_price_split_into_energy_and_grid_fees(db):
     r = calculate(db, cfg, price, TZ, now, Fees())
     assert r["tariffs"]["import_now"] == 52.0 and r["tariffs"]["import_parts"]["energy"] == 40.0
     assert calculate(db, cfg, price, TZ, now)["tariffs"]["import_parts"] is None
+
+
+def test_energy_report_with_communities(tmp_path):
+    """Energie-Seite: ganze Monate mit Energiegemeinschaften, rückwirkend korrigiert, gleich wie in der Wirtschaftlichkeit."""
+    from ems.config import CommunityMonth, EnergyCommunity
+    from ems.economy import add_communities, tariff_price
+    from ems.recorder import energy_report
+    db = Database(str(tmp_path / "g.db"))
+    db.executemany("INSERT INTO energy(key, bucket, wh) VALUES(?,?,?)", [
+        (k, int(ts(day)), wh) for day in ("2026-10-10", "2026-10-20", "2026-11-10")
+        for k, wh in (("site:grid_export", 50000.0), ("site:grid_import", 20000.0), ("site:home", 60000.0))])
+    c = EnergyCommunity(name="EEG", from_date="2026-10-01", export_ct=12.0, import_ct=10.0, grid_saving_ct=2.0, vat_pct=0)
+    cfg = EconomyConfig(export_prices=FEED, communities=[c])
+    now = ts("2026-12-05")
+
+    def rep(a, b, group):
+        s, e = ts(a, 0), ts(b, 0)
+        fn = tariff_price(cfg, price, TZ)
+        r = energy_report(db, s, e, group, TZ, fn)
+        return r["costs"], add_communities(cfg, r, fn, TZ, s, e, None, now)
+    m, eg = rep("2026-10-01", "2026-11-01", "day")
+    assert m["export_revenue"] == 8.0 and eg["export_community"] == 0 and eg["pending"] == [{"month": "2026-10", "names": ["EEG"]}]
+    c.months = [CommunityMonth(month="2026-10", export_kwh=40, import_kwh=10)]       # kWh vom Portal
+    m, eg = rep("2026-10-01", "2026-11-01", "day")
+    assert (eg["export_grid"], eg["export_community"], eg["calculated"], eg["pending"]) == (4.8, 4.8, ["2026-10"], [])
+    assert m["export_revenue"] == 9.6 and m["import_cost"] == pytest.approx(12 - 10 * 0.30 - 10 * 0.02 + 10 * 0.10)
+    assert m["benefit"] == pytest.approx(m["without_pv"] - m["import_cost"] + m["export_revenue"])
+    c.months = [CommunityMonth(month="2026-10", export_kwh=40, import_kwh=10, export_eur=5.5, import_eur=0.9)]   # Abrechnung
+    m, eg = rep("2026-10-01", "2026-11-01", "day")
+    assert m["export_revenue"] == 10.3 and eg["calculated"] == []
+    y, eg = rep("2026-01-01", "2027-01-01", "month")
+    assert y["export_revenue"] == pytest.approx(10.3 + 4.0)
+    assert [p["month"] for p in eg["pending"]] == ["2026-11", "2026-12"]             # Zukunft und vor dem Beitritt nicht
+    assert rep("2026-10-10", "2026-10-11", "hour")[1] is None                        # Tag: nur Tarif
+    assert rep("2026-08-01", "2026-09-01", "day")[1] is None                         # vor dem Beitritt
