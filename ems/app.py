@@ -6,9 +6,12 @@ Geräte und Einstellungen liegen in der Datenbank und können zur Laufzeit geän
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import yaml
 from pydantic import ValidationError
@@ -98,6 +101,7 @@ class EmsApp:
         self.updater = Updater()
         self.started_at = time.time()
         self._tasks: list[asyncio.Task] = []
+        self._reserve_wake = asyncio.Event()
         self._mqtt_task: asyncio.Task | None = None
         from .mqtt import MqttBridge
         self.mqtt = MqttBridge(self)
@@ -284,6 +288,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.modbus_server.run(), name="modbus_server"))
         self._tasks.append(asyncio.create_task(self.loxone.run(), name="loxone"))
         self._tasks.append(asyncio.create_task(self.economy.run(), name="economy"))
+        self._tasks.append(asyncio.create_task(self._reserve_loop(), name="backup_reserve"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:
@@ -363,6 +368,8 @@ class EmsApp:
             return None
         self.errors.pop(dc.id, None)
         dev = Device(dc, drv, row["series_id"])
+        if dc.battery.backup_auto:
+            dev.reserve_advice = (self._reserve_state(dc.id) or {}).get("soc")
         self.devices.append(dev)
         return dev
 
@@ -458,6 +465,8 @@ class EmsApp:
             else:
                 await self._remove_runtime(dev_id)
                 self._spawn(self.db.get_device(dev_id))
+        if dc.battery.backup and dc.battery.backup_auto:
+            self._reserve_wake.set()
 
     def _check_required(self, dev_id: str, old: dict, dc: DeviceConfig) -> None:
         """Ohne Pflichtangaben keine Freigabe der Regelung. Schon freigegebene Geräte mit Lücken (z. B. aus früheren
@@ -607,6 +616,44 @@ class EmsApp:
             })
         return out
 
+    def _reserve_state(self, dev_id: str) -> dict | None:
+        try:
+            return json.loads(self.db.get_meta(f"backup.auto.{dev_id}") or "null")
+        except ValueError:
+            return None
+
+    async def update_reserves(self) -> None:
+        """Automatische Notstromreserve: Empfehlung neu berechnen und übernehmen."""
+        from . import backup as bk
+        for d in list(self.devices):
+            if not (d.cfg.battery.backup and d.cfg.battery.backup_auto):
+                continue
+            try:
+                soc = (await self.backup_advice(d.id))["soc"]
+                if soc is None:                      # Speicherkapazität unbekannt: bisheriger Wert gilt weiter
+                    continue
+                old = self._reserve_state(d.id)
+                today = datetime.now(ZoneInfo(self.cfg.site.timezone)).date().isoformat()
+                new = bk.next_advice(old, soc, today)
+                before, d.reserve_advice = d.backup_reserve, new["soc"]
+                if new != old:
+                    self.db.set_meta(f"backup.auto.{d.id}", json.dumps(new))
+                if d.backup_reserve != before:
+                    self.alerts.event("info", f"Notstromreserve angepasst: {d.name}",
+                                      f"{before:g} % → {d.backup_reserve:g} % (Empfehlung {new['soc']:g} %)", d.id, notify=False)
+            except Exception:                        # noqa: BLE001 – bisheriger Wert gilt weiter
+                log.exception("Notstromreserve %s", d.id)
+
+    async def _reserve_loop(self) -> None:
+        await asyncio.sleep(20)                      # erst Messwerte und Prognose laden lassen
+        while True:
+            self._reserve_wake.clear()
+            await self.update_reserves()
+            try:
+                await asyncio.wait_for(self._reserve_wake.wait(), 3600)
+            except asyncio.TimeoutError:
+                pass
+
     async def backup_advice(self, dev_id: str, capacity_wh: float | None = None, max_soc: float | None = None,
                             soc: float | None = None) -> dict:
         """Empfehlung für die Notstromreserve eines Speichers. Angaben aus dem Formular haben Vorrang."""
@@ -635,7 +682,7 @@ class EmsApp:
             out["soc"], out["enough"] = bk.recommend(base["need_wh"], cap, top)
             out["months"] = [bk.recommend(n, cap, top)[0] for n in base["months"]]
             out["cover_h"] = bk.cover_hours(out["soc"], cap, hours, base["start_hour"])
-            set_soc = soc if soc is not None else dc.battery.backup_soc
+            set_soc = soc if soc is not None else rt.backup_reserve if rt else dc.battery.backup_reserve()
             out["cover_set_h"] = None if set_soc is None else bk.cover_hours(set_soc, cap, hours, base["start_hour"])
         else:
             out["months"] = None

@@ -36,10 +36,49 @@ def test_charge_below_reserve_first():
     assert r["a"] > 0 and r["b"] > 0 and sum(r.values()) == pytest.approx(3000)
 
 
-def test_reserve_soc():
-    assert BatteryConfig(min_soc=10, backup=True, backup_soc=45).reserve_soc == 45
-    assert BatteryConfig(min_soc=10, backup=False, backup_soc=45).reserve_soc == 10
-    assert BatteryConfig(min_soc=10, backup=True).reserve_soc == 10
+def test_backup_reserve():
+    assert BatteryConfig(backup=True, backup_soc=45).backup_reserve(70) == 45
+    assert BatteryConfig(backup=False, backup_soc=45).backup_reserve() is None and BatteryConfig(backup=True).backup_reserve() is None
+    auto = BatteryConfig(backup=True, backup_auto=True, backup_auto_min=30, backup_auto_max=70)
+    assert [auto.backup_reserve(x) for x in (None, 20, 55, 90)] == [30, 30, 55, 70]
+    assert BatteryConfig(backup=True, backup_auto=True, backup_soc=50).backup_reserve() == 50      # noch keine Empfehlung
+    with pytest.raises(ValueError):
+        BatteryConfig(backup=True, backup_auto=True, backup_auto_min=80, backup_auto_max=40)
+
+
+def test_auto_raises_at_once_and_lowers_once_a_day():
+    a = bk.next_advice(None, 50, "2026-10-01")
+    assert a == {"soc": 50, "day": "2026-10-01"}
+    assert bk.next_advice(a, 45, "2026-10-01") == a and bk.next_advice(a, 50, "2026-10-05") == a
+    up = bk.next_advice(a, 65, "2026-10-01")
+    assert up["soc"] == 65 and bk.next_advice(up, 50, "2026-10-02") == {"soc": 50, "day": "2026-10-02"}
+
+
+async def test_app_follows_advice(tmp_path):
+    from ems.app import EmsApp
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"timezone": "Europe/Vienna"}, "devices": [
+        {"id": "h", "name": "Hybrid", "kind": "hybrid", "driver": "solinteg_hybrid", "host": "192.0.2.1", "rated_power_w": 10000,
+         "battery": {"min_soc": 10, "capacity_wh": 10000, "backup": True, "backup_auto": True, "backup_auto_min": 20, "backup_auto_max": 60}}]}
+    app = EmsApp(Config.model_validate(raw), raw)
+    app._first_start_import()
+    row = app.db.get_device("h")
+    d = app._spawn(row)
+    assert d.reserve_soc == 20                                     # noch keine Empfehlung: untere Grenze
+    async def advice(dev_id):
+        return {"soc": app.test_soc}
+    app.backup_advice = advice
+    app.test_soc = 45
+    await app.update_reserves()
+    assert d.reserve_soc == 45 and "20 % → 45 %" in app.db.query("SELECT message FROM events ORDER BY id DESC")[0]["message"]
+    app.test_soc = 90
+    await app.update_reserves()
+    assert d.reserve_soc == 60 and d.to_dict()["backup_reserve"] == 60
+    app.test_soc = None                                            # Kapazität gerade nicht lesbar
+    await app.update_reserves()
+    assert d.reserve_soc == 60
+    app.devices.clear()
+    assert app._spawn(row).reserve_soc == 60                       # nach einem Neustart gilt der letzte Wert
+    app.db.close()
 
 
 async def test_controller_uses_share_and_reserve():

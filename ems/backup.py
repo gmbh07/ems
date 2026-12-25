@@ -61,6 +61,14 @@ def recommend(need_wh: float, capacity_wh: float, max_soc: float = 100.0) -> tup
     return int(min(soc, max_soc)), soc <= max_soc
 
 
+def next_advice(old: dict | None, soc: float, today: str) -> dict:
+    """Automatische Reserve nachführen: Anheben sofort, Absenken höchstens einmal am Tag (kein Hin und Her mit der
+    Wetterprognose). old/Ergebnis: {"soc", "day"} – day ist der Tag der letzten Änderung."""
+    if old is None or soc > old["soc"] or (soc < old["soc"] and old["day"] != today):
+        return {"soc": soc, "day": today}
+    return old
+
+
 def cover_hours(soc: float, capacity_wh: float, day: list[tuple[float, float]], start: int) -> int:
     """Wie viele Stunden ein Ladestand ab der ungünstigsten Stunde reicht (höchstens COVER_MAX_H)."""
     energy, level = max(0.0, soc - SOC_FLOOR) / 100 * capacity_wh * EFF, 0.0

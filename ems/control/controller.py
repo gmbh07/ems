@@ -638,14 +638,14 @@ class Controller:
     def _min_soc(self, d) -> float:
         """Entladegrenze eines Speichers: Mindest-SOC bzw. Notstromreserve; mit der Vorlage „Netzspitze“ mindestens
         deren Entladegrenze."""
-        p, low = self.cfg.peak, d.cfg.battery.reserve_soc
+        p, low = self.cfg.peak, d.reserve_soc
         return max(low, p.floor_soc) if p.enabled else low
 
     def _backup_hold(self, d) -> bool:
         """Notstromreserve erreicht (Speicher, die nur Betriebsarten kennen)? Freigabe erst 2 % darüber."""
-        soc, b = d.v("battery_soc"), d.cfg.battery
-        hold = (b.backup and b.backup_soc is not None and soc is not None
-                and soc <= b.reserve_soc + (2.0 if d.id in self._backup_held else 0.0))
+        soc = d.v("battery_soc")
+        hold = (d.backup_reserve is not None and soc is not None
+                and soc <= d.reserve_soc + (2.0 if d.id in self._backup_held else 0.0))
         (self._backup_held.add if hold else self._backup_held.discard)(d.id)
         return hold
 
@@ -740,7 +740,7 @@ class Controller:
                 if total > bc.deadband_w:
                     mode = 2 if soc is not None and soc >= d.cfg.battery.max_soc else 3
                 elif total < -bc.deadband_w:
-                    full_stop = soc is not None and soc <= d.cfg.battery.reserve_soc
+                    full_stop = soc is not None and soc <= d.reserve_soc
                     mode = 2 if full_stop else (5 if 5 in d.driver.battery_modes else None)
                 else:
                     mode = 2
@@ -770,7 +770,7 @@ class Controller:
         p = self.cfg.peak
 
         def keep(d):                            # Reserve für Netzspitzen zählt nicht als nutzbar
-            low = d.cfg.battery.reserve_soc
+            low = d.reserve_soc
             return max(low, p.reserve_soc) if p.enabled else low
         for d in self.flow_devices:
             if not d.can_control_battery:
@@ -951,7 +951,7 @@ class Controller:
         units = [BatteryUnit(d.id, d.v("battery_soc"), self._min_soc(d), d.cfg.battery.max_soc,
                              d.max_charge, d.max_discharge, d.cfg.battery.backup) for d in ctrl]
         alloc = allocate_battery(total, units, bc.balance_soc, bc.backup_share_pct / 100)
-        held = [d for d in ctrl if d.cfg.battery.backup and d.cfg.battery.backup_soc is not None
+        held = [d for d in ctrl if d.backup_reserve is not None
                 and d.v("battery_soc") is not None and d.v("battery_soc") <= self._min_soc(d)]
         if total < 0 and held and self.battery_note is None:
             self.battery_note = f"Notstromreserve {self._min_soc(held[0]):g} % in {held[0].name} wird gehalten"

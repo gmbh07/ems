@@ -29,11 +29,25 @@ class BatteryConfig(BaseModel):
     capacity_wh: float | None = None
     backup: bool = False           # versorgt das Haus bei Stromausfall (Notstrom): andere Speicher zuerst entladen
     backup_soc: float | None = Field(None, ge=0, le=100)   # % – Notstromreserve, bei vorhandenem Netz nicht unterschreiten
+    backup_auto: bool = False      # Reserve folgt der Empfehlung, innerhalb der beiden Grenzen
+    backup_auto_min: float = Field(30.0, ge=0, le=100)
+    backup_auto_max: float = Field(80.0, ge=0, le=100)
 
-    @property
-    def reserve_soc(self) -> float:
-        """Entladegrenze bei vorhandenem Netz."""
-        return max(self.min_soc, self.backup_soc) if self.backup and self.backup_soc is not None else self.min_soc
+    @model_validator(mode="after")
+    def _auto_range(self):
+        if self.backup and self.backup_auto and self.backup_auto_min > self.backup_auto_max:
+            raise ValueError("Notstromreserve: „mindestens“ liegt über „höchstens“")
+        return self
+
+    def backup_reserve(self, advice: float | None = None) -> float | None:
+        """Geltende Notstromreserve (None = keine). advice: Empfehlung für den automatischen Betrieb; solange sie
+        fehlt, gilt der eingetragene Wert bzw. die untere Grenze."""
+        if not self.backup:
+            return None
+        if not self.backup_auto:
+            return self.backup_soc
+        want = advice if advice is not None else self.backup_soc if self.backup_soc is not None else self.backup_auto_min
+        return min(max(want, self.backup_auto_min), self.backup_auto_max)
 
 
 class DeviceControl(BaseModel):

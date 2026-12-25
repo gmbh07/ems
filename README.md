@@ -730,6 +730,9 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
   Wechselrichters an einem eher trüben Tag. Ohne genug Messwerte wird aus Sonnenstand, Dachflächen und Leistung
   geschätzt. Schlechtes Wetter laut Prognose erhöht die Empfehlung. Dazu gibt es eine Übersicht je Monat. Der eingetragene Wert
   ändert sich nicht von selbst.
+- **Automatik:** Mit „Reserve automatisch der Empfehlung anpassen“ übernimmt das EMS die Empfehlung innerhalb der Grenzen
+  „mindestens“ und „höchstens“ (Standard 30 und 80 %). Es rechnet stündlich, hebt sofort an und senkt höchstens einmal am Tag ab;
+  Änderungen stehen in den Ereignissen. Die Reserve im Wechselrichter ändert das EMS nicht – sie darf nicht über „mindestens“ liegen.
 
 Speicher, die nur Betriebsarten kennen, halten die Reserve ein, lassen sich aber nicht anteilig entladen.
 

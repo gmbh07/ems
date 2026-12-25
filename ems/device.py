@@ -82,6 +82,7 @@ class Device:
         self._task_since = 0.0
         self._next_poll = 0.0
         self.sp: dict[str, _Setpoint] = {}
+        self.reserve_advice: float | None = None     # empfohlene Notstromreserve (automatischer Betrieb), % SoC
         self.flex: dict = {}             # Status der Überschuss-/Lastregelung (für die Anzeige)
 
     # ---------- Eigenschaften ----------
@@ -161,6 +162,16 @@ class Device:
             return True
         f = self.v("frequency")
         return f is not None and ISLAND_HZ[0] <= f <= ISLAND_HZ[1]
+
+    @property
+    def backup_reserve(self) -> float | None:
+        """Geltende Notstromreserve in % (None = keine)."""
+        return self.cfg.battery.backup_reserve(self.reserve_advice)
+
+    @property
+    def reserve_soc(self) -> float:
+        """Entladegrenze bei vorhandenem Netz: Mindest-SOC bzw. Notstromreserve."""
+        return max(self.cfg.battery.min_soc, self.backup_reserve or 0.0)
 
     @property
     def battery_mode_only(self) -> bool:
@@ -409,6 +420,7 @@ class Device:
             "capabilities": sorted(self.driver.capabilities),
             "phase_switch": self.driver.supports_phase_switch,
             "rated_power": self.rated_power,
+            "backup_reserve": self.backup_reserve,
             "values": self.state.values,
             # Leistungsaufnahme wie in den Anlagenwerten (Schalter/Wärmepumpe ohne Messung: eingestellte Leistung)
             "load_power": self.load_power if self.kind in ("wallbox", "heater", "heatpump", "switch") else None,
