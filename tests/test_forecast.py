@@ -404,3 +404,74 @@ def test_geosphere_source_with_uncertainty_band(tmp_path):
     svc2.client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
     with pytest.raises(ForecastError, match="außerhalb"):
         asyncio.run(svc2.refresh())
+
+
+def test_module_data():
+    from ems.config import PvPlane
+    from ems.forecast import plane_kwp
+    p = PvPlane(kwp=1, module_count=20, module_wp=440, temp_coeff_pct=0.29, noct_c=45)
+    assert p.kwp == 8.8 and p.temp_coeff_pct == -0.29                  # kWp aus Anzahl × Leistung, Vorzeichen egal
+    base = plane_power(1000, 25, 8.8, 0.86)
+    assert plane_power(1000, 25, 8.8, 0.86, PvPlane(kwp=8.8).model_dump()) == base      # ohne Angaben wie bisher
+    good = plane_power(1000, 25, 8.8, 0.86, p.model_dump())
+    assert good == pytest.approx(8800 * 0.86 * (1 - 0.0029 * 31.25)) and good > base
+    assert plane_power(1000, 25, 8.8, 0.86, {"noct_c": 50}) < base
+    assert plane_power(1000, 25, 8.8, 0.86, {"module_eff_pct": 20}) == pytest.approx(base)
+    assert base < plane_power(1000, 25, 8.8, 0.86, {"module_eff_pct": 23}) < base * 1.01
+    # Alterung: linear ab Inbetriebnahme, vorher keine
+    old = PvPlane(kwp=10, module_since="2016-01-01", aging_pct=0.5).model_dump()
+    assert plane_kwp(old, "2026-01-01") == pytest.approx(9.5, abs=0.01)
+    assert plane_kwp(old, "2015-01-01") == 10 and plane_kwp(old) == 10
+    with pytest.raises(ValueError):
+        PvPlane(kwp=1, noct_c=5)
+
+
+def test_config_signature_unchanged_without_module_data(tmp_path):
+    """Das Update allein (neue leere Felder) gilt nicht als geänderte Anlagenbeschreibung."""
+    cfg = ForecastConfig(planes=[{"name": "Dach", "kwp": 5}])
+    svc = ForecastService(Database(tmp_path / "s.db"), lambda: cfg, lambda: "UTC")
+    sig = svc._config_sig()
+    assert json.loads(sig)[0] == [{"name": "Dach", "kwp": 5.0, "tilt": 30.0, "azimuth": 0.0,
+                                   "valid_from": None, "valid_to": None}]
+    cfg.planes[0].module_type = "Muster 440"
+    assert svc._config_sig() == sig
+    cfg.planes[0].temp_coeff_pct = -0.3
+    assert svc._config_sig() != sig
+
+
+def test_forecast_day_and_range(tmp_path):
+    db = Database(tmp_path / "d.db")
+    cfg = ForecastConfig(enabled=True, planes=[{"kwp": 5}])
+    svc = ForecastService(db, lambda: cfg, lambda: "Europe/Vienna")
+    svc._ensure_log()
+    d0 = int(datetime(2026, 5, 31, 22, tzinfo=UTC).timestamp())        # 1. Juni 00:00 in Wien
+    for d in range(5):
+        for h, w in ((11, 1000), (12, 2000)):
+            b = d0 + d * 86400 + h * H
+            db.execute("INSERT INTO energy(key,bucket,wh) VALUES('site:pv',?,?)", (b, w))
+            for k, f in (("dayahead", 1.5), ("latest", 1.2), ("model", 1.0)):
+                db.execute("INSERT INTO forecast_log(kind,bucket,wh) VALUES(?,?,?)", (k, b, w * f))
+    r = svc.day("2026-06-02")
+    assert len(r["hours"]) == 24 and r["hours"][12]["actual_wh"] == 2000 and r["hours"][12]["dayahead_wh"] == 3000
+    assert r["hours"][0]["actual_wh"] is None and r["kwh"] == {"actual": 3, "dayahead": 4.5, "latest": 3.6, "model": 3}
+    assert len(svc.day("2026-03-29")["hours"]) == 23 and len(svc.day("2026-10-25")["hours"]) == 25   # Zeitumstellung
+    now = d0 + 30 * 86400
+    a = svc.accuracy(now=now, date_from="2026-06-02", date_to="2026-06-03")
+    assert [x["date"] for x in a["days"]] == ["2026-06-02", "2026-06-03"]
+    # der laufende Tag zählt auch bei freiem Zeitraum nicht mit
+    assert len(svc.accuracy(now=d0 + 3 * 86400 + H, date_from="2026-06-01", date_to="2026-06-30")["days"]) == 3
+    for bad in (("2026-06-03", "2026-06-02"), ("x", "2026-06-02"), ("2026-06-02", None)):
+        with pytest.raises(ForecastError):
+            svc.accuracy(now=now, date_from=bad[0], date_to=bad[1])
+
+
+def test_module_search(tmp_path):
+    from ems import pvmodules
+    assert pvmodules.search("a")["results"] == []
+    r = pvmodules.search("jinko 440n")
+    assert 0 < r["total"] and all(m["wp"] == 440 and -0.5 < m["temp_coeff_pct"] < -0.2 for m in r["results"])
+    assert pvmodules.search("AXITEC")["total"] > pvmodules.LIMIT == len(pvmodules.search("AXITEC")["results"])
+    src = tmp_path / "m.csv"
+    src.write_text("Name,Manufacturer,Bifacial,STC,A_c,T_NOCT,gamma_pmp,Version\nUnits,,,,m2,C,%/K,\n"
+                   "Muster Co Ltd A-400,Muster Co Ltd,1,400,2.0,45,-0.35,1\nMuster Co Ltd B,Muster Co Ltd,0,400,0.5,45,-0.35,1\n")
+    assert pvmodules.build(src, tmp_path / "m.gz") == 1                 # unplausibler Wirkungsgrad entfällt

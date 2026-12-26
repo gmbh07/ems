@@ -12,7 +12,7 @@ import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .forecast import plane_power
+from .forecast import plane_kwp, plane_power
 from .solar import extraterrestrial, hour_geometry, tilted
 
 HORIZON_H = 24          # so lange soll die Reserve reichen
@@ -107,7 +107,7 @@ def _model_day(target: date, tz: ZoneInfo, lat: float, lon: float, planes: list,
         geom = hour_geometry(t, lat, lon)
         cosz = sum(max(0.0, c) for c, _ in geom) / len(geom)
         ghi = KT[target.month - 1] * extraterrestrial(t) * cosz
-        w = sum(plane_power(tilted(ghi, t, lat, lon, p[1], p[2], geom), 10.0, p[0], efficiency) for p in planes) \
+        w = sum(plane_power(tilted(ghi, t, lat, lon, p[1], p[2], geom), 10.0, p[0], efficiency, p[3]) for p in planes) \
             if ghi > 0 else 0.0
         out.append(min(w, ac_limit_w) if ac_limit_w else w)
     return out
@@ -188,9 +188,10 @@ class BackupPlanner:
     def _model(self, target: date, tz: ZoneInfo, share: float, rated_w: float | None) -> list[float]:
         f = self.cfg.forecast
         lat, lon = (f.latitude, f.longitude) if f.latitude is not None and f.longitude is not None else DEFAULT_POS
-        planes = [(p.kwp, p.tilt, p.azimuth) for p in f.planes if p.kwp > 0 and p.valid_on(target.isoformat())]
+        day = target.isoformat()
+        planes = [(plane_kwp(m := p.model_dump(), day), p.tilt, p.azimuth, m) for p in f.planes if p.kwp > 0 and p.valid_on(day)]
         if not planes:                                   # keine Dachflächen eingetragen: Nennleistung, 30° Süd
-            planes, share = [((rated_w or 0.0) / 1000, 30.0, 0.0)], 1.0
+            planes, share = [((rated_w or 0.0) / 1000, 30.0, 0.0, None)], 1.0
         return [min(w * share, rated_w or math.inf)
                 for w in _model_day(target, tz, lat, lon, planes, f.efficiency_pct / 100, None)]
 

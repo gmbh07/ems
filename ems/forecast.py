@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import time
+from datetime import date as _date
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -133,7 +134,8 @@ LOG_TABLE = ("CREATE TABLE IF NOT EXISTS forecast_log(kind TEXT NOT NULL, bucket
              "wh REAL NOT NULL, PRIMARY KEY(kind, bucket)) WITHOUT ROWID")
 WX_TABLE = ("CREATE TABLE IF NOT EXISTS forecast_wx(kind TEXT NOT NULL, bucket INTEGER NOT NULL, orient TEXT NOT NULL, "
             "gti REAL, temp REAL, PRIMARY KEY(kind, bucket, orient)) WITHOUT ROWID")
-LOG_KEEP_DAYS = 400
+LOG_KEEP_DAYS = 400                          # Wetter und Einzelquellen
+LOG_KEEP_MAIN_DAYS = 5 * 366                 # Vortags-, Kurzfrist- und Modellwerte (Vergleich mit der Messung)
 
 
 def _accuracy_summary(days: list[dict], kind: str) -> dict | None:
@@ -168,12 +170,35 @@ class ForecastError(Exception):
 
 
 # ---------------------------------------------------------------------------- Berechnung
-def plane_power(gti: float | None, temp: float | None, kwp: float, efficiency: float) -> float:
-    """Erwartete DC-/AC-Leistung einer Fläche in W aus Einstrahlung (W/m²) und Lufttemperatur."""
+REF_MODULE_EFF = 0.20        # typisches Modul, für das die Erwärmung laut NOCT gilt
+
+
+def plane_kwp(plane: dict, day: str | None = None) -> float:
+    """Nennleistung einer Fläche an einem Tag, mit Alterung (falls Inbetriebnahme und Verlust je Jahr eingetragen sind)."""
+    kwp = float(plane["kwp"])
+    since, loss = plane.get("module_since"), plane.get("aging_pct")
+    if day and since and loss:
+        years = max(0.0, (_date.fromisoformat(day) - _date.fromisoformat(since)).days / 365.25)
+        kwp *= max(0.5, 1.0 - loss / 100.0 * years)
+    return kwp
+
+
+def plane_power(gti: float | None, temp: float | None, kwp: float, efficiency: float,
+                module: dict | None = None) -> float:
+    """Erwartete DC-/AC-Leistung einer Fläche in W aus Einstrahlung (W/m²) und Lufttemperatur.
+
+    module: Datenblattwerte (temp_coeff_pct, noct_c, module_eff_pct), fehlende = typische Werte. Der Modulwirkungsgrad
+    steckt bereits in den kWp; hier zählt nur, dass effizientere Module weniger Wärme abbekommen."""
     if not gti or gti <= 0 or kwp <= 0:
         return 0.0
-    t_cell = (temp if temp is not None else 15.0) + gti / 800.0 * 25.0
-    factor = max(0.5, 1.0 + TEMP_COEFF * (t_cell - 25.0))
+    m = module or {}
+    tc = m.get("temp_coeff_pct")
+    noct = m.get("noct_c") if m.get("noct_c") is not None else 45.0
+    rise = noct - 20.0
+    if m.get("module_eff_pct"):
+        rise *= (1 - m["module_eff_pct"] / 100 / 0.9) / (1 - REF_MODULE_EFF / 0.9)
+    t_cell = (temp if temp is not None else 15.0) + gti / 800.0 * rise
+    factor = max(0.5, 1.0 + (TEMP_COEFF if tc is None else tc / 100.0) * (t_cell - 25.0))
     return gti * kwp * efficiency * factor
 
 
@@ -210,7 +235,7 @@ def bucket_power(planes: list[dict], wx: dict[str, dict[int, tuple]], bucket: in
         if w is None or w[0] is None:            # z. B. ICON-D2 rechnet nur 2 Tage voraus
             missing = True
             continue
-        total += plane_power(w[0], w[1], plane["kwp"], efficiency)
+        total += plane_power(w[0], w[1], plane_kwp(plane, day), efficiency, plane)
     if missing and total == 0.0:
         return None
     return min(total, ac_limit_w) if ac_limit_w else total
@@ -434,7 +459,7 @@ class ForecastService:
                 geom = geoms.setdefault(bk, hour_geometry(bk, lat, lon))
                 day = datetime.fromtimestamp(bk, tz).date().isoformat()
                 temp = temp_series.get(bk)
-                tot = sum(plane_power(tilted(ghi, bk, lat, lon, p["tilt"], p["azimuth"], geom), temp, p["kwp"], eff)
+                tot = sum(plane_power(tilted(ghi, bk, lat, lon, p["tilt"], p["azimuth"], geom), temp, plane_kwp(p, day), eff, p)
                           for p in planes if _plane_valid(p, day))
                 out[bk] = min(tot, ac) if ac else tot
             return out
@@ -458,7 +483,7 @@ class ForecastService:
         for p in planes:
             if _plane_valid(p, day):
                 k = (round(float(p["tilt"])), round(float(p["azimuth"])))
-                groups[k] = groups.get(k, 0.0) + float(p["kwp"])
+                groups[k] = groups.get(k, 0.0) + plane_kwp(p, day)
         out: dict[int, float] = {}
         for (tilt, az), kwp in groups.items():
             url = f"{FSOLAR_URL}/{cfg.latitude:.4f}/{cfg.longitude:.4f}/{tilt}/{az}/{kwp:.3f}"
@@ -642,17 +667,53 @@ class ForecastService:
             self.db.executemany("INSERT INTO forecast_wx(kind,bucket,orient,gti,temp) VALUES(?,?,?,?,?) "
                                 "ON CONFLICT(kind,bucket,orient) DO UPDATE SET gti = excluded.gti, "
                                 "temp = excluded.temp", wx_rows)
-        self.db.execute("DELETE FROM forecast_log WHERE bucket < ?", (hour0 - LOG_KEEP_DAYS * 86400,))
+        self.db.execute("DELETE FROM forecast_log WHERE bucket < ? AND (kind LIKE 'src:%' OR bucket < ?)",
+                        (hour0 - LOG_KEEP_DAYS * 86400, hour0 - LOG_KEEP_MAIN_DAYS * 86400))
         self.db.execute("DELETE FROM forecast_wx WHERE bucket < ?", (hour0 - LOG_KEEP_DAYS * 86400,))
 
-    def accuracy(self, days: int = 30, now: float | None = None) -> dict:
-        """Vergleich Prognose – gemessene PV-Erzeugung je Tag (nur abgeschlossene Tage)."""
+    def _period(self, date_from: str, date_to: str) -> tuple[int, int]:
+        try:
+            d0, d1 = _date.fromisoformat(date_from), _date.fromisoformat(date_to)
+        except (TypeError, ValueError):
+            raise ForecastError("Zeitraum im Format JJJJ-MM-TT angeben") from None
+        if d1 < d0 or (d1 - d0).days > 800:
+            raise ForecastError("Zeitraum ungültig (höchstens 800 Tage)")
+        tz = ZoneInfo(self.get_tz())
+        return (int(datetime.combine(d0, datetime.min.time(), tz).timestamp()),
+                int(datetime.combine(d1 + timedelta(days=1), datetime.min.time(), tz).timestamp()))
+
+    def day(self, date: str) -> dict:
+        """Prognose und Messung eines Tages je Stunde (Wh). actual_wh ist leer, wo nichts gemessen wurde."""
+        self._ensure_log()
+        start, end = self._period(date, date)
+        hours = {b: {"t": b, "actual_wh": None, "dayahead_wh": None, "latest_wh": None, "model_wh": None}
+                 for b in range(start, end, 3600)}
+        for r in self.db.query("SELECT kind, bucket, wh FROM forecast_log WHERE bucket >= ? AND bucket < ? "
+                               "AND kind IN ('dayahead','latest','model')", (start, end)):
+            if r["bucket"] in hours:
+                hours[r["bucket"]][f"{r['kind']}_wh"] = round(r["wh"], 1)
+        for r in self.db.query("SELECT bucket, wh FROM energy WHERE key = 'site:pv' AND bucket >= ? AND bucket < ?",
+                               (start, end)):
+            if r["bucket"] in hours:
+                hours[r["bucket"]]["actual_wh"] = round(r["wh"], 1)
+        rows = list(hours.values())
+        total = {k: (round(sum(v) / 1000, 2) if (v := [h[f"{k}_wh"] for h in rows if h[f"{k}_wh"] is not None]) else None)
+                 for k in ("actual", "dayahead", "latest", "model")}
+        return {"date": date, "hours": rows, "kwh": total}
+
+    def accuracy(self, days: int = 30, now: float | None = None, date_from: str | None = None,
+                 date_to: str | None = None) -> dict:
+        """Vergleich Prognose – gemessene PV-Erzeugung je Tag (nur abgeschlossene Tage), für die letzten Tage oder
+        den Zeitraum date_from … date_to."""
         self._ensure_log()
         now = now or time.time()
         tz = ZoneInfo(self.get_tz())
         today = datetime.fromtimestamp(now, tz).replace(hour=0, minute=0, second=0, microsecond=0)
         start = int((today - timedelta(days=days)).timestamp())
         end = int(today.timestamp())
+        if date_from or date_to:
+            start, stop = self._period(date_from, date_to)
+            end = min(end, stop)
         per: dict[str, dict] = {}
 
         def add(day_key, k, wh):
@@ -697,7 +758,11 @@ class ForecastService:
 
     def _config_sig(self) -> str:
         cfg = self.get_cfg()
-        return json.dumps([[p.model_dump() for p in cfg.planes], cfg.efficiency_pct, cfg.ac_limit_kw],
+        def plane(p):                    # nur eingetragene Modulangaben: sonst gälte jedes Update als Änderung
+            return {k: v for k, v in p.model_dump().items() if k != "module_type"
+                    and not (v is None and k in ("module_count", "module_wp", "module_eff_pct", "temp_coeff_pct",
+                                                 "noct_c", "module_since", "aging_pct"))}
+        return json.dumps([[plane(p) for p in cfg.planes], cfg.efficiency_pct, cfg.ac_limit_kw],
                           sort_keys=True)
 
     def _config_since(self, now: float) -> int:
@@ -730,7 +795,6 @@ class ForecastService:
         Einträge), werden archivierte Wetterprognosen von Open-Meteo nachgeladen. Je Stunde zählen die Flächen,
         die an diesem Tag gültig waren. Kalibrierfaktor = aktueller Faktor (vorher neu ermittelt).
         """
-        from datetime import date as _date
         try:
             d0, d1 = _date.fromisoformat(date_from), _date.fromisoformat(date_to)
         except (TypeError, ValueError):

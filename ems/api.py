@@ -1388,9 +1388,30 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {**ems.forecast.status(), "control": ems.ctrl.forecast_info}
 
     @app.get("/api/forecast/accuracy", dependencies=[Depends(viewer)])
-    async def forecast_accuracy(days: int = Query(30, ge=1, le=400)):
+    async def forecast_accuracy(days: int = Query(30, ge=1, le=400), date_from: str | None = Query(None, alias="from"),
+                                date_to: str | None = Query(None, alias="to")):
         """Prognose (Vortag, kurzfristig, Modell) im Vergleich zur gemessenen PV-Erzeugung je Tag."""
-        return await ems.db.read(ems.forecast.accuracy, days)
+        from .forecast import ForecastError
+        try:
+            return await ems.db.read(ems.forecast.accuracy, days, None, date_from, date_to)
+        except ForecastError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/api/pv-modules", dependencies=[Depends(viewer)])
+    async def pv_modules(q: str = Query("", max_length=80)):
+        """Suche in der mitgelieferten Modulliste (Leistung, Wirkungsgrad, Temperaturkoeffizient, NOCT)."""
+        from . import pvmodules
+        return await asyncio.to_thread(pvmodules.search, q)
+
+    @app.get("/api/forecast/day", dependencies=[Depends(viewer)])
+    async def forecast_day(date: str):
+        """Prognose und Messung eines Tages je Stunde."""
+        from .forecast import ForecastError
+        await ems.recorder.save()
+        try:
+            return await ems.db.read(ems.forecast.day, date)
+        except ForecastError as e:
+            raise HTTPException(400, str(e)) from None
 
     @app.post("/api/forecast/geocode", dependencies=[Depends(admin)])
     async def forecast_geocode(body: dict):

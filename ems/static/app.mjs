@@ -208,7 +208,8 @@ function thinSeries(series, width, range) {
   return [out, used];
 }
 
-function LineChart({ series: input, height = 260, unit = "W", range }) {
+function LineChart({ series: input, height = 260, unit = "W", range, onPick }) {
+  const pick = useRef(); pick.current = onPick;       // Klick auf einen Zeitpunkt (nur Maus, am Handy zeigt Antippen die Werte)
   const ref = useRef(), plot = useRef();
   const width = useWidth(ref);
   const small = width > 0 && width < 520;
@@ -240,6 +241,11 @@ function LineChart({ series: input, height = 260, unit = "W", range }) {
     const touch = (e) => { if (e.touches.length !== 1) return; const b = u.over.getBoundingClientRect(), p = e.touches[0];
       u.setCursor({ left: Math.min(b.width, Math.max(0, p.clientX - b.left)), top: Math.min(b.height, Math.max(0, p.clientY - b.top)) }); };
     u.over.addEventListener("touchstart", touch, { passive: true }); u.over.addEventListener("touchmove", touch, { passive: true });
+    if (pick.current && matchMedia("(hover: hover)").matches) {
+      let x0 = null; u.over.style.cursor = "pointer";
+      u.over.addEventListener("mousedown", (e) => { x0 = e.clientX; });
+      u.over.addEventListener("click", (e) => { if (x0 != null && Math.abs(e.clientX - x0) < 4 && u.cursor.idx != null) pick.current?.(ts[u.cursor.idx]); });
+    }
     return () => { plot.current?.destroy(); plot.current = null; };
   }, [series, width, height, range?.[0]]);
   if (!series.length || !series.some(s => s.t.length)) return html`<div class="muted" style="padding:40px 0;text-align:center">Noch keine Daten für diesen Zeitraum.</div>`;
@@ -700,7 +706,7 @@ const SETTINGS = {
   ] },
   forecast: { title: "PV-Prognose", fields: [
     ["enabled", "PV-Prognose aktivieren", "bool", { help: "Open-Meteo, auf Wunsch GeoSphere Austria und Forecast.Solar – stündlich aktualisiert" }],
-    ["efficiency_pct", "Systemwirkungsgrad", "num", { unit: "%", nullable: false, help: "Verluste durch Wechselrichter, Kabel, Verschmutzung; üblich 80–90 %", show: d => d.enabled }],
+    ["efficiency_pct", "Systemwirkungsgrad", "num", { unit: "%", nullable: false, help: "Verluste durch Wechselrichter, Kabel, Verschmutzung; üblich 80–90 %. Nicht der Modulwirkungsgrad – der steht bei der Dachfläche", show: d => d.enabled }],
     ["ac_limit_kw", "Wechselrichter-Leistung gesamt", "num", { unit: "kW", help: "Prognose wird darauf begrenzt; leer = keine Grenze", show: d => d.enabled }],
     ["calibrate", "An gemessener PV-Erzeugung angleichen (letzte 14 Tage)", "bool", { show: d => d.enabled }],
     ["base_load_w", "Grundverbrauch ohne Messdaten", "num", { unit: "W", nullable: false, help: "gilt, bis genug Verbrauchsdaten aufgezeichnet sind; danach zählt der durchschnittliche Verbrauch je Stunde (Werktag/Wochenende)", show: d => d.enabled }],
@@ -792,7 +798,7 @@ const FIELD_INFO = {
   "battery_control.charge_delay_export_w": "Während der Verzögerung lädt der Speicher nur, was über dieser Einspeisung liegt (z. B. 70 % der Anlagenleistung). Leer = Einspeisegrenze des Standorts.",
   "battery_control.tariff": "Mit einem dynamischen Tarif (Börsenpreis je Stunde) oder festen Niedertarifzeiten kann der Speicher in günstigen Stunden aus dem Netz geladen werden.",
   "battery_control.grid_charge_hours": "In den so vielen billigsten Stunden der nächsten 24 h wird aus dem Netz geladen. 0 = nur nach Preisgrenze.",
-  "forecast.efficiency_pct": "Anteil der berechneten Modulleistung, der wirklich am Zähler ankommt – Verluste durch Wechselrichter, Kabel, Temperatur, Verschmutzung. Mit „angleichen“ korrigiert das EMS den Wert zusätzlich anhand der Messung.",
+  "forecast.efficiency_pct": "Anteil der berechneten Modulleistung, der wirklich am Zähler ankommt – Verluste durch Wechselrichter, Kabel, Verschmutzung. Die Erwärmung der Module rechnet das EMS getrennt (Dachfläche → Module). Mit „angleichen“ korrigiert das EMS den Wert zusätzlich anhand der Messung.",
   "forecast.ac_limit_kw": "Die Wechselrichter können nicht mehr abgeben als ihre Nennleistung. Ist die Modulleistung größer (Überdimensionierung), wird die Prognose darauf gekappt.",
   "forecast.calibrate": "Vergleicht die Prognose der letzten 14 Tage mit der gemessenen PV-Erzeugung und korrigiert sie mit einem Faktor – gleicht Verschattung, Ausrichtung und Wetterdienst-Abweichungen aus.",
   "forecast.safety_pct": "Für Planungen (Netzladen, Ladeverzögerung) wird nur dieser Anteil der Prognose angesetzt. 80 % = vorsichtig, damit es auch bei schlechterem Wetter reicht.",
@@ -2819,6 +2825,57 @@ function ForecastSources({ d, setD }) {
       onChange=${e => setD({ ...d, plan_low: e.target.checked })} /><span>Bei unsicherem Wetter vorsichtig planen <span class="muted">– Speicherstrategie rechnet je Stunde mit dem kleineren Wert aus „Anteil der Prognose“ und der unteren Grenze des Unsicherheitsbands (10 % der Modellläufe liegen darunter)</span></span></label>`}`;
 }
 
+// Modulangaben je Dachfläche (Datenblatt). Rechnung wie plane_power in ems/forecast.py – bei Änderungen beide anpassen.
+const MODULE_KEYS = ["module_type", "module_count", "module_wp", "module_eff_pct", "temp_coeff_pct", "noct_c", "module_since", "aging_pct"];
+function planeSun(p, air, eff) {
+  let rise = (p.noct_c ?? 45) - 20;
+  if (p.module_eff_pct) rise *= (1 - p.module_eff_pct / 90) / (1 - 0.2 / 0.9);
+  const cell = air + 1000 / 800 * rise;
+  const years = p.module_since && p.aging_pct ? Math.max(0, (Date.now() - new Date(p.module_since)) / 31557600000) : 0;
+  const kw = p.kwp * Math.max(0.5, 1 - (p.aging_pct || 0) / 100 * years) * Math.max(0.5, 1 + (p.temp_coeff_pct == null ? -0.4 : -Math.abs(p.temp_coeff_pct)) / 100 * (cell - 25)) * (eff ?? 86) / 100;
+  return { cell, kw };
+}
+// Suche in der mitgelieferten Modulliste; Auswahl füllt die Datenblattfelder
+function ModuleSearch({ patch }) {
+  const [q, setQ] = useState("");
+  const [r, setR] = useState(null);
+  useEffect(() => {
+    if (q.trim().length < 2) { setR(null); return; }
+    let off = false;
+    const t = setTimeout(() => api(`/api/pv-modules?q=${encodeURIComponent(q.trim())}`).then(x => { if (!off) setR(x); }).catch(e => { if (!off) toast(e.message, true); }), 250);
+    return () => { off = true; clearTimeout(t); };
+  }, [q]);
+  const take = (m) => { patch({ module_type: `${m.manufacturer} ${m.model}`.slice(0, 80), module_wp: m.wp, module_eff_pct: m.eff_pct, temp_coeff_pct: m.temp_coeff_pct, noct_c: m.noct_c });
+    setQ(""); setR(null); toast("Moduldaten übernommen – Anzahl eintragen und mit dem Datenblatt vergleichen"); };
+  return html`<div style="margin-top:8px"><label class="f"><span>Modul suchen</span><input type="search" aria-label="Modul suchen" autocomplete="off" placeholder="Hersteller, Typ oder Leistung" value=${q} onInput=${e => setQ(e.target.value)} />
+      <span class="help">füllt Leistung, Wirkungsgrad, Temperaturkoeffizient und NOCT aus. Fehlt ein Typ, die Werte vom Datenblatt eintragen.</span></label>
+    ${r && (r.total ? html`<div class="scroll" style="max-height:260px;overflow:auto"><table><thead><tr><th>Modul</th><th class="r">Wp</th><th class="r">Wirkungsgrad</th><th class="r">%/°C</th><th class="r">NOCT</th></tr></thead><tbody>
+      ${r.results.map(m => html`<tr><td><button class="ghost small" style="text-align:left" onClick=${() => take(m)}>${m.manufacturer} <strong>${m.model}</strong></button></td><td class="r">${nf0.format(m.wp)}</td><td class="r">${nf1.format(m.eff_pct)} %</td><td class="r">${nf2.format(m.temp_coeff_pct)}</td><td class="r">${nf1.format(m.noct_c)} °C</td></tr>`)}
+      </tbody></table></div><p class="muted small">${r.total > r.results.length ? `${r.results.length} von ${nf0.format(r.total)} Treffern – Suche verfeinern. ` : ""}Quelle: Modulliste der kalifornischen Energiebehörde CEC, Stand ${r.version}.</p>`
+      : html`<p class="muted small">Kein Modul gefunden. Die Liste stammt aus den USA, manche europäische Typen fehlen.</p>`)}</div>`;
+}
+function PlaneModules({ p, eff, upd, patch }) {
+  const n = (k, label, unit, help, extra = {}) => html`<label class="f"><span>${label}</span><${DecimalInput} aria-label=${label} value=${p[k]} onValue=${v => upd(k, v)} ...${extra} /><span class="help">${unit ? `${unit} – ` : ""}${help}</span></label>`;
+  const known = MODULE_KEYS.some(k => p[k]);
+  const head = [p.module_type, p.module_count && p.module_wp ? `${p.module_count} × ${nf0.format(p.module_wp)} Wp` : null, p.module_eff_pct ? `Wirkungsgrad ${nf1.format(p.module_eff_pct)} %` : null,
+    p.temp_coeff_pct != null ? `${nf2.format(-Math.abs(p.temp_coeff_pct))} %/°C` : null].filter(Boolean).join(" · ");
+  const a = planeSun(p, 25, eff), b = planeSun({ kwp: p.kwp }, 25, eff);
+  return html`<details style="margin-top:8px"><summary class="small"><strong>Module ${p.name}</strong> <span class="muted">${head || (known ? "teilweise eingetragen" : "– Datenblattwerte eintragen (optional)")}</span></summary>
+    <${ModuleSearch} patch=${patch} />
+    <div class="fields" style="margin-top:8px">
+      <label class="f"><span>Hersteller / Typ</span><input aria-label="Modultyp" maxlength="80" value=${p.module_type || ""} onInput=${e => upd("module_type", e.target.value)} /><span class="help">nur zur Anzeige</span></label>
+      ${n("module_count", "Anzahl Module", "", "mit der Modulleistung werden die kWp berechnet", { digits: 0 })}
+      ${n("module_wp", "Leistung je Modul", "Wp", "Pmax bei STC")}
+      ${n("module_eff_pct", "Modulwirkungsgrad", "%", "üblich 19–23")}
+      ${n("temp_coeff_pct", "Temperaturkoeffizient Pmax", "% je °C", "üblich −0,24 bis −0,40; leer = −0,40")}
+      ${n("noct_c", "Zelltemperatur NOCT / NMOT", "°C", "üblich 41–47; leer = 45")}
+      <label class="f"><span>Inbetriebnahme</span><input type="date" aria-label="Inbetriebnahme der Module" value=${p.module_since || ""} onInput=${e => upd("module_since", e.target.value || null)} /><span class="help">nur für die Alterung</span></label>
+      ${n("aging_pct", "Leistungsverlust je Jahr", "%", "üblich 0,3–0,5; leer = ohne Alterung")}
+    </div>
+    ${p.kwp > 0 && html`<p class="small muted">Bei voller Sonne (1000 W/m²) und 25 °C Luft: <strong>${nf2.format(a.kw)} kW</strong>, Zelltemperatur ${nf0.format(a.cell)} °C${Math.abs(a.kw - b.kw) >= 0.005 ? ` (mit typischen Werten ${nf2.format(b.kw)} kW)` : ""}. Der Modulwirkungsgrad ist in den kWp schon enthalten: Bei gleichen kWp bringt ein höherer Wert nur wenig, weil die Module etwas kühler bleiben. Stärker wirkt der Temperaturkoeffizient.</p>`}
+  </details>`;
+}
+
 function ForecastSetup({ d, setD }) {
   const [q, setQ] = useState(d.address || "");
   const [hits, setHits] = useState(null);
@@ -2831,14 +2888,17 @@ function ForecastSetup({ d, setD }) {
   };
   const pick = (h) => { setD({ ...d, address: q, latitude: h.lat, longitude: h.lon }); setHits(null); };
   const planes = d.planes || [];
-  const upd = (i, k, v) => setD({ ...d, planes: planes.map((p, j) => j === i ? { ...p, [k]: v } : p) });
+  const upd = (i, k, v) => patch(i, { [k]: v });
+  const patch = (i, vals) => setD({ ...d, planes: planes.map((p, j) => { if (j !== i) return p; const n = { ...p, ...vals };
+    return n.module_count > 0 && n.module_wp > 0 ? { ...n, kwp: Math.round(n.module_count * n.module_wp) / 1000 } : n; }) });
   const swap = (i) => {
     const p = planes[i];
     const day = prompt(`Modultausch bei „${p.name}“: ab welchem Tag gilt die neue Belegung? (JJJJ-MM-TT)`, isoToday());
     if (!day) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || (p.valid_from && day <= p.valid_from)) { toast("Datum ungültig (JJJJ-MM-TT, nach „gültig ab“)", true); return; }
     const old = { ...p, valid_to: isoAddDays(day, -1) };
-    const neu = { ...p, name: `${p.name} (neu)`, valid_from: day, valid_to: p.valid_to && p.valid_to >= day ? p.valid_to : null };
+    const neu = { ...p, name: `${p.name} (neu)`, valid_from: day, valid_to: p.valid_to && p.valid_to >= day ? p.valid_to : null,
+      ...Object.fromEntries(MODULE_KEYS.map(k => [k, k === "module_type" ? "" : null])) };
     setD({ ...d, planes: [...planes.slice(0, i), old, neu, ...planes.slice(i + 1)] });
     toast("Neue Zeile angelegt – kWp, Neigung und Ausrichtung der neuen Module eintragen und speichern");
   };
@@ -2856,7 +2916,8 @@ function ForecastSetup({ d, setD }) {
     <div class="scroll"><table><thead><tr><th>Bezeichnung</th><th class="r">kWp</th><th class="r">Neigung °</th><th>Ausrichtung</th><th>gültig ab</th><th>gültig bis</th><th></th></tr></thead><tbody>
       ${planes.map((p, i) => html`<tr>
         <td><input aria-label="Bezeichnung" value=${p.name} onInput=${e => upd(i, "name", e.target.value)} /></td>
-        <td class="r"><${DecimalInput} aria-label="kWp" style="width:6em;text-align:right" digits=${2} nullable=${false} value=${p.kwp} onValue=${v => upd(i, "kwp", Math.max(0, v))} /></td>
+        <td class="r"><${DecimalInput} aria-label="kWp" style="width:6em;text-align:right" digits=${2} nullable=${false} value=${p.kwp} disabled=${p.module_count > 0 && p.module_wp > 0}
+          title=${p.module_count > 0 && p.module_wp > 0 ? "aus Anzahl × Modulleistung" : ""} onValue=${v => upd(i, "kwp", Math.max(0, v))} /></td>
         <td class="r"><${DecimalInput} aria-label="Neigung" style="width:5em;text-align:right" nullable=${false} value=${p.tilt} onValue=${v => upd(i, "tilt", Math.max(0, Math.min(90, v)))} /></td>
         <td><select aria-label="Ausrichtung" value=${AZ.some(a => a[0] === p.azimuth) ? p.azimuth : "x"} onChange=${e => e.target.value !== "x" && upd(i, "azimuth", Number(e.target.value))}>
             ${AZ.map(([v, l]) => html`<option value=${v}>${l} (${v}°)</option>`)}${!AZ.some(a => a[0] === p.azimuth) && html`<option value="x">${p.azimuth}°</option>`}</select>
@@ -2866,37 +2927,93 @@ function ForecastSetup({ d, setD }) {
         <td class="r" style="white-space:nowrap"><button class="ghost small" title="Module getauscht: alte Fläche bis zum Vortag, neue Zeile ab dem Tauschdatum" onClick=${() => swap(i)}>Tausch</button>
           <button class="ghost small" title="Fläche löschen" onClick=${() => confirm(`Fläche „${p.name}“ löschen? Für frühere Tage besser „gültig bis“ setzen.`) && setD({ ...d, planes: planes.filter((_, j) => j !== i) })}>✕</button></td></tr>`)}
     </tbody></table></div>
+    ${planes.map((p, i) => html`<${PlaneModules} key=${i} p=${p} eff=${d.efficiency_pct} upd=${(k, v) => upd(i, k, v)} patch=${(v) => patch(i, v)} />`)}
     <div class="row" style="margin:8px 0"><button onClick=${() => setD({ ...d, planes: [...planes, { name: planes.length ? `Fläche ${planes.length + 1}` : "Dach", kwp: 0, tilt: 30, azimuth: 0 }] })}>+ Dachfläche</button>
       <span class="muted small">Ausrichtung: 0° = Süd, −90° = Ost, 90° = West. Ost/West-Dächer als zwei Flächen anlegen. „gültig ab/bis“ leer = unbegrenzt; bei Modultausch „Tausch“ verwenden, damit ältere Tage unverändert bleiben.</span></div>`;
 }
 
 const FC_KIND = { dayahead: "Vortagsprognose", latest: "Kurzfristprognose", model: "Modell mit eingetretenem Wetter" };
+const FC_LINES = [["dayahead", "Vortagsprognose", "--s7", [6, 4]], ["latest", "Kurzfristprognose", "--s3", [1, 3]], ["model", "Modell (echtes Wetter)", "--s4", [2, 4]]];
+const isoDay = (d) => isoLocal(d).slice(0, 10);
+const fcDev = (f, a) => f == null || a == null || a < 0.5 ? null : (f - a) / a * 100;
+const devTxt = (v) => v == null ? "–" : `${v > 0 ? "+" : ""}${nf0.format(v)} %`;
+// Prognose und Messung: letzte 30 Tage, Woche, Monat, Jahr je Tag oder ein Tag je Stunde
 function ForecastAccuracy() {
-  const [a] = usePoll(() => api("/api/forecast/accuracy?days=30"), 3600000);
-  if (!a) return null;
+  const [sel, setSel] = useState({ unit: "last", start: startOf(new Date(), "day") });
+  const [a, setA] = useState(null);
+  const { unit, start } = sel, iso = isoDay(start);
+  const today = startOf(new Date(), unit === "last" ? "day" : unit);
+  useEffect(() => {
+    let off = false; setA(null);
+    const url = unit === "last" ? "/api/forecast/accuracy?days=30" : unit === "day" ? `/api/forecast/day?date=${iso}`
+      : `/api/forecast/accuracy?from=${iso}&to=${isoDay(addUnit(addUnit(start, unit, 1), "day", -1))}`;
+    const load = () => api(url).then(r => { if (!off) setA({ ...r, unit }); }).catch(e => { if (!off) setA(x => x || { unit, error: e.message }); });
+    load(); const t = setInterval(load, unit === "day" ? 300000 : 3600000);
+    return () => { off = true; clearInterval(t); };
+  }, [unit, iso]);
+  const go = (u, s) => setSel({ unit: u, start: s });
+  const openDay = (date) => go("day", startOf(new Date(date + "T00:00"), "day"));
+  const body = !a || a.unit !== unit ? html`<p class="muted">Lade …</p>` : a.error ? html`<div class="alert warn">${a.error}</div>`
+    : unit === "day" ? html`<${ForecastDay} a=${a} />` : html`<${ForecastDays} a=${a} unit=${unit} openDay=${openDay} openMonth=${(m) => go("month", new Date(m + "-01T00:00"))} />`;
+  return html`<div class="card" style="margin-top:16px"><h2>Prognose und Messung</h2>
+    <div class="row" style="margin-bottom:12px">
+      <div class="seg" role="group" aria-label="Zeitraum">${[["last", "30 Tage"], ...Object.entries(RANGE_LABEL)].map(([u, l]) => html`<button class=${u === unit ? "on" : ""}
+        onClick=${() => go(u, unit === "last" ? startOf(new Date(), u === "last" ? "day" : u) : startOf(start, u === "last" ? "day" : u))}>${l}</button>`)}</div>
+      ${unit !== "last" && html`<button class="ghost" aria-label="zurück" onClick=${() => go(unit, addUnit(start, unit, -1))}>‹</button>
+        <strong style="min-width:150px;text-align:center">${rangeTitle(unit, start)}</strong>
+        <button class="ghost" aria-label="vor" disabled=${start >= today} onClick=${() => go(unit, addUnit(start, unit, 1))}>›</button>
+        <input type="date" style="width:auto" aria-label="Datum wählen" max=${isoDay(new Date())} value=${iso} onChange=${e => e.target.value && go(unit, startOf(new Date(e.target.value + "T00:00"), unit))} />`}
+    </div>${body}</div>`;
+}
+
+function ForecastDay({ a }) {
+  const rows = a.hours, k = a.kwh, t = rows.map(h => h.t + 1800);
+  if (rows.every(h => h.actual_wh == null && h.dayahead_wh == null && h.latest_wh == null && h.model_wh == null))
+    return html`<p class="muted small">Für diesen Tag gibt es weder Prognose noch Messung.</p>`;
+  const now = Date.now() / 1000, isToday = a.date === isoDay(new Date());
+  const series = [{ key: "pv", label: "Gemessen", t, v: rows.map(h => h.actual_wh == null || h.t + 3600 > now ? null : h.actual_wh) },
+    ...FC_LINES.map(([id, label, c, dash]) => ({ key: id, label, color: cssVar(c), dash, t, v: rows.map(h => h[`${id}_wh`]) }))].filter(s => s.v.some(x => x != null));
+  const kw = (v) => v == null ? "–" : nf2.format(v / 1000);
+  const shown = rows.filter(h => ["actual", "dayahead", "latest", "model"].some(x => h[`${x}_wh`] > 0));
+  return html`<div class="tiles">
+      <div class="tile"><div class="label">Gemessen${isToday ? " bisher" : ""}</div><div class="value">${k.actual == null ? "–" : `${nf1.format(k.actual)} kWh`}</div></div>
+      ${FC_LINES.map(([id, label]) => html`<div class="tile"><div class="label">${label}</div><div class="value">${k[id] == null ? "–" : `${nf1.format(k[id])} kWh`}</div>
+        <div class="sub">${isToday ? "ganzer Tag" : k[id] == null ? "nicht festgehalten" : `${devTxt(fcDev(k[id], k.actual))} zur Messung`}</div></div>`)}</div>
+    <${LineChart} series=${series} height=${260} range=${[rows[0].t * 1000, (rows[rows.length - 1].t + 3600) * 1000]} />
+    <p class="muted small">Mittlere Leistung je Stunde.${isToday ? " Die laufende Stunde erscheint, sobald sie vorbei ist." : ""}</p>
+    ${shown.length > 0 && html`<details><summary class="muted small">Werte je Stunde (kWh)</summary><div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Stunde</th><th class="r">Gemessen</th><th class="r">Vortag</th><th class="r">Kurzfristig</th><th class="r">Modell</th><th class="r" title="Gemessen minus Vortagsprognose">Unterschied zum Vortag</th></tr></thead><tbody>
+      ${shown.map(h => html`<tr><td>${new Date(h.t * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</td><td class="r">${kw(h.actual_wh)}</td><td class="r">${kw(h.dayahead_wh)}</td><td class="r">${kw(h.latest_wh)}</td><td class="r">${kw(h.model_wh)}</td>
+        <td class="r">${h.actual_wh == null || h.dayahead_wh == null || h.t + 3600 > now ? "–" : `${h.actual_wh > h.dayahead_wh ? "+" : ""}${nf2.format((h.actual_wh - h.dayahead_wh) / 1000)}`}</td></tr>`)}
+    </tbody></table></div></details>`}`;
+}
+
+function ForecastDays({ a, unit, openDay, openMonth }) {
   const sign = (v) => v == null ? "–" : `${v > 0 ? "+" : ""}${nf1.format(v)} %`;
-  const t = a.days.map(d => +new Date(d.date + "T12:00") / 1000);
-  const series = a.days.length ? [
-    { key: "pv", label: "Gemessen", t, v: a.days.map(d => d.actual_kwh) },
-    { key: "dayahead", label: "Vortagsprognose", color: cssVar("--s7"), dash: [6, 4], span: true, t, v: a.days.map(d => d.dayahead_kwh) },
-    { key: "model", label: "Modell (eingetretenes Wetter)", color: cssVar("--s4"), dash: [2, 4], span: true, t, v: a.days.map(d => d.model_kwh) },
-  ] : [];
+  const pick = useCallback((ts) => openDay(isoDay(new Date(ts * 1000))), []);
+  const series = useMemo(() => { const t = a.days.map(d => +new Date(d.date + "T12:00") / 1000);
+    return a.days.length ? [{ key: "pv", label: "Gemessen", t, v: a.days.map(d => d.actual_kwh) },
+      ...FC_LINES.filter(([id]) => id !== "latest").map(([id, label, c, dash]) => ({ key: id, label, color: cssVar(c), dash, span: true, t, v: a.days.map(d => d[`${id}_kwh`]) }))] : []; }, [a]);
+  if (!a.days.length) return html`<p class="muted small">Für diesen Zeitraum ist keine Prognose festgehalten. Das EMS speichert sie jede Stunde, sobald die PV-Prognose eingeschaltet ist, und vergleicht sie mit der gemessenen Erzeugung (nur abgeschlossene Tage).</p>`;
   const kinds = Object.entries(a.summary || {}).filter(([, v]) => v);
-  return html`<h3 style="margin-top:16px">Prognose im Vergleich zur Messung (30 Tage)</h3>
-    ${!a.days.length ? html`<p class="muted small">Das EMS hält jede Stunde die Prognose fest und vergleicht sie mit der gemessenen PV-Erzeugung. Nach den ersten Tagen erscheinen hier Kennzahlen.</p>` : html`
-    ${a.hint && html`<div class="alert small">${a.hint}</div>`}
-    ${kinds.length > 0 && html`<div class="scroll"><table><thead><tr><th>Prognose</th><th class="r">Tage</th><th class="r">Tendenz</th><th class="r">Ø Abweichung je Tag</th><th class="r">Tage innerhalb ±20 %</th></tr></thead><tbody>
-      ${kinds.map(([k, v]) => html`<tr><td>${FC_KIND[k]}</td><td class="r">${v.days}</td><td class="r" title="Summe Prognose gegenüber Summe gemessen">${sign(v.bias_pct)}</td><td class="r">${nf1.format(v.mean_abs_pct)} %</td><td class="r">${v.within20_pct} %</td></tr>`)}
-    </tbody></table></div>`}
-    ${Object.keys(a.sources || {}).length > 1 && html`<div class="scroll"><table><thead><tr><th>Quelle (kalibriert)</th><th class="r">Tage</th><th class="r">Tendenz</th><th class="r">Ø Abweichung je Tag</th><th class="r">Tage innerhalb ±20 %</th></tr></thead><tbody>
-      ${Object.entries(a.sources).sort((x, y) => x[1].mean_abs_pct - y[1].mean_abs_pct).map(([k, v]) => html`<tr><td>${v.name}</td><td class="r">${v.days}</td><td class="r">${sign(v.bias_pct)}</td><td class="r">${nf1.format(v.mean_abs_pct)} %</td><td class="r">${v.within20_pct} %</td></tr>`)}
-    </tbody></table></div>`}
-    <${LineChart} series=${series} unit="kWh" height=${200} />
-    <details><summary class="muted small">Werte je Tag (kWh)</summary><div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Tag</th><th class="r">Gemessen</th><th class="r">Vortag</th><th class="r">Abw.</th><th class="r">Kurzfristig</th><th class="r">Abw.</th><th class="r">Modell</th><th class="r">Abw.</th></tr></thead><tbody>
-      ${[...a.days].reverse().map(d => html`<tr><td>${fmtDate(d.date)}</td><td class="r">${nf1.format(d.actual_kwh)}</td>
-        ${["dayahead", "latest", "model"].map(k => html`<td class="r">${d[k + "_kwh"] == null ? "–" : nf1.format(d[k + "_kwh"])}</td><td class="r muted">${d[k + "_dev_pct"] == null ? "–" : `${d[k + "_dev_pct"] > 0 ? "+" : ""}${nf0.format(d[k + "_dev_pct"])} %`}</td>`)}</tr>`)}
+  // Jahr: Monatssummen; je Prognoseart zählen nur Tage, für die auch eine Prognose festgehalten ist
+  const months = unit === "year" ? Object.values(a.days.reduce((m, d) => { const x = m[d.date.slice(0, 7)] ||= { m: d.date.slice(0, 7), n: 0, act: 0, f: {}, fa: {} }; x.n++; x.act += d.actual_kwh;
+    FC_LINES.forEach(([id]) => { if (d[`${id}_kwh`] != null) { x.f[id] = (x.f[id] || 0) + d[`${id}_kwh`]; x.fa[id] = (x.fa[id] || 0) + d.actual_kwh; } }); return m; }, {})) : null;
+  const table = (name, rows) => html`<div class="scroll"><table><thead><tr><th>${name}</th><th class="r">Tage</th><th class="r">Tendenz</th><th class="r">Ø Abweichung je Tag</th><th class="r">Tage innerhalb ±20 %</th></tr></thead><tbody>
+      ${rows.map(([l, v]) => html`<tr><td>${l}</td><td class="r">${v.days}</td><td class="r" title="Summe Prognose gegenüber Summe gemessen">${sign(v.bias_pct)}</td><td class="r">${nf1.format(v.mean_abs_pct)} %</td><td class="r">${v.within20_pct} %</td></tr>`)}</tbody></table></div>`;
+  const head = html`<th class="r">Gemessen</th><th class="r">Vortag</th><th class="r">Abw.</th><th class="r">Kurzfristig</th><th class="r">Abw.</th><th class="r">Modell</th><th class="r">Abw.</th>`;
+  return html`${a.hint && html`<div class="alert small">${a.hint}</div>`}
+    <${LineChart} series=${series} unit="kWh" height=${260} onPick=${pick} />
+    <p class="muted small">Prognose und Messung je Stunde: unten in „Werte je Tag“ den Tag wählen, am Computer auch per Klick ins Diagramm.</p>
+    ${kinds.length > 0 && table("Prognose", kinds.map(([k, v]) => [FC_KIND[k], v]))}
+    ${Object.keys(a.sources || {}).length > 1 && table("Quelle (kalibriert)", Object.values(a.sources).sort((x, y) => x.mean_abs_pct - y.mean_abs_pct).map(v => [v.name, v]))}
+    ${months && html`<div class="scroll" style="margin-top:8px"><table style="white-space:nowrap"><thead><tr><th>Monat</th><th class="r">Tage</th>${head}</tr></thead><tbody>
+      ${months.map(x => html`<tr><td><button class="ghost small" onClick=${() => openMonth(x.m)}>${new Date(x.m + "-01T00:00").toLocaleDateString("de-DE", { month: "long" })}</button></td><td class="r">${x.n}</td><td class="r">${nf0.format(x.act)}</td>
+        ${FC_LINES.map(([id]) => html`<td class="r">${x.f[id] == null ? "–" : nf0.format(x.f[id])}</td><td class="r muted">${devTxt(fcDev(x.f[id], x.fa[id]))}</td>`)}</tr>`)}</tbody></table></div>`}
+    <details open=${unit === "week"}><summary class="muted small">Werte je Tag (kWh)</summary><div class="scroll"><table style="white-space:nowrap"><thead><tr><th>Tag</th>${head}</tr></thead><tbody>
+      ${[...a.days].reverse().map(d => html`<tr><td><button class="ghost small" title="Stundenverlauf anzeigen" onClick=${() => openDay(d.date)}>${fmtDate(d.date)}</button></td><td class="r">${nf1.format(d.actual_kwh)}</td>
+        ${FC_LINES.map(([k]) => html`<td class="r">${d[k + "_kwh"] == null ? "–" : nf1.format(d[k + "_kwh"])}</td><td class="r muted">${devTxt(d[k + "_dev_pct"])}</td>`)}</tr>`)}
     </tbody></table></div></details>
-    <p class="muted small">Gemessen wird die PV-Erzeugung aller im EMS eingebundenen Erzeuger. Fehlen Wechselrichter oder wurde wegen der Einspeisegrenze abgeregelt, liegt die Messung unter der Prognose – das „Modell mit eingetretenem Wetter“ macht solche Fehler sichtbar, unabhängig von der Wettervorhersage.</p>`}`;
+    <p class="muted small">Gemessen wird die PV-Erzeugung aller im EMS eingebundenen Erzeuger. Fehlen Wechselrichter oder wurde wegen der Einspeisegrenze abgeregelt, liegt die Messung unter der Prognose. Das „Modell mit eingetretenem Wetter“ macht solche Fehler sichtbar, unabhängig von der Wettervorhersage.</p>`;
 }
 
 function ForecastCard({ admin }) {
@@ -2934,7 +3051,6 @@ function ForecastCard({ admin }) {
     ${c && html`<p class="small" style="margin-top:8px"><strong>Auswirkung auf die Regelung:</strong>
       ${c.capacity_missing ? html` <span class="muted">Speicherkapazität fehlt – bitte beim Speicher (Geräte → Bearbeiten) die Kapazität eintragen.</span>` : html`
       Netzladen bis ${pct(c.grid_charge_target_soc)} · Bedarf bis zum nächsten Überschuss ${kWh(p?.bridge_need)}${c.delay ? " · Laden wird verzögert" : ""}`}</p>`}
-    <${ForecastAccuracy} />
     <div class="row" style="margin-top:8px">${admin && html`<button disabled=${busy} onClick=${refresh}>${busy ? "Lade …" : "Jetzt aktualisieren"}</button>`}
       <span class="muted small">${f.fetched ? `Stand ${new Date(f.fetched * 1000).toLocaleString("de-DE")} · ` : ""}${f.attribution}</span></div></div>`;
 }
@@ -3088,8 +3204,8 @@ function ControlForecast() {
   const [recalc, setRecalc] = useState(null);
   return html`<h1>Prognose</h1><${ControlTabs} active="control-forecast" />
     ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`}
-      afterSave=${(a, b) => { const sig = (x) => JSON.stringify([x.planes, x.efficiency_pct, x.ac_limit_kw]); if (sig(a) !== sig(b)) setRecalc({ changed: true }); }}>
-      <button class="ghost" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>`}
+      afterSave=${(a, b) => { const sig = (x) => JSON.stringify([(x.planes || []).map(p => ({ ...p, module_type: "" })), x.efficiency_pct, x.ac_limit_kw]); if (sig(a) !== sig(b)) setRecalc({ changed: true }); }}>
+      <button class="ghost" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>${s.forecast.enabled && html`<${ForecastAccuracy} />`}`}
     ${recalc && html`<${ForecastRecalcDialog} changed=${recalc.changed} onClose=${() => setRecalc(null)} />`}`;
 }
 // aktuelle Strompreise (Wirtschaftlichkeit → Strompreise & Tarife)

@@ -273,11 +273,34 @@ class PvPlane(BaseModel):
     # Gültigkeit (JJJJ-MM-TT, jeweils einschließlich; leer = unbegrenzt), z. B. bei Modultausch
     valid_from: str | None = None
     valid_to: str | None = None
+    # Angaben zu den Modulen laut Datenblatt (alle optional; leer = typische Werte)
+    module_type: str = Field(default="", max_length=80)                         # Hersteller/Typ, nur zur Anzeige
+    module_count: int | None = Field(default=None, ge=1, le=100000)
+    module_wp: float | None = Field(default=None, gt=0, le=2000)                # mit Anzahl: kWp wird berechnet
+    module_eff_pct: float | None = Field(default=None, ge=3, le=40)             # Modulwirkungsgrad
+    temp_coeff_pct: float | None = Field(default=None, ge=-1, le=0)             # Pmax je °C
+    noct_c: float | None = Field(default=None, ge=30, le=70)                    # Zelltemperatur NOCT/NMOT
+    module_since: str | None = None                                             # Inbetriebnahme (für die Alterung)
+    aging_pct: float | None = Field(default=None, ge=0, le=5)                   # Leistungsverlust je Jahr
 
-    @field_validator("valid_from", "valid_to")
+    @field_validator("valid_from", "valid_to", "module_since")
     @classmethod
     def _valid_date(cls, v):
         return None if v in (None, "") else _iso(v)
+
+    @field_validator("temp_coeff_pct", mode="before")
+    @classmethod
+    def _negative(cls, v):
+        try:
+            return None if v in (None, "") else -abs(float(v))       # „0,35“ ist wie „−0,35“ gemeint
+        except (TypeError, ValueError):
+            return v
+
+    @model_validator(mode="after")
+    def _kwp_from_modules(self):
+        if self.module_count and self.module_wp:
+            self.kwp = round(self.module_count * self.module_wp / 1000, 3)
+        return self
 
     @model_validator(mode="after")
     def _valid_range(self):

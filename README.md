@@ -1033,10 +1033,16 @@ geneigte Fläche und Temperatur, CC BY 4.0, ohne Schlüssel).
 
 **Plausibilität:** Jede Stunde hält das EMS die Prognose fest – als Vortagsprognose (Stand am Vorabend),
 Kurzfristprognose (Stand vor Beginn der Stunde) und Modell mit dem eingetretenen Wetter – und vergleicht sie mit der
-gemessenen PV-Erzeugung. Die Prognose-Karte zeigt für die letzten 30 Tage Tendenz (zu hoch/zu niedrig), mittlere
-Abweichung und den Anteil der Tage innerhalb ±20 %, dazu ein Tagesdiagramm und die Werte je Tag. Weicht auch das Modell
+gemessenen PV-Erzeugung. „Prognose und Messung“ zeigt für die letzten 30 Tage, Woche, Monat oder Jahr Tendenz (zu hoch/zu niedrig), mittlere
+Abweichung und den Anteil der Tage innerhalb ±20 %, dazu ein Diagramm und die Werte je Tag; ein Klick auf einen Tag zeigt ihn je Stunde. Weicht auch das Modell
 deutlich ab, liegt es an der Anlagenbeschreibung, an nicht eingebundenen Erzeugern oder an Abregelung – nicht am Wetter.
-API: `GET /api/forecast/accuracy?days=30`.
+Die Werte bleiben fünf Jahre gespeichert, Wetter und Einzelquellen 400 Tage.
+API: `GET /api/forecast/accuracy?days=30` oder `?from=…&to=…`, `GET /api/forecast/day?date=…`.
+
+**Module:** Je Dachfläche lassen sich Datenblattwerte eintragen (Anzahl × Wp = kWp, Wirkungsgrad, Temperaturkoeffizient,
+NOCT, Inbetriebnahme und Leistungsverlust je Jahr); leer = typische Werte. Die Modulsuche füllt sie aus einer mitgelieferten
+Liste (`ems/data/pv_modules.json.gz`, Quelle CEC/SAM, neu erzeugen mit `python -m ems.pvmodules "CEC Modules.csv"`).
+API: `GET /api/pv-modules?q=…`.
 
 **Änderungen an den Dachflächen:** Jede Fläche kann „gültig ab“ und „gültig bis“ haben (leer = unbegrenzt). Bei einem
 Modultausch legt „Tausch“ eine neue Zeile ab dem Tauschdatum an und begrenzt die alte bis zum Vortag; die Prognose

@@ -346,13 +346,48 @@ Logik steuert (Kapitel 6.1).
 |---|---|---|
 | Adresse und Dachflächen | – | kWp, Neigung, Ausrichtung (0° = Süd, −90° = Ost, 90° = West), auf Wunsch mit „gültig ab/bis“ |
 | Quellen | Standardauswahl | mehrere Wettermodelle, GeoSphere Austria, Forecast.Solar. Genauere Quellen zählen mehr |
-| Systemwirkungsgrad | 86 % | Verluste durch Wechselrichter, Kabel, Schmutz |
+| Module je Dachfläche | typische Werte | Datenblattwerte der Module, siehe unten |
+| Systemwirkungsgrad | 86 % | Verluste durch Wechselrichter, Kabel, Schmutz. Nicht der Modulwirkungsgrad |
 | Wechselrichter-Leistung gesamt | leer | begrenzt die Prognose |
 | An gemessener PV-Erzeugung angleichen | ein | Vergleich mit den letzten 14 Tagen |
 | Grundverbrauch ohne Messdaten | 400 W | bis genug Verbrauchsdaten da sind |
 | Mit diesem Anteil der Prognose planen | 80 % | unter 100 % = vorsichtig |
 | Netzladen an Prognose anpassen | ein | hält Platz für Sonnenstrom frei |
 | Laden an sonnigen Tagen verzögern | aus | weniger Abregelung zu Mittag, Reserve 30 % |
+
+**Module eintragen.** Unter der Tabelle der Dachflächen lässt sich je Fläche „Module“ aufklappen. „Modul suchen“ durchsucht eine mitgelieferte
+Liste mit über 21.000 Typen (Quelle: kalifornische Energiebehörde CEC) und füllt die Felder aus. Europäische Typen fehlen
+teilweise, dann die Werte vom Datenblatt eintragen. Alle Felder sind freiwillig.
+
+| Feld | Leer bedeutet | Wirkung auf die Prognose |
+|---|---|---|
+| Anzahl Module und Leistung je Modul | kWp von Hand | kWp = Anzahl × Leistung |
+| Modulwirkungsgrad | 20 % | gering: er steckt schon in den kWp, bessere Module bleiben nur etwas kühler |
+| Temperaturkoeffizient Pmax | −0,40 % je °C | an heißen Tagen am wichtigsten |
+| Zelltemperatur NOCT / NMOT | 45 °C | je niedriger, desto weniger Verlust durch Wärme |
+| Inbetriebnahme und Leistungsverlust je Jahr | keine Alterung | senkt die kWp jedes Jahr um diesen Anteil |
+
+So rechnet das EMS je Stunde und Fläche:
+
+- Zelltemperatur = Lufttemperatur + Einstrahlung ÷ 800 × (NOCT − 20)
+- Leistung = kWp × Einstrahlung ÷ 1000 × Systemwirkungsgrad × (1 + Temperaturkoeffizient × (Zelltemperatur − 25))
+
+Beispiel: 10 kWp, volle Sonne (1000 W/m²), 25 °C Luft, NOCT 45 °C. Die Zellen haben 56 °C. Mit −0,40 % je °C ergeben sich
+7,5 kW, mit −0,29 % je °C 7,8 kW.
+
+**Prognose und Messung vergleichen.** Die Karte „Prognose und Messung“ zeigt die letzten 30 Tage, eine Woche, einen Monat oder
+ein Jahr. Der Verlauf je Stunde öffnet sich, wenn in „Werte je Tag“ ein Tag gewählt wird, am Computer auch per Klick ins Diagramm.
+
+| Linie | Bedeutung |
+|---|---|
+| Gemessen | PV-Erzeugung aller eingebundenen Erzeuger |
+| Vortagsprognose | was das EMS am Vorabend erwartet hat |
+| Kurzfristprognose | letzter Stand vor Beginn der Stunde |
+| Modell | Rechnung mit dem Wetter, das wirklich eingetreten ist |
+
+Weicht nur die Vortagsprognose ab, lag es am Wetter. Weicht auch das Modell ab, stimmt die Beschreibung der Dachflächen nicht,
+ein Wechselrichter fehlt im EMS oder die Anlage wurde abgeregelt. Verglichen wird ab dem Tag, an dem die Prognose eingeschaltet
+wurde. Die Werte bleiben fünf Jahre gespeichert.
 
 ### 5.8 Netzbetreiber
 
