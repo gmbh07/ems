@@ -1112,6 +1112,10 @@ und erst aus, wenn im Betrieb weniger als 80 % davon übrig sind – frühestens
 Regeln:
 - Ein Gerät kann von **einem** Ausgangsbaustein gesteuert werden. Es nimmt dann nicht mehr an der automatischen
   Überschussverteilung teil (keine Doppelregelung); wird der Baustein gelöscht, gibt das EMS die Vorgabe frei.
+- **Lastgrenzen gelten auch für die Logik:** Lastmanagement (W oder A je Phase am Zähler) und Bezugsgrenze drosseln oder
+  schalten logikgesteuerte Geräte nach ihrer Priorität ab; danach gilt eine Sperrzeit. Der Grund steht am Baustein.
+- **Neustart:** Schaltzustände, Zählerstände, „heute erledigt“ und die Tage des Legionellenschutzes bleiben erhalten
+  (Zähler werden einmal je Minute gesichert). Laufende Verzögerungen und Mittelwerte beginnen neu.
 - Geschrieben wird nur, wenn beim Gerät **Regelung freigegeben** ist (neue Geräte sind „nur lesen“).
 - Die Logik läuft in jedem Regelzyklus; Live-Werte und Hinweise (z. B. „Mindestlaufzeit noch 120 s“) stehen an
   jedem Baustein. Rückkopplungen sind erlaubt und verwenden den Wert des vorigen Zyklus.

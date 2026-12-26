@@ -34,6 +34,15 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("ems.logic")
 META_KEY = "logic"
+STATE_KEY = "logic_state"
+SAVE_S = 60.0                    # Zählerstände höchstens so oft sichern …
+SAVE_MIN_S = 10.0                # … Schaltzustände schon nach dieser Zeit
+# Was je Baustein einen Neustart übersteht. Laufende Verzögerungen und Mittelwerte beginnen neu.
+KEEP = {"threshold": ("on",), "setreset": ("on",), "toggle": ("on", "prev"), "minonoff": ("on", "since"),
+        "runtime": ("day", "today", "total"), "counter": ("day", "today", "total"), "limit": ("last",),
+        "surplus": ("on", "since"), "stages": ("idx",), "appliance": ("day", "started", "done"),
+        "legionella": ("last_ok", "request"), "out_notify": ("prev",)}
+MONO = ("since", "started")      # monotone Zeitpunkte: beim Sichern in Uhrzeit umrechnen
 
 # --------------------------------------------------------------------------------------------- Katalog
 # Typ → Gruppe, Name, Eingänge [(name, Bezeichnung, Art b=bool/n=Zahl, Standardquelle)], Einstellungen
@@ -244,7 +253,56 @@ class LogicEngine:
         self.targets: dict[str, tuple[str, dict | None]] = {}
         self._last = None
         self.released: set[str] = set()
+        self._saved: dict = {}
+        self._saved_at = -1e9
         self.load()
+        self._load_state()
+
+    # ------------------------------------------------------------------ Zustand über Neustarts
+    def _state_data(self, now: float) -> dict:
+        shift = time.time() - now
+        out = {}
+        for b in self.blocks:
+            st = self.state.get(b["id"]) or {}
+            keep = {k: st[k] + shift if k in MONO else st[k] for k in KEEP.get(b["type"], ()) if st.get(k) is not None}
+            if keep:
+                out[b["id"]] = {"type": b["type"], **keep}
+        return out
+
+    def save_state(self, now: float | None = None, force: bool = False) -> None:
+        """Zustände sichern: Schaltzustände bald nach einer Änderung, laufende Zählerstände einmal je Minute."""
+        now = time.monotonic() if now is None else now
+        age = now - self._saved_at
+        if not force and age < SAVE_MIN_S:
+            return
+        data = self._state_data(now)
+
+        def switching(d):
+            return {i: {k: round(v) if k in MONO else v for k, v in s.items() if k not in ("today", "total")}
+                    for i, s in d.items()}
+        if not force and age < SAVE_S and switching(data) == switching(self._saved):
+            return
+        if data != self._saved:
+            self.app.db.set_meta(STATE_KEY, json.dumps({"ts": time.time(), "blocks": data}))
+        self._saved, self._saved_at = data, now
+
+    def _load_state(self) -> None:
+        try:
+            raw = json.loads(self.app.db.get_meta(STATE_KEY) or "{}")
+            blocks, ts = dict(raw.get("blocks") or {}), float(raw.get("ts") or 0)
+        except (ValueError, TypeError, AttributeError):
+            return
+        wall, now = time.time(), time.monotonic()
+        for b in self.blocks:
+            s = blocks.get(b["id"])
+            if not isinstance(s, dict) or s.get("type") != b["type"]:
+                continue
+            st = {k: s[k] for k in KEEP.get(b["type"], ()) if s.get(k) is not None}
+            if "since" in st:
+                st["since"] = now - max(0.0, wall - st["since"])
+            if "started" in st:                         # Programm: Restlaufzeit gilt, die Pause zählt nicht mit
+                st["started"] = now - max(0.0, ts - st["started"])
+            self.state[b["id"]] = st
 
     # ------------------------------------------------------------------ Konfiguration
     def load(self) -> None:
@@ -344,6 +402,10 @@ class LogicEngine:
     def save(self, data: dict) -> dict:
         cfg = self.validate(data)
         old_devices = set(self.controlled)
+        types = {b["id"]: b["type"] for b in self.blocks}
+        for b in cfg["blocks"]:                        # gleiche Kennung, anderer Baustein: nichts übernehmen
+            if types.get(b["id"], b["type"]) != b["type"]:
+                self.state.pop(b["id"], None)
         self.app.db.set_meta(META_KEY, json.dumps(cfg))
         self.enabled, self.blocks = cfg["enabled"], cfg["blocks"]
         self._index()
@@ -486,6 +548,7 @@ class LogicEngine:
                 self.values[f"blk:{b['id']}.{k}"] = v
             self.notes[b["id"]] = note
         self.targets = targets
+        self.save_state(now)
         return targets
 
     def _step(self, b, st, ins, now, dt, devs, targets) -> tuple[dict, str]:
@@ -533,6 +596,8 @@ class LogicEngine:
             st["on"] = cur
             return {"out": cur}, ""
         if t == "toggle":
+            if B.get("in") is None:                     # z. B. nach dem Start: Wert noch nicht gelesen
+                return {"out": st.get("on", False)}, "Wert fehlt – Zustand gehalten"
             a = bool(B.get("in"))
             if a and not st.get("prev"):
                 st["on"] = not st.get("on", False)
@@ -703,7 +768,7 @@ class LogicEngine:
                                  for m in range(1 << len(steps))})
             else:
                 combos = [(sum(steps[:k]), (1 << k) - 1) for k in range(len(steps) + 1)]
-            cur = st.get("idx", 0)
+            cur = min(st.get("idx", 0), len(combos) - 1)
             power_now = combos[cur][0] if cur < len(combos) else 0
             want = 0
             if x is not None:
@@ -760,6 +825,8 @@ class LogicEngine:
             temp = N.get("temp")
             wall = time.time()
             last = st.get("last_ok", wall)                # beim ersten Start: ab jetzt zählen
+            if last > wall + 86400:                       # Uhr stand beim Sichern falsch
+                last = st["last_ok"] = wall
             st.setdefault("last_ok", last)
             if temp is not None and temp >= (p.get("target_c") or 60):
                 st["hot_since"] = _first(st, "hot_since", wall)
@@ -817,6 +884,8 @@ class LogicEngine:
             targets[d.id] = cmd
             return {}, note
         if t == "out_notify":
+            if B.get("in") is None:
+                return {}, "Eingang fehlt"
             a = bool(B.get("in"))
             if a and not st.get("prev"):
                 lvl = p.get("level") or "info"

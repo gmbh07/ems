@@ -252,3 +252,134 @@ async def test_mode_can_be_taken_over_from_logic_and_back(app):
         assert (await put({"mode": "logic"})).status_code == 200 and app.logic.controlled == {"sh": "o"}
         app.logic.save({"blocks": []})
         assert dev()["logic"] is None and (await put({"mode": "logic"})).status_code == 400
+
+
+# ---------------------------------------------------------------- Lastmanagement für logikgesteuerte Geräte
+def _keep(d):
+    """Der Test-Treiber liefert die gesetzten Werte beim Lesen wieder."""
+    async def read():
+        return dict(d.vals)
+    d.vals = dict(d.state.values)
+    d.driver.read = read
+    return d
+
+
+def _switched(app, *devs, on=True):
+    app.devices.extend(_keep(d) for d in devs)
+    blocks = [{"id": "m", "type": "manualswitch", "params": {"on": on}}]
+    blocks += [{"id": f"o{d.id}", "type": "out_switch", "inputs": {"in": "blk:m"}, "params": {"device": d.id}} for d in devs]
+    app.logic.save({"blocks": blocks})
+
+
+def _meter(power, limit, role="grid"):
+    d = Device(DeviceConfig(id="g", name="Zähler", driver="x", host="h", kind="meter",
+                            meter={"role": role, "limit_w": limit}), FakeDriver("meter", []))
+    d.state.online = True
+    d.state.values = {"power": power}
+    return _keep(d)
+
+
+async def test_load_management_covers_logic_devices(app):
+    sh, wb, hz = fake_dev("shelly", "switch"), fake_dev("wb", "wallbox"), fake_dev("hz", "heater")
+    sh.cfg.switch.power_w, wb.state.values["status"] = 2000, 2
+    m = _meter(4000, 10000)
+    app.devices.append(m)
+    _switched(app, sh, wb, hz)
+    await app.ctrl.cycle()          # 4000 + 2000 + 4140 + 3000 > 10 kW: Schalter (niedrigste Priorität) zuerst, dann Heizstab
+    assert sh.driver.writes == [("switch", {"on": False})]
+    assert hz.driver.writes[-1][1]["watts"] == 1860
+    assert wb.driver.writes[-1][1]["enabled"] is True
+    assert "Zähler" in app.logic.notes["oshelly"] and "Lastabschaltung" in sh.flex["note"]
+    assert not app.ctrl.flex.plans                  # weiter nicht in der Überschussverteilung
+    m.vals["power"] = 0                     # wieder Platz: Schalter bleibt für die Mindestpause aus
+    await app.ctrl.cycle()
+    assert sh.driver.writes[-1] == ("switch", {"on": False}) and "Sperrzeit" in app.logic.notes["oshelly"]
+    app.ctrl.flex_ctl.st("shelly").shed_until = 0
+    await app.ctrl.cycle()
+    assert sh.driver.writes[-1] == ("switch", {"on": True})
+    assert hz.driver.writes[-1][1]["watts"] == 3000
+
+
+async def test_load_management_respects_protected_switch_and_missing_input(app):
+    prot, ohne = fake_dev("prot", "switch"), fake_dev("ohne", "switch")
+    prot.cfg.switch.sheddable = False
+    ohne.state.values = {"enabled": 1, "power": 1500}
+    app.devices.append(_meter(9000, 8000))
+    _switched(app, prot, ohne)
+    cfg = app.logic.config()
+    cfg["blocks"][2]["inputs"] = {}                 # kein Eingang: Gerät bleibt, wird bei Überlast aber abgeschaltet
+    app.logic.save(cfg)
+    await app.ctrl.cycle()
+    assert prot.driver.writes == [("switch", {"on": True})]
+    assert ohne.driver.writes == [("switch", {"on": False})]
+
+
+async def test_import_limit_covers_logic_devices(app):
+    from ems.control.flex import FlexController
+    from ems.config import SiteConfig
+    hz = fake_dev("hz", "heater")
+    r = FlexController().compute([hz], {"grid_power": 3000}, SiteConfig(control_point_w=0), now=0, exclude={"hz"},
+                                 import_limit_w=5000, logic=lambda res: {"hz": ("power", {"watts": 3000, "stage": 0})})
+    assert not r.plans and r.logic_plans[0].params["watts"] == 2000 and r.logic_plans[0].shed
+
+
+def test_staged_heater_is_really_reduced():
+    from ems.control.flex import FlexController, Plan
+    hz = fake_dev("hz", "heater")
+    hz.cfg.heater.stages_w = [1000, 1000, 1000]
+    p = Plan(hz, "power", {"watts": 3000, "stage": 3}, 3000, 3000, 3)
+    FlexController()._shed([p], 500, "Test", 0)
+    assert p.params == {"watts": 2000, "stage": 2} and p.planned_w == 2000
+
+
+# ---------------------------------------------------------------- Zustand über Neustarts
+def test_state_survives_restart(app):
+    from ems.logic import LogicEngine
+    blocks = [
+        {"id": "sr", "type": "setreset", "inputs": {"set": "site:s"}},
+        {"id": "tg", "type": "toggle", "inputs": {"in": "site:t"}},
+        {"id": "rt", "type": "runtime", "inputs": {"in": 1}},
+        {"id": "ct", "type": "counter", "inputs": {"in": 1000}},
+        {"id": "ap", "type": "appliance", "inputs": {"surplus": 5000},
+         "params": {"start_delay_s": 0, "run_min": 60, "latest": "23:59"}},
+        {"id": "le", "type": "legionella", "inputs": {"temp": 40}, "params": {"start": "00:00"}},
+        {"id": "nt", "type": "out_notify", "inputs": {"in": "site:s"}, "params": {"text": "Probe"}},
+    ]
+    import time
+    t0 = time.monotonic()
+    run(app, blocks, [(t0 - 1800, {"site:s": 1, "site:t": 1}), (t0, {"site:s": 1, "site:t": 1})])
+    app.logic.state["le"]["last_ok"] -= 8 * 86400
+    app.logic.save_state(t0, force=True)
+
+    new = app.logic = LogicEngine(app)
+    app._snap = {}                                    # erster Zyklus: Geräte noch nicht gelesen
+    new.evaluate(now=t0 + 5)
+    app._snap = {"site:s": 0, "site:t": 1}            # Eingang steht noch an: kein neuer Impuls
+    new.evaluate(now=t0 + 10)
+    v = new.values
+    assert v["blk:sr.out"] is True and v["blk:tg.out"] is True
+    assert v["blk:rt.total_h"] == pytest.approx(0.5, abs=0.01) and v["blk:ct.total"] == pytest.approx(0.5, abs=0.01)
+    assert v["blk:ap.out"] is True and "läuft noch" in new.notes["ap"] and "60" not in new.notes["ap"]
+    assert v["blk:le.out"] is True and v["blk:le.days"] == pytest.approx(8, abs=0.1)
+    app._snap = {"site:s": 1, "site:t": 1}
+    new.save({"blocks": [{"id": "sr", "type": "runtime", "inputs": {"in": 0}}]})     # Kennung neu vergeben
+    new.evaluate(now=t0 + 20)
+    assert new.values["blk:sr.total_h"] == 0
+
+
+def test_state_is_written_sparingly(app, monkeypatch):
+    calls = []
+    orig = app.db.set_meta
+    monkeypatch.setattr(app.db, "set_meta", lambda k, v: (calls.append(k), orig(k, v)))
+    run(app, [{"id": "ct", "type": "counter", "inputs": {"in": 1000}},
+              {"id": "sr", "type": "setreset", "inputs": {"set": "site:s"}}],
+        [(i * 2, {"site:s": int(i >= 40)}) for i in range(60)])
+    assert calls.count("logic_state") == 3            # Start, nach 60 s, Umschalten bei 80 s
+
+
+def test_damaged_state_is_ignored(app):
+    from ems.logic import LogicEngine
+    app.logic.save({"blocks": [{"id": "sr", "type": "setreset"}]})
+    for bad in ("kaputt", "[]", '{"blocks": {"sr": 5}}', '{"blocks": 7}'):
+        app.db.set_meta("logic_state", bad)
+        assert LogicEngine(app).state.get("sr") is None

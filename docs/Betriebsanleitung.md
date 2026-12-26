@@ -39,8 +39,8 @@ und regelt sie gemeinsam. Es zeichnet alle Werte auf und rechnet daraus Kosten, 
 6. Geschrieben wird nur, was sich geändert hat, und nur an Geräte mit freigegebener Regelung.
 
 **Vorrang, wenn sich Vorgaben widersprechen:** Zuoberst stehen die Vorgaben des Netzbetreibers und die Abschaltung im
-Inselbetrieb. Steuert ein Logik-Baustein ein Gerät, gilt danach nur dieser. Alle anderen Verbraucher folgen dem Lastmanagement und
-der Überschussverteilung nach Priorität.
+Inselbetrieb. Danach kommen die Lastgrenzen der Zähler und die Bezugsgrenze, dann ein Logik-Baustein für das Gerät und zuletzt die
+Überschussverteilung nach Priorität.
 
 **Vorzeichen im ganzen Programm**
 
@@ -337,7 +337,8 @@ sind dieselben wie in Kapitel 4.
 
 **Lastmanagement:** Am Zähler eine Grenze in W oder A je Phase eintragen und beim Verbraucher unter „Hängt hinter Zähler“ den
 Zähler wählen. Bei Überlast wird zuerst die niedrigste Priorität gedrosselt: Wallbox bis zum Mindeststrom, dann aus. Heizstäbe
-gehen herunter, abschaltbare Schalter aus. Von der Logik gesteuerte Geräte sind davon ausgenommen (Kapitel 6.1).
+gehen herunter, abschaltbare Schalter aus. Das gilt auch für Geräte, die die
+Logik steuert (Kapitel 6.1).
 
 ### 5.7 Prognose
 
@@ -416,13 +417,21 @@ Messwert  →  Baustein(e)  →  Ausgang (Gerät, Meldung oder Wert)
 - Fehlt ein Messwert, halten Schwellwert und Überschuss-Schalter ihren Zustand, und Ausgänge schreiben nichts.
 - Jeder Baustein zeigt seinen aktuellen Wert und oft einen Hinweis, z. B. „Mindestlaufzeit noch 120 s“.
 
-> **Achtung, kein Lastmanagement:** Geräte mit Logik-Ausgang werden bei Überlast **nicht** gedrosselt. Auch die Lastgrenzen am Zähler
-> und die Bezugsgrenze berücksichtigen sie nicht. Verbraucher, die eine Zuleitung überlasten könnten, besser über die
-> automatische Verteilung regeln oder den Netzbezug in der Regel selbst mit abfragen.
+**Lastmanagement:** Die Lastgrenzen am Zähler und die Bezugsgrenze gelten auch für Geräte mit Logik-Ausgang. Bei Überlast drosselt oder
+schaltet das EMS sie nach ihrer Priorität ab, auch wenn der Baustein „ein“ sagt. Der Grund steht beim Ausgangsbaustein. Nach dem
+Abschalten gilt eine Sperrzeit: beim Schalter die Mindest-Ausschaltzeit, bei der Wallbox die Startverzögerung, bei der Wärmepumpe
+die Mindestdauer je Zustand. Schalter ohne „Darf bei Überlast abgeschaltet werden“ bleiben ein.
 
-> **Nach einem Neustart oder Update des EMS** beginnen alle Bausteine mit Gedächtnis von vorn: Speicher, Stromstoß, Laufzeit- und
-> Energiezähler, laufende Verzögerungen, „heute erledigt“ beim Verbraucherstart und die Tage beim Legionellenschutz.
-> Handwert, Handschalter und Automatik/Hand bleiben erhalten.
+**Neustart und Update:** Diese Zustände bleiben erhalten:
+
+- Speicher (Setzen/Rücksetzen), Stromstoß, Schwellwert, Überschuss-Schalter, Stufenschaltung und Mindestlaufzeit
+- Laufzeitzähler und Energiezähler
+- Verbraucherstart: „heute erledigt“ und die Restlaufzeit
+- Legionellenschutz: Tage seit dem letzten Aufheizen
+- Handwert, Handschalter und Automatik/Hand
+
+Laufende Verzögerungen, Impulse, Taktgeber, Mittelwerte und der PI-Regler beginnen neu. Bei einem Stromausfall des EMS kann bei
+Zählern bis zu eine Minute fehlen. Um einen Zähler auf null zu setzen, den Baustein löschen und neu anlegen.
 
 ### 6.2 Messwerte als Eingang
 
@@ -662,7 +671,7 @@ Startet einmal am Tag bei Überschuss und läuft die eingestellte Zeit durch, au
 | Überschuss mindestens (s) | 120 | |
 | Tage | alle | |
 
-Ausgänge: „läuft“ und „heute erledigt“. Startet das EMS nach dem spätesten Start neu, läuft das Programm an diesem Tag noch einmal.
+Ausgänge: „läuft“ und „heute erledigt“.
 
 #### Legionellenschutz
 Fordert das Aufheizen an, wenn das Wasser zu lange nicht heiß genug war. Hat die PV es schon geschafft, zählt das mit.
@@ -674,8 +683,7 @@ Fordert das Aufheizen an, wenn das Wasser zu lange nicht heiß genug war. Hat di
 | halten (min) | 30 | so lange muss die Temperatur gehalten werden |
 | Start ab | 13:00 | früheste Uhrzeit |
 
-> Die Tage zählen ab dem letzten EMS-Start neu. Bei häufigen Neustarts kann das Aufheizen deshalb später kommen. Der Baustein
-> ersetzt nicht den Legionellenschutz der Heizungsanlage.
+> Beim ersten Einschalten zählen die Tage ab diesem Zeitpunkt. Der Baustein ersetzt nicht den Legionellenschutz der Heizungsanlage.
 
 ### 6.7 Ausgänge
 

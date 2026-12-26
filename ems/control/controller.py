@@ -224,17 +224,28 @@ class Controller:
         if bc0.tariff != "none":
             self.tariff.maybe_refresh(bc0.tariff, bc0.tariff_manual, self.cfg.site.timezone)
         logic = self.logic if self.logic is not None and self.logic.enabled else None
+        logic_targets: dict = {}
+
+        def run_logic(res: FlexResult) -> dict:
+            self.flex = res                             # Überschuss dieses Zyklus als Eingang der Bausteine
+            try:
+                logic_targets.update(self.logic.evaluate())
+            except Exception:
+                log.exception("Fehler in der Logik")
+            return logic_targets
+
         self.flex = self.flex_ctl.compute(self.flow_devices, {**self.site, "grid_power": self._grid()}, self.cfg.site, self._curtailed(),
                                           battery_headroom_w=self._batt_charge_reserve,
                                           exclude=set(logic.controlled) if logic else None,
                                           import_limit_w=flex_limit, ev_no_discharge=self.cfg.peak.enabled,
-                                          battery_discharge_w=self._discharge_headroom())
-        logic_targets: dict = {}
-        if self.logic is not None:
-            try:
-                logic_targets = self.logic.evaluate()
-            except Exception:
-                log.exception("Fehler in der Logik")
+                                          battery_discharge_w=self._discharge_headroom(),
+                                          logic=run_logic if self.logic is not None else None)
+        shed_logic = set()
+        for p in self.flex.logic_plans:                 # Lastmanagement hat eine Vorgabe der Logik zurückgenommen
+            if p.shed:
+                shed_logic.add(p.device.id)
+                logic_targets[p.device.id] = (p.control, p.params)
+                self.logic.notes[logic.controlled[p.device.id]] = p.note
         if self.island and self.cfg.site.island_shed_loads:
             self._block_loads(logic_targets, "Inselbetrieb: abgeschaltet", lambda d: d.kind in ("wallbox", "heater"))
         self._grid_block(logic_targets)
@@ -267,7 +278,7 @@ class Controller:
         for dev_id, (control, params) in logic_targets.items():
             d = by_id.get(dev_id)
             if d is not None and d.state.online:
-                jobs.append(d.apply(control, params, 50.0, urgent=ev_cap))
+                jobs.append(d.apply(control, params, 50.0, urgent=ev_cap or dev_id in shed_logic))
         if self.logic is not None:
             for dev_id in self.logic.pop_released():
                 d = by_id.get(dev_id)

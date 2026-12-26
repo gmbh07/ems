@@ -317,6 +317,7 @@ class EmsApp:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self.modbus_server.stop()
+        self.logic.save_state(force=True)
         self.recorder.flush(series=True)
         for d in self.devices:
             await d.close()

@@ -16,7 +16,8 @@ Schalter: off | on | pv (einschalten bei Überschuss) | manual (EMS schaltet nur
 
 Lastmanagement: Jeder Zähler (Netzanschluss oder Unterverteilung) kann eine Grenze in W und/oder
 A je Phase haben. Würde sie überschritten, werden Verbraucher in diesem Bereich nach Priorität
-(niedrigste zuerst) gedrosselt bzw. abgeschaltet (Lastabschaltung).
+(niedrigste zuerst) gedrosselt bzw. abgeschaltet (Lastabschaltung). Das gilt auch für Geräte, die die Logik steuert:
+Sie nehmen nicht an der Überschussverteilung teil, ihre Vorgaben laufen aber durch dieselben Grenzen.
 """
 from __future__ import annotations
 
@@ -90,6 +91,7 @@ class _ShareRound:
 @dataclass
 class FlexResult:
     plans: list[Plan] = field(default_factory=list)
+    logic_plans: list[Plan] = field(default_factory=list)   # von der Logik gesteuerte Geräte (nur Lastgrenzen)
     delta_w: float = 0.0           # erwartete Änderung der Netzleistung
     reserve_w: float = 0.0         # zusätzlicher Bedarf, den Verbraucher bei mehr PV aufnehmen könnten
     block_battery_discharge: bool = False
@@ -139,9 +141,11 @@ class FlexController:
     def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
                 now: float | None = None, battery_headroom_w: float = 0.0,
                 exclude: set | None = None, import_limit_w: float | None = None, ev_no_discharge: bool = False,
-                battery_discharge_w: float = 0.0) -> FlexResult:
+                battery_discharge_w: float = 0.0, logic=None) -> FlexResult:
         """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus).
-        exclude: Geräte, die die Logik steuert – sie nehmen an der Überschussverteilung nicht teil."""
+        exclude: Geräte, die die Logik steuert – sie nehmen an der Überschussverteilung nicht teil.
+        logic: f(FlexResult) → Vorgaben der Logik {geräte-id: (befehl, parameter)}; wird nach der Überschussverteilung
+        aufgerufen. Lastmanagement und Bezugsgrenze gelten auch für diese Geräte (Ergebnis in logic_plans)."""
         now = time.monotonic() if now is None else now
         res = FlexResult()
         res.battery_first = self._update_phase(site.get("battery_soc"), site_cfg)
@@ -185,10 +189,6 @@ class FlexController:
                 surplus -= max(0.0, getattr(site_cfg, "surplus_offset_w", 0.0) or 0.0)
         res.surplus_w = surplus
         self._surplus = surplus
-        if not flex:
-            res.limits = self._load_management([], devices, now)
-            return res
-
         flex.sort(key=lambda d: -self._priority(d))
         # 1. Pflichtanteile (Sofort-Laden, Mindeststrom, "Ein")
         mandatory = {d.id: self._mandatory(d) for d in flex}
@@ -224,19 +224,27 @@ class FlexController:
                 remaining -= used
             res.plans.append(plan)
 
-        # 3. Lastmanagement (Grenzen je Zähler)
-        res.limits = self._load_management(res.plans, devices, now)
+        # 3. Lastmanagement (Grenzen je Zähler), auch für die von der Logik gesteuerten Geräte
+        if logic is not None:
+            res.logic_plans = self._logic_plans(logic(res), devices, exclude or set(), now)
+        plans = res.plans + res.logic_plans
+        res.limits = self._load_management(plans, devices, now)
         # Bezugsgrenze (Peak Shaving, Viertelstunde): was der Speicher nicht abdecken kann, bei den Verbrauchern
         # mit der niedrigsten Priorität einsparen
         if import_limit_w is not None and grid is not None:
-            delta = sum(p.planned_w - p.current_w for p in res.plans)
+            delta = sum(p.planned_w - p.current_w for p in plans)
             if ev_no_discharge and (soc is None or soc < site_cfg.buffer_soc) and any(
-                    p.device.kind == "wallbox" and p.planned_w > 0 for p in res.plans):
+                    p.device.kind == "wallbox" and p.planned_w > 0 for p in plans):
                 # der Speicher hilft dem Elektroauto nicht: nur das Laden des Speichers lässt sich zurücknehmen
                 battery_discharge_w = min(battery_discharge_w, max(0.0, site.get("battery_power") or 0.0))
             excess = grid + delta - max(0.0, battery_discharge_w) - import_limit_w
             if excess > 0:
-                self._shed(res.plans, excess, "Bezugsgrenze", now)
+                self._shed(plans, excess, "Bezugsgrenze", now)
+        for p in res.logic_plans:       # nach dem Abschalten eine Sperrzeit, damit nichts im Sekundentakt schaltet
+            if (p.shed and p.planned_w <= 0 and p.control in ("charge", "sg_ready")
+                    and now >= self.st(p.device.id).shed_until):
+                self.st(p.device.id).shed_until = now + (
+                    self._lp(p.device).enable_delay_s if p.control == "charge" else p.device.cfg.heatpump.min_state_s)
 
         for p in res.plans:
             p.device.flex = {"mode": self._mode(p.device), "planned_w": round(p.planned_w),
@@ -250,6 +258,53 @@ class FlexController:
                 if soc is None or soc < site_cfg.buffer_soc:
                     res.block_battery_discharge = True
         return res
+
+    def _logic_plans(self, targets: dict, devices: list[Device], controlled: set, now: float) -> list[Plan]:
+        """Vorgaben der Logik als Pläne für das Lastmanagement. Ohne Vorgabe (Eingang fehlt) bleibt das Gerät, wie es
+        ist, darf bei Überlast aber ebenfalls zurückgenommen werden."""
+        out = []
+        for d in devices:
+            if (d.id not in controlled or d.kind not in FLEX_KINDS or not d.state.online or not d.cfg.control.active
+                    or not d.can(CONTROL_OF[d.kind])):
+                continue
+            control, cur, s = CONTROL_OF[d.kind], d.load_power, self.st(d.id)
+            cmd = targets.get(d.id)
+            params = dict(cmd[1]) if cmd and cmd[1] is not None else None
+            planned, min_w = cur, 0.0
+            if params is None:
+                sp = d.setpoint(control).params
+                if control == "charge":
+                    params = dict(sp or {"enabled": True, "amps": self._lp(d).max_current, "phases": 0})
+                elif control == "power":
+                    params = dict(sp or {"watts": round(cur), "stage": 0})
+                elif control == "sg_ready":
+                    params = dict(sp or {"state": 2})
+            elif control == "charge":
+                lp = self._lp(d)
+                ph = params.get("phases") or self._phases(d)
+                planned = params["amps"] * lp.voltage * ph if params["enabled"] and self._connected(d) else 0.0
+            elif control == "power":
+                planned = float(params["watts"])
+            elif control == "switch":
+                measured = d.v("enabled") and d.v("power") is not None
+                planned = 0.0 if not params["on"] else cur if measured else d.cfg.switch.power_w
+            else:
+                planned = max(cur, d.cfg.heatpump.power_w) if params["state"] >= 3 else cur
+            if control == "charge" and planned > 0:
+                lp = self._lp(d)
+                min_w = min(planned, lp.min_current * lp.voltage * (params.get("phases") or self._phases(d)))
+            p = Plan(d, control, params, planned, cur, self._priority(d), "", min_w)
+            on = cmd is not None and (params.get("enabled") or params.get("on") or (params.get("state") or 0) >= 3)
+            if on and now < s.shed_until:
+                if control == "switch":
+                    p.params, p.planned_w = {"on": False}, 0.0
+                elif control == "charge":
+                    p.params, p.planned_w = {**params, "enabled": False}, 0.0
+                else:
+                    p.params, p.planned_w = {"state": 2}, 0.0
+                p.shed, p.note, p.min_w = True, "Lastabschaltung (Sperrzeit)", 0.0
+            out.append(p)
+        return out
 
     # ------------------------------------------------------------------ Hilfen
     def _lp(self, d: Device):
@@ -687,7 +742,12 @@ class FlexController:
                 p.params = {**p.params, "amps": min(p.params["amps"], amps)}
                 p.planned_w = p.params["amps"] * lp.voltage * ph
         elif p.control == "power":
-            p.params = {**p.params, "watts": round(max(0.0, watts)), "stage": 0 if watts <= 0 else p.params.get("stage", 0)}
+            stage = p.params.get("stage", 0)
+            if stage and d.cfg.heater.stages_w:         # Relais-Stufen: höchste Stufe, die noch erlaubt ist
+                while stage and sum(d.cfg.heater.stages_w[:stage]) > watts + 1e-6:
+                    stage -= 1
+                watts = sum(d.cfg.heater.stages_w[:stage])
+            p.params = {**p.params, "watts": round(max(0.0, watts)), "stage": 0 if watts <= 0 else stage}
             p.planned_w = max(0.0, watts)
         elif p.control == "switch":
             if watts < p.planned_w:
