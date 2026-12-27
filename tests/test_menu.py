@@ -18,3 +18,15 @@ async def test_menu_order_per_user(client):  # noqa: F811
     assert await state() == ["history"]
     assert (await client.put("/api/auth/menu-order", json={"order": []}, headers=H)).status_code == 200
     assert await state() == []
+
+
+async def test_design_per_user(client):  # noqa: F811
+    async def state():
+        return (await client.get("/api/auth/state")).json()["design"]
+
+    assert await state() == "neu"
+    assert (await client.put("/api/auth/design", json={"design": "bunt"}, headers=H)).status_code == 422
+    assert (await client.put("/api/auth/design", json={"design": "klassisch"}, headers=H)).status_code == 200
+    assert await state() == "klassisch"
+    assert (await client.put("/api/auth/design", json={"design": "neu"}, headers=H)).status_code == 200
+    assert await state() == "neu"

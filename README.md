@@ -516,7 +516,12 @@ Geräte erscheint ein Hinweis auf die fehlenden Angaben. Eigene Profile: `requir
 Beim Ersetzen fehlen die Werte des alten Geräts im Energiefluss, bis das neue aufgenommen ist (z. B. Netzzähler).
 Bestehende Geräte, die Demo-Geräte und Geräte aus einer `config.yaml` beim ersten Start behalten ihre Einstellung.
 
-**Energiefluss in der Übersicht:** Sternansicht mit den Gruppen PV, Netz, Speicher, Wallboxen, Heizung und
+**Übersicht (neue Ansicht):** Einlinienschema mit Kupferschiene – oben PV, Netz und Speicher, unten die Verbraucher mit ihrer
+Betriebsart. Leitungsbreite = Leistung, Pfeil = Richtung, Klick auf ein Symbol zeigt Geräte und Messwerte. Darunter Grenzen und
+Autarkie sowie das Tagesbild mit Erzeugung, Prognose und Verbrauch. Unten im Menü wechselt jeder Benutzer zur **klassischen Ansicht**
+und zurück (`PUT /api/auth/design {design: neu|klassisch}`). Der Stand vor dem Umbau liegt im Branch `design-klassisch`.
+
+**Energiefluss der klassischen Ansicht:** Sternansicht mit den Gruppen PV, Netz, Speicher, Wallboxen, Heizung und
 Verbraucher. Die Punkte auf der Linie laufen in Flussrichtung, bei mehr Leistung schneller. Grüner Ring: Erzeugung,
 Einspeisung, Laden; oranger Ring: Verbrauch, Netzbezug, Entladen; grau: Ruhe. Ein doppelter Kreis steht für mehrere Geräte.
 - **Klick auf eine Gruppe** zeigt ihre Geräte einzeln mit Leistung (z. B. jeden Wechselrichter), **Klick auf ein
@@ -1053,7 +1058,7 @@ gespeicherten Wetter je Ausrichtung; fehlt es, lädt das EMS archivierte Wetterp
 (historical-forecast-api.open-meteo.com, ab 2022). Ohne diese Bestätigung werden ältere Werte nie verändert.
 Auch später möglich über „Rückwirkend neu berechnen …“. API: `POST /api/forecast/recalculate {from, to}`.
 
-Übersicht: Kachel „PV-Prognose“ und gestrichelte Prognoselinie im Diagramm „Leistung heute“.
+Übersicht: Prognose im Tagesbild (klassische Ansicht: Kachel „PV-Prognose“ und gestrichelte Linie in „Leistung heute“).
 API: `GET /api/forecast` (Prognose, Plan und Wirkung auf die Regelung), `POST /api/forecast/refresh`.
 
 ### Hinweise bestätigen und Meldungsarchiv
@@ -1074,6 +1079,7 @@ laufend neu. Ohne HTTPS gibt es weder Push-Mitteilungen noch einen Start ohne Ve
 
 ### Seitenmenü
 
+In der neuen Ansicht hat das Menü sechs Hauptpunkte; Verlauf liegt unter Energie, Alarme bis System unter „Mehr“.
 Unterpunkte sind eingeklappt; offen ist nur die Gruppe der aktuellen Seite. Der Pfeil neben einem Menüpunkt klappt
 seine Unterpunkte auf und zu, ohne die Seite zu wechseln. Mit **Menü sortieren** (unten im Menü) lässt sich die
 Reihenfolge der Menüpunkte und der Unterpunkte innerhalb ihrer Gruppe ändern – je Benutzer gespeichert, auf allen

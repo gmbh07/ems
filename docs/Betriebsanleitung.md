@@ -54,11 +54,29 @@ Inselbetrieb. Danach kommen die Lastgrenzen der Zähler und die Bezugsgrenze, da
 
 ## 2. Bedienung
 
+### Übersicht lesen
+
+Die Übersicht ist ein Schaltplan. Oben stehen PV, Netz und Speicher, unten die Verbraucher, dazwischen die Kupferschiene.
+
+- Je breiter die Leitung, desto mehr Leistung. Der Pfeil zeigt, wohin der Strom fließt. Eine gestrichelte Linie heißt: kein Stromfluss.
+- Unter Wallbox, Heizstab, Wärmepumpe und Schalter liegt gleich die Betriebsart zum Umschalten. Haben nicht alle Geräte nebeneinander
+  Platz, sind sie im Bild zu Gruppen zusammengefasst und die Bedienung steht darunter.
+- Ein Klick auf ein Symbol zeigt die Geräte dahinter und ihre Messwerte.
+- Die Balken darunter zeigen, wie nah die Anlage an ihren Grenzen ist. Rot heißt: Grenze überschritten.
+- Im Tagesbild steht über der Linie die Erzeugung (gelb, blass die Prognose), darunter der Verbrauch (blau), beide im selben Maßstab.
+  Mit Maus oder Finger lassen sich die Werte zu jeder Uhrzeit ablesen.
+
+**Klassische Ansicht:** Unten im Menü schaltet jeder Benutzer für sich zwischen der neuen und der klassischen Ansicht um. Dabei
+ändern sich nur Aussehen und Menü, keine Einstellungen und keine Daten.
+
 ### Menü
+
+In der neuen Ansicht liegt *Verlauf* unter **Energie**. Alarme, Ereignisse, Benutzer, API und System liegen mit ihren Unterpunkten
+unter **Mehr**. In der klassischen Ansicht sind es eigene Hauptpunkte.
 
 | Menüpunkt | Wofür |
 |---|---|
-| **Übersicht** | Energiefluss, aktuelle Leistung, Kacheln, Tagesdiagramm |
+| **Übersicht** | Energiefluss, Bedienung der Verbraucher, Grenzen, Tagesbild |
 | **Energie** | kWh und Beträge je Tag, Woche, Monat, Jahr. Dazu *Vergleich & Analyse* und *Datenimport* |
 | **Wirtschaftlichkeit** | Amortisation, Investitionen, Tarife, Vergütung, Gemeinschaften, Kostenstellen, Netzentgelte, Belege |
 | **Verlauf** | Kurven beliebiger Messwerte |

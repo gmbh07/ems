@@ -111,6 +111,10 @@ class ApiKeyIn(BaseModel):
     name: str = Field(max_length=200)
 
 
+class DesignIn(BaseModel):
+    design: Literal["neu", "klassisch"]
+
+
 class MenuOrderIn(BaseModel):
     order: list[Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")]] = Field(max_length=200)
 
@@ -284,7 +288,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "demo": ems.cfg.system.demo, "version": __version__,
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
-                if user and user.get("via") == "cookie" else []}
+                if user and user.get("via") == "cookie" else [],
+                "design": (db.get_meta(f"ui_design:{user['id']}") if user and user.get("via") == "cookie" else None) or "neu"}
 
     @app.post("/api/auth/setup")
     def auth_setup(body: UserIn, request: Request, response: Response):
@@ -336,6 +341,14 @@ def create_app(ems: EmsApp) -> FastAPI:
         db.set_meta(f"menu_order:{user['id']}", json.dumps(list(dict.fromkeys(body.order))))
         return {"ok": True}
 
+    @app.put("/api/auth/design")
+    def ui_design(body: DesignIn, user=Depends(viewer)):
+        """Ansicht des angemeldeten Benutzers: neu (Stromschiene) oder klassisch."""
+        if user.get("via") != "cookie":
+            raise HTTPException(400, "Nur für angemeldete Benutzer")
+        db.set_meta(f"ui_design:{user['id']}", body.design)
+        return {"ok": True}
+
     # ------------------------------------------------------------------ Benutzer
     @app.get("/api/users", dependencies=[Depends(admin)])
     def users():
@@ -362,7 +375,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             auth.delete_user(uid)
         except ValueError as exc:
             raise _err(exc)
-        db.execute("DELETE FROM meta WHERE key=?", (f"menu_order:{uid}",))
+        db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"menu_order:{uid}", f"ui_design:{uid}"))
         return {"ok": True}
 
     # ------------------------------------------------------------------ Status

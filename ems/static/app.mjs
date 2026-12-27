@@ -98,9 +98,21 @@ const fmtMetric = (k, v, unit, kind) => {
 };
 // Farben folgen dem Objekt, nie der Reihenfolge
 const COLOR = { grid: "--s1", grid_import: "--s1", pv: "--s2", pv_direct: "--s2", battery: "--s3", battery_charge: "--s3", battery_discharge: "--batt-out", grid_export: "--s4", home: "--s5", ev: "--s6", heater: "--s7", soc: "--s3" };
+// Neue Ansicht: Sonne gelb, Haus blau, Netz beerenrot (Bezug kräftig, Einspeisung hell); auch bei Farbsehschwäche unterscheidbar
+const COLOR_NEU = { ...COLOR, grid: "--net", grid_import: "--net", grid_export: "--net-out", pv: "--s4", pv_direct: "--s4", home: "--s1" };
+// Ansicht des Benutzers: "neu" (Stromschiene) oder "klassisch"; im Browser gemerkt, damit die Anmeldeseite passt
+let uiDesign = "neu";
+const setDesign = (d) => {
+  uiDesign = d === "klassisch" ? d : "neu"; document.documentElement.dataset.design = uiDesign;
+  try { localStorage.setItem("ems-design", JSON.stringify(uiDesign)); } catch { /* privat */ }
+  const c = uiDesign === "neu" ? ["#dfe2e0", "#22272a"] : ["#f6f7f9", "#0b0b0b"];
+  document.querySelectorAll("meta[name=theme-color]").forEach((m, i) => { m.content = c[i]; });
+};
+try { setDesign(JSON.parse(localStorage.getItem("ems-design"))); } catch { setDesign("neu"); }
+const stdColor = (k) => (uiDesign === "neu" ? COLOR_NEU : COLOR)[k];
 // Eigene Farben (System → Farben) haben Vorrang vor den Standardfarben
 let colorOverrides = {};
-const color = (k, i = 0) => colorOverrides[k] || cssVar(COLOR[k] || `--s${(i % 8) + 1}`);
+const color = (k, i = 0) => colorOverrides[k] || cssVar(stdColor(k) || `--s${(i % 8) + 1}`);
 const COLOR_POINTS = [
   ["pv", "PV-Erzeugung"], ["pv_direct", "PV direkt verbraucht (Energie-Säulen)"], ["home", "Hausverbrauch"],
   ["grid", "Netz (Leistung)"], ["grid_import", "Netzbezug"], ["grid_export", "Einspeisung"],
@@ -428,6 +440,15 @@ function FlowDots({ x1, y1, x2, y2, speed, color: c, still }) {
     <path ref=${dots} d=${`M${x1},${y1} L${x2},${y2}`} stroke=${`url(#${id})`} stroke-dasharray=${`0 ${gap}`} /></g>`;
 }
 
+// Messwerte eines Geräts (Energiefluss und Stromschiene)
+function FlowDevice({ sel }) {
+  const detail = Object.entries(sel.dev.values).filter(([k, v]) => v != null && METRIC[k]);
+  return html`<div class="flow-detail"><div class="row" style="justify-content:space-between"><strong>${sel.dev.name}</strong><span class="badge"><i class=${`dot ${sel.dev.online ? "good" : "bad"}`}></i>${KIND[sel.dev.kind] || sel.dev.kind}</span></div>
+      <div class="muted small">${[sel.dev.model?.startsWith(sel.dev.vendor) ? sel.dev.model : `${sel.dev.vendor || ""} ${sel.dev.model || ""}`.trim(), sel.note, sel.dev.flex?.note].filter(Boolean).join(" · ")}</div>
+      ${detail.length ? html`<dl class="flow-vals">${detail.map(([k, v]) => html`<div><dt>${METRIC[k]}</dt><dd>${fmtMetric(k, v, undefined, sel.dev.kind)}</dd></div>`)}</dl>` : html`<p class="muted small">${sel.dev.error || "Keine Messwerte"}</p>`}
+      <a class="small" href="#/devices">Zum Gerät</a></div>`;
+}
+
 function Flow({ site, devices = [] }) {
   const [reduced, setReduced] = useState(calm.matches), [forced, setForced] = useState(() => lsGet(FLOW_MOTION_KEY, false) === true);
   useEffect(() => { const f = () => setReduced(calm.matches); f(); calm.addEventListener("change", f); return () => calm.removeEventListener("change", f); }, []);
@@ -454,7 +475,6 @@ function Flow({ site, devices = [] }) {
   const cut = (t, n = 20) => t.length > n ? `${t.slice(0, n - 1)}…` : t;
   const imp = Math.max(0, site.grid_power || 0), exp = Math.max(0, -(site.grid_power || 0));
   const share = [home > 50 && site.grid_power != null && ["Autarkie jetzt", Math.max(0, 100 - 100 * imp / home)], site.pv_power > 50 && site.grid_power != null && ["Eigenverbrauch jetzt", Math.max(0, 100 - 100 * exp / site.pv_power)]].filter(Boolean);
-  const detail = sel && Object.entries(sel.dev.values).filter(([k, v]) => v != null && METRIC[k]);
   return html`<div class="flow">
     <div class="flow-nav" role="navigation" aria-label="Energiefluss-Ebene">${grp && html`<button class="ghost small" onClick=${() => setPath([])}>‹ Zurück</button>`}
       <strong>${mid.name}</strong><span>${W(mid.v)}${mid.soc != null ? ` · ${pct(mid.soc)}` : ""}</span>${!grp && html`<span class="muted small" style="margin-left:auto">Kreis anklicken: Geräte einzeln</span>`}</div>
@@ -477,10 +497,7 @@ function Flow({ site, devices = [] }) {
       <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : "var(--text)")}</svg>
       <span class="fn">${n.name}${n.note ? html`<span class="muted small"> ${n.note}</span>` : ""}<span class="bar"><i style=${`width:${100 * Math.abs(n.v || 0) / max}%;background:${ring(n)}`}></i></span></span>
       <b>${n.offline ? "offline" : W(n.v == null ? null : Math.abs(n.v))}</b></button>`)}</div>`}
-    ${sel && html`<div class="flow-detail"><div class="row" style="justify-content:space-between"><strong>${sel.dev.name}</strong><span class="badge"><i class=${`dot ${sel.dev.online ? "good" : "bad"}`}></i>${KIND[sel.dev.kind] || sel.dev.kind}</span></div>
-      <div class="muted small">${[sel.dev.model?.startsWith(sel.dev.vendor) ? sel.dev.model : `${sel.dev.vendor || ""} ${sel.dev.model || ""}`.trim(), sel.note, sel.dev.flex?.note].filter(Boolean).join(" · ")}</div>
-      ${detail.length ? html`<dl class="flow-vals">${detail.map(([k, v]) => html`<div><dt>${METRIC[k]}</dt><dd>${fmtMetric(k, v, undefined, sel.dev.kind)}</dd></div>`)}</dl>` : html`<p class="muted small">${sel.dev.error || "Keine Messwerte"}</p>`}
-      <a class="small" href="#/devices">Zum Gerät</a></div>`}
+    ${sel && html`<${FlowDevice} sel=${sel} />`}
     ${!grp && share.length > 0 && html`<div class="flow-share">${share.map(([n, v]) => html`<div><span>${n}</span><b>${pct(v)}</b><span class="bar"><i style=${`width:${v}%`}></i></span></div>`)}</div>`}
   </div>`;
 }
@@ -968,6 +985,116 @@ function usePoll(fn, ms, deps = []) {
   return [data, load, err];
 }
 
+// ====================================================================== Neue Übersicht: Stromschiene und Tagesbogen
+const PW = (v) => v == null ? "–" : Math.abs(v) >= 9995 ? `${nf1.format(v / 1000)}\u00a0kW` : Math.abs(v) >= 1000 ? `${nf2.format(v / 1000)}\u00a0kW` : `${nf0.format(v)}\u00a0W`;
+
+// Einlinienschema: oben PV, Netz und Speicher, unten die Verbraucher. Die Breite der Leitung zeigt die Leistung, der Pfeil
+// die Richtung. Passen nicht alle Verbraucher nebeneinander, stehen unten die Gruppen und die Bedienung darunter.
+function Busbar({ st, devs, loads, admin }) {
+  const box = useRef(null), w = useWidth(box);
+  const [reduced, setReduced] = useState(calm.matches), [forced, setForced] = useState(() => lsGet(FLOW_MOTION_KEY, false) === true);
+  useEffect(() => { const f = () => setReduced(calm.matches); calm.addEventListener("change", f); return () => calm.removeEventListener("change", f); }, []);
+  const [open, setOpen] = useState(null), [dev, setDev] = useState(null);
+  const s = st.site, groups = flowGroups(s, devs), by = Object.fromEntries(groups.map(g => [g.id, g]));
+  const single = loads.length + 1 <= (w < 600 ? 3 : Math.min(7, Math.floor(w / 165))), under = single && w >= (loads.length + 1) * 245;
+  const top = ["pv", "grid", "battery"].map(k => by[k]).filter(Boolean).map(g => ({ ...g, down: (g.v || 0) * g.dir > 0,
+    note: g.id === "pv" ? (st.targets.pv_limit_total_w != null ? `begrenzt auf ${PW(st.targets.pv_limit_total_w)}` : null) : g.id === "battery" ? st.battery_note : null }));
+  let low = groups.filter(g => !["pv", "grid", "battery"].includes(g.id));
+  if (single) {
+    const own = new Set(loads.map(d => d.id)), rest = by.load && by.load.items.filter(x => !own.has(x.id));
+    low = [...(by.load ? [{ ...by.load, name: loads.length ? "Haushalt" : "Hausverbrauch", icon: "home", items: rest.some(x => x.dev) ? rest : [],
+        v: Math.max(0, by.load.v - sumBy(loads.filter(d => d.kind === "switch" && d.online), d => d.load_power)) }] : []),
+      ...loads.map(d => ({ id: d.id, ctl: d, name: d.name, icon: devIcon(d), offline: !d.online, v: d.online ? d.load_power ?? d.values.power ?? 0 : null, items: [{ id: d.id, dev: d, name: d.name }] }))];
+  }
+  low = low.map(n => ({ ...n, down: (n.v || 0) >= 0 }));
+  const all = [...top, ...low], max = Math.max(5000, ...all.map(n => Math.abs(n.v || 0)));
+  const H = 176, by0 = H / 2, X = (i, n) => w * (i + 0.5) / n, xs = [...top.map((_, i) => X(i, top.length)), ...low.map((_, i) => X(i, low.length))];
+  const line = (n, i, list, up) => {
+    const x = X(i, list.length), a = Math.abs(n.v || 0), on = a > 20, b = on ? 3 + 33 * a / max : 2, y0 = up ? 4 : by0 + 7, y1 = up ? by0 - 7 : H - 4;
+    const q = Math.max(9, b / 2 + 6), tip = n.down ? y1 : y0, k = n.down ? -1 : 1;                     // Pfeilspitze am Ziel
+    return { n, x, b, on, y0, y1, arrow: `M${x - q},${tip + k * 15}H${x + q}L${x},${tip}Z`, s0: n.down ? y0 : tip + 14, s1: n.down ? tip - 14 : y1 };
+  };
+  const lines = [...top.map((n, i) => line(n, i, top, true)), ...low.map((n, i) => line(n, i, low, false))];
+  const sel = all.find(n => n.id === open), items = sel?.items || [], cur = items.length === 1 ? items[0] : items.find(x => x.id === dev);
+  const icon = (k) => html`<svg class="bi" viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d=${FLOW_ICON[k]} /></svg>`;
+  const head = (n, up) => {
+    const can = n.items.length > 0, txt = html`<span class="bn">${n.name}</span><b>${n.offline ? "offline" : PW(n.v == null ? null : Math.abs(n.v))}</b>
+      ${n.soc != null && html`<span class="bs"><span class="meter"><i style=${`width:${Math.max(0, Math.min(100, n.soc))}%`}></i></span>${pct(n.soc)}</span>`}${n.note && html`<span class="bx">${n.note}</span>`}`;
+    const inner = up ? [txt, icon(n.icon)] : [icon(n.icon), txt];
+    return can ? html`<button type="button" class=${`bh${open === n.id ? " sel" : ""}`} aria-expanded=${open === n.id} title="Messwerte anzeigen" onClick=${() => { setOpen(open === n.id ? null : n.id); setDev(null); }}>${inner}</button>` : html`<div class="bh">${inner}</div>`;
+  };
+  const cols = (n) => `grid-template-columns:repeat(${n},minmax(0,1fr))`;
+  return html`<section class="bus" ref=${box} aria-label="Energiefluss">
+    <div class="bus-row top" style=${cols(top.length || 1)}>${top.map(n => html`<div key=${n.id}>${head(n, true)}</div>`)}</div>
+    <div class="bus-pic" style=${`height:${H}px`} aria-hidden="true"><svg viewBox=${`0 0 ${w} ${H}`} width=${w} height=${H}>
+        ${lines.map(l => html`<g key=${l.n.id}><path class=${`bl${l.on ? " on" : ""}`} d=${`M${l.x},${l.on ? l.s0 : l.y0}V${l.on ? l.s1 : l.y1}`} style=${`stroke-width:${l.b}px`} />${l.on && html`<path class="ba" d=${l.arrow} />`}</g>`)}
+        ${xs.length > 0 && html`<rect class="bb" x=${Math.max(0, Math.min(...xs) - 46)} y=${by0 - 7} width=${Math.min(w, Math.max(...xs) + 46) - Math.max(0, Math.min(...xs) - 46)} height="14" />`}</svg>
+      <svg class="flow-dots" viewBox=${`0 0 ${w} ${H}`}>${lines.map(l => html`<g key=${l.n.id} class=${l.b > 8 ? "in" : ""}><${FlowDots} x1=${l.x} y1=${l.n.down ? l.y0 : l.y1} x2=${l.x} y2=${l.n.down ? l.y1 : l.y0} color=${l.b > 8 ? "var(--page)" : "var(--live)"}
+        speed=${l.on ? 16 + 14 * Math.sqrt(Math.min(1, Math.abs(l.n.v) / 150)) : 0} still=${reduced && !forced} /></g>`)}</svg></div>
+    <div class="bus-row" style=${cols(low.length || 1)}>${low.map(n => html`<div key=${n.id}>${head(n, false)}${under && n.ctl && html`<div class="bc"><${LoadControl} d=${n.ctl} admin=${admin} /></div>`}</div>`)}</div>
+    ${sel && items.length > 0 && html`<div class="bus-det"><div class="row"><strong style="flex:1">${sel.name}</strong><button class="ghost small" onClick=${() => setOpen(null)}>Schließen</button></div>
+      ${items.length > 1 && html`<div class="flow-list">${items.map(x => html`<button key=${x.id} class=${`flow-row${cur?.id === x.id ? " sel" : ""}`} disabled=${!x.dev} onClick=${() => setDev(dev === x.id ? null : x.id)}><span class="fn">${x.name}${x.note ? html`<span class="muted small"> ${x.note}</span>` : ""}</span>
+        ${x.soc != null && html`<span class="muted">${pct(x.soc)}</span>`}<b>${x.offline ? "offline" : PW(x.v == null ? null : Math.abs(x.v))}</b></button>`)}</div>`}
+      ${cur?.dev && html`<${FlowDevice} sel=${cur} />`}</div>`}
+    ${!under && loads.length > 0 && html`<div class="bus-ctl">${loads.map(d => html`<div key=${d.id}><div class="row"><strong style="flex:1">${d.name}</strong>${single ? "" : html`<b>${d.online ? PW(d.load_power ?? d.values.power ?? 0) : "offline"}</b>`}</div><${LoadControl} d=${d} admin=${admin} /></div>`)}</div>`}
+    ${reduced && html`<p class="small muted">${forced ? "Animation läuft, obwohl sie auf diesem Gerät ausgeschaltet ist." : "Animationen sind in den Einstellungen dieses Geräts ausgeschaltet."}
+      <button class="ghost small" onClick=${() => { setForced(!forced); lsSet(FLOW_MOTION_KEY, !forced); }}>${forced ? "Animation anhalten" : "Animation trotzdem zeigen"}</button></p>`}</section>`;
+}
+
+// Der Tag als Bild: über der Linie die PV-Erzeugung mit der Prognose dahinter, darunter der Verbrauch im selben Maßstab
+function DayArc({ hist, fc, today }) {
+  const box = useRef(null), w = useWidth(box), [at, setAt] = useState(null);
+  const t0 = +startOf(new Date(), "day") / 1000, t1 = +addUnit(startOf(new Date(), "day"), "day", 1) / 1000, H = w > 700 ? 330 : 290, L = 44;
+  const m = useMemo(() => {
+    const get = (k) => { const x = hist?.series?.[k]; return x ? thinSeries([{ key: k, t: x.t, v: x.avg }], w, [t0 * 1000, t1 * 1000])[0][0] : { t: [], v: [] }; };
+    const pv = get("site:pv"), home = get("site:home"), f = (fc?.enabled ? fc.series : []).filter(x => x.t >= t0 && x.t < t1), F = { t: f.map(x => x.t + 1800), v: f.map(x => x.pv_w) };
+    const top = (a) => a.v.reduce((x, v) => Math.max(x, v || 0), 0), up = Math.max(500, top(pv), top(F)), dn = Math.max(500, top(home));
+    const k = (H - 26 - 30) / (up + dn), y0 = 26 + up * k, x = (t) => L + (w - L) * (t - t0) / (t1 - t0);
+    const area = (a, dir) => { let d = "", run = []; const gap = a.t.length > 2 ? 4 * (a.t[a.t.length - 1] - a.t[0]) / (a.t.length - 1) : 1e9;
+      const flush = () => { if (run.length > 1) d += `M${run[0][0]},${y0}` + run.map(p => `L${p[0]},${p[1]}`).join("") + `L${run[run.length - 1][0]},${y0}Z`; run = []; };
+      a.t.forEach((t, i) => { if (a.v[i] == null || (i && t - a.t[i - 1] > gap)) flush(); if (a.v[i] != null) run.push([x(t).toFixed(1), (y0 - dir * Math.max(0, a.v[i]) * k).toFixed(1)]); }); flush(); return d; };
+    const step = [500, 1000, 2000, 5000, 10000, 20000, 50000].find(q => q * k >= 34) || 100000, ticks = [];
+    for (let v = step; v <= up; v += step) ticks.push([v, y0 - v * k]); for (let v = step; v <= dn; v += step) ticks.push([v, y0 + v * k]);
+    return { pv, home, F, k, y0, x, ticks, dF: area(F, 1), dP: area(pv, 1), dH: area(home, -1) };
+  }, [hist, fc, w, t0]);
+  const near = (a, t, tol) => { let b = null; a.t.forEach((x, i) => { if (a.v[i] != null && Math.abs(x - t) <= tol && (b == null || Math.abs(x - t) < Math.abs(a.t[b] - t))) b = i; }); return b == null ? null : a.v[b]; };
+  const now = Date.now() / 1000, last = m.pv.v[m.pv.v.length - 1], sun = last > 20 ? [m.x(m.pv.t[m.pv.t.length - 1]), m.y0 - last * m.k] : null;
+  const move = (e) => { const r = e.currentTarget.getBoundingClientRect(), t = t0 + (t1 - t0) * (e.clientX - r.left - L) / (r.width - L); setAt(t < t0 || t > t1 ? null : t); };
+  const got = today?.site?.pv, on = fc?.enabled && fc.today_kwh != null;
+  const read = at == null ? null : [["Erzeugung", near(m.pv, at, 900)], ["Prognose", near(m.F, at, 1800)], ["Verbrauch", near(m.home, at, 900)]].filter(x => x[1] != null);
+  return html`<section class="arc"><h2>${got != null ? `Heute bisher ${kWh(got)} von der Sonne` : "Der Tag heute"}${on ? `, erwartet werden noch ${nf1.format(fc.remaining_kwh)} kWh` : ""}</h2>
+    <p class="arc-read" aria-live="off">${read ? html`<b>${hm(at)}</b>${read.map(([n, v]) => html`<span>${n} ${PW(v)}</span>`)}` : on ? `Morgen sind ${nf1.format(fc.tomorrow_kwh)} kWh zu erwarten.` : "Mit der Maus oder dem Finger über das Bild fahren zeigt die Werte."}</p>
+    <div ref=${box}><svg viewBox=${`0 0 ${w} ${H}`} width=${w} height=${H} role="img" aria-label="PV-Erzeugung, Prognose und Verbrauch über den Tag" onPointerMove=${move} onPointerDown=${move} onPointerLeave=${() => setAt(null)}>
+      ${m.ticks.map(([v, y]) => html`<g><path class="ag" d=${`M${L},${y}H${w}`} /><text x=${L - 6} y=${y + 5} text-anchor="end">${nf1.format(v / 1000).replace(",0", "")}</text></g>`)}
+      <text x=${L - 6} y=${m.y0 + 5} text-anchor="end">kW</text>
+      <path d=${m.dF} fill=${color("pv")} opacity=".32" /><path d=${m.dP} fill=${color("pv")} /><path d=${m.dH} fill=${color("home")} />
+      <path class="a0" d=${`M${L},${m.y0}H${w}`} />
+      ${[3, 6, 9, 12, 15, 18, 21].map(h => { const d = startOf(new Date(), "day"); d.setHours(h); return html`<text x=${m.x(+d / 1000)} y=${H - 6} text-anchor="middle">${w > 500 ? `${h}:00` : h}</text>`; })}
+      <path class="an" d=${`M${m.x(now)},14V${H - 24}`} />${sun && html`<circle class="as" cx=${sun[0]} cy=${sun[1]} r="13" fill=${color("pv")} />`}
+      ${at != null && html`<path class="ac" d=${`M${m.x(at)},14V${H - 24}`} />`}</svg></div>
+    <div class="legend"><span><i class="key" style=${`background:${color("pv")}`}></i>Erzeugung</span>${m.dF && html`<span><i class="key" style=${`background:${color("pv")};opacity:.4`}></i>Prognose</span>`}<span><i class="key" style=${`background:${color("home")}`}></i>Verbrauch</span></div></section>`;
+}
+
+function BusOverview({ st, devs, loads, limits, sensors, admin, hist, fc, today, series }) {
+  const s = st.site, home = Math.max(0, s.load_power || 0), imp = Math.max(0, s.grid_power || 0), exp = Math.max(0, -(s.grid_power || 0)), [lines, setLines] = useState(false);
+  const lim = (name, v, max) => [name, `${PW(v)} von ${PW(max)}`, max > 0 ? 100 * v / max : v > 100 ? 100 : 0, v > max + Math.max(100, max * 0.02)];
+  const facts = [
+    s.grid_power != null && st.modes.max_export_w != null && lim("Einspeisegrenze", exp, st.modes.max_export_w),
+    s.grid_power != null && st.modes.max_import_w != null && lim("Bezugsgrenze", imp, st.modes.max_import_w),
+    s.grid_power != null && home > 50 && ["Autarkie jetzt", `${pct(Math.max(0, 100 - 100 * imp / home))} bei ${PW(home)} Verbrauch`, 100 - 100 * imp / home],
+    s.grid_power != null && s.pv_power > 50 && ["Eigenverbrauch jetzt", pct(Math.max(0, 100 - 100 * exp / s.pv_power)), 100 - 100 * exp / s.pv_power],
+    today?.kpi.self_sufficiency != null && ["Autarkie heute", `${pct(today.kpi.self_sufficiency)}, Netzbezug ${kWh(today.site.grid_import)}`, today.kpi.self_sufficiency],
+    st.tariff?.price_ct != null && ["Strompreis jetzt", `${nf1.format(st.tariff.price_ct)} ct`, null, false, st.tariff.cheap_now ? "günstige Stunde – Netzladen erlaubt" : st.tariff.min_ct != null ? `heute ab ${nf1.format(st.tariff.min_ct)} ct/kWh` : ""],
+    ...sensors.map(({ d, m, c }) => [c.label || METRIC[m] || d.raw_meta?.[m]?.label || m, fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined), null, false, d.name]),
+  ].filter(Boolean);
+  return html`${s.load_power < -50 && html`<div class="alert warn">⚠ Messwerte passen nicht zusammen: ${W(-s.grid_power)} Einspeisung bei ${W(s.inverter_ac_power)} Erzeugung – Erzeuger fehlt oder Vorzeichen des Netzzählers prüfen</div>`}
+    <h1 class="sr">Übersicht</h1><${Busbar} st=${st} devs=${devs} loads=${loads} admin=${admin} />
+    ${facts.length > 0 && html`<div class="facts">${facts.map(([n, v, p, over, sub]) => html`<div key=${n}><span>${n}</span><b>${v}</b>${p != null && html`<div class=${`meter${over ? " over" : ""}`}><div style=${`width:${Math.max(0, Math.min(100, p))}%`}></div></div>`}${sub && html`<span class="muted small">${sub}</span>`}</div>`)}</div>`}
+    ${limits.length > 0 && html`<div class="facts lim">${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${devs.find(d => d.id === id)} />`)}</div>`}
+    <${DayArc} hist=${hist} fc=${fc} today=${today} />
+    <details class="arc-more" onToggle=${e => setLines(e.target.open)}><summary>Alle Leistungen als Linien, auch Netz und Speicher</summary>${lines && html`<${LineChart} series=${series} height=${250} range=${[+startOf(new Date(), "day"), +addUnit(startOf(new Date(), "day"), "day", 1)]} />`}</details>`;
+}
+
 // ====================================================================== Seiten
 function Overview({ user }) {
   const [st] = usePoll(() => api("/api/status"), 2000);
@@ -987,13 +1114,23 @@ function Overview({ user }) {
   const loads = devs.filter(d => ["wallbox", "heater", "heatpump", "switch"].includes(d.kind) && d.function !== "monitor");
   const limits = Object.entries(st.flex?.limits || {});
   const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
-  return html`
+  const alerts = html`
     ${(st.flow_warnings || []).map(w => html`<div class="alert warn">⚠ ${w} <a href="#/devices">Geräte</a></div>`)}
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
     ${devs.length > 0 && devs.every(d => d.function === "monitor") && html`<div class="alert">Alle Geräte sind auf „Nur Monitoring“ – die Übersicht bleibt leer, bis geprüfte Geräte in den Energiefluss aufgenommen werden. <a href="#/devices">Geräte</a></div>`}
     ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
     ${st.island && html`<div class="alert warn">Stromausfall: Inselbetrieb${st.island.length ? ` – ${st.island.join(" und ")} ${st.island.length > 1 ? "versorgen" : "versorgt"} das Haus` : ""}. Das EMS hat PV und Speicher freigegeben, ${st.island_shed ? "Wallboxen und Heizstäbe sind abgeschaltet" : "Überschussladen ist aus"}.</div>`}
     ${s.grid_power == null && !st.island && s.devices_online > 0 && html`<div class="alert warn">Netzleistung unbekannt – ${devs.some(d => d.role === "grid" && d.function !== "monitor") ? html`der Netzzähler antwortet nicht.${st.meter_loss?.pv ? ` PV: ${st.meter_loss.pv}.` : ""}${st.meter_loss?.battery ? ` Speicher: ${st.meter_loss.battery}.` : ""}` : devs.some(d => d.role === "grid") ? html`der Netzzähler ist auf „Nur Monitoring“. <a href="#/assign">Zuordnung</a>` : html`es ist noch kein Zähler als Netzanschlusspunkt eingerichtet. ${admin && html`<a href="#/devices">Gerät hinzufügen</a>`}`}</div>`}
+  `;
+  const table = html`<div class="card"><h2>Geräte</h2><div class="scroll"><table class="devtab"><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
+      ${devs.map(d => html`<tr><td>${d.name}${d.model !== d.name && html`<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div>`}</td><td>${KIND[d.kind] || d.kind}${d.function === "monitor" ? html`<div class="muted small">nur Monitoring</div>` : ""}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
+        <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" || d.kind === "ems" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
+          ${d.values.battery_soc != null && html`<div class="muted small">SOC ${pct(d.values.battery_soc)}</div>`}</td>
+        <td class=${`small${d.setpoints.pv_limit_w == null && d.setpoints.battery_power_w == null && !d.flex?.note ? " none" : ""}`}>${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
+        <td>${d.online ? html`<span class="badge"><i class="dot good"></i>online</span>` : html`<span class="badge" title=${d.error || ""}><i class="dot bad"></i>offline</span>`}</td></tr>`)}
+    </tbody></table></div></div>`;
+  if (uiDesign === "neu") return html`${alerts}<${BusOverview} ...${{ st, devs, loads, limits, sensors, admin, hist, fc, today, series }} />${table}`;
+  return html`${alerts}
     <div class="tiles">
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
         <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
@@ -1018,13 +1155,7 @@ function Overview({ user }) {
     ${limits.length > 0 && html`<div class="card"><h2>Lastmanagement</h2>${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${devs.find(d => d.id === id)} />`)}</div>`}
     ${sensors.length > 0 && html`<div class="tiles">${sensors.map(({ d, m, c }) => html`<div class="tile"><div class="label">${c.label || METRIC[m] || d.raw_meta?.[m]?.label || m}</div>
       <div class="value">${fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined)}</div><div class="sub">${d.name}</div></div>`)}</div>`}
-    <div class="card"><h2>Geräte</h2><div class="scroll"><table class="devtab"><thead><tr><th>Gerät</th><th>Typ</th><th class="r">Leistung</th><th>Vorgabe</th><th>Status</th></tr></thead><tbody>
-      ${devs.map(d => html`<tr><td>${d.name}${d.model !== d.name && html`<div class="muted small">${d.model?.startsWith(d.vendor) ? d.model : `${d.vendor} ${d.model}`}</div>`}</td><td>${KIND[d.kind] || d.kind}${d.function === "monitor" ? html`<div class="muted small">nur Monitoring</div>` : ""}${d.role ? html`<div class="muted small">${ROLE[d.role]}</div>` : ""}</td>
-        <td class="r">${W(d.kind === "meter" ? (d.values.power ?? d.values.grid_power) : d.kind === "hybrid" || d.kind === "inverter" || d.kind === "ems" ? d.values.ac_power ?? d.values.pv_power : d.values.power)}
-          ${d.values.battery_soc != null && html`<div class="muted small">SOC ${pct(d.values.battery_soc)}</div>`}</td>
-        <td class=${`small${d.setpoints.pv_limit_w == null && d.setpoints.battery_power_w == null && !d.flex?.note ? " none" : ""}`}>${[d.setpoints.pv_limit_w != null && `PV ≤ ${W(d.setpoints.pv_limit_w)}`, d.setpoints.battery_power_w != null && `Speicher ${W(d.setpoints.battery_power_w)}`, d.flex?.note].filter(Boolean).join(" · ") || "–"}</td>
-        <td>${d.online ? html`<span class="badge"><i class="dot good"></i>online</span>` : html`<span class="badge" title=${d.error || ""}><i class="dot bad"></i>offline</span>`}</td></tr>`)}
-    </tbody></table></div></div>`;
+    ${table}`;
 }
 
 const MODES = {
@@ -1036,7 +1167,8 @@ const MODES = {
 const SG_NAMES = { 1: "Sperre", 2: "Normalbetrieb", 3: "Einschaltempfehlung", 4: "Anlaufbefehl" };
 const WB_STATUS = ["kein Fahrzeug", "verbunden", "lädt", "Fehler"];
 
-function LoadCard({ d, admin }) {
+// Betriebsart und Hinweise eines regelbaren Verbrauchers
+function LoadControl({ d, admin }) {
   const [busy, setBusy] = useState(false);
   const [want, setWant] = useState(null);           // gerade gewählt, bis das Gerät den neuen Stand meldet
   const logic = !!d.logic?.active;
@@ -1053,18 +1185,21 @@ function LoadCard({ d, admin }) {
     catch (e) { setWant(null); toast(e.message, true); } finally { setBusy(false); }
   };
   const v = d.values;
-  return html`<div class="card" style="margin:0">
-    <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>${d.online ? html`<span class="badge"><i class="dot good"></i>${KIND[d.kind]}</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
-    <div style="font-size:1.6rem;font-weight:600;margin:6px 0">${W(v.power ?? 0)}</div>
-    <div class="muted small" style="min-height:2.6em">
+  return html`<div class="muted small lc-note">
       ${d.kind === "wallbox" && html`${WB_STATUS[v.status] ?? "–"}${v.phases ? ` · ${v.phases}-phasig` : ""}${v.max_current ? ` · ${nf1.format(v.max_current)} A` : ""}${v.vehicle_soc != null ? ` · SOC ${pct(v.vehicle_soc)}` : ""}<br/>`}
       ${d.flex?.vehicle && html`<a href="#/vehicles">🚗 ${d.flex.vehicle}</a><br/>`}
       ${d.kind === "heater" && v.temperature != null && html`Temperatur ${nf1.format(v.temperature)} °C<br/>`}
       ${d.kind === "heatpump" && v.sg_state != null && html`SG-Ready Zustand ${v.sg_state} – ${SG_NAMES[v.sg_state] || "?"}<br/>`}
       ${locked ? html`<span style="color:var(--warning)">Regelung nicht freigegeben – die Betriebsart wirkt erst nach der Freigabe (<a href="#/devices">Geräte → Regelung freigeben</a>)</span>`
         : html`${logic && html`<a href="#/control-logic">Gesteuert von Logik: ${d.logic.name}</a><br/>`}${d.flex?.note || ""}`}</div>
-    ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${modes.map(([m, l]) => html`<button class=${m === mode ? "on" : ""} aria-pressed=${m === mode} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}
-  </div>`;
+    ${MODES[d.kind] && html`<div class="seg" role="group" aria-label="Betriebsart">${modes.map(([m, l]) => html`<button class=${m === mode ? "on" : ""} aria-pressed=${m === mode} disabled=${!admin || busy} onClick=${() => setMode(m)}>${l}</button>`)}</div>`}`;
+}
+
+function LoadCard({ d, admin }) {
+  return html`<div class="card" style="margin:0">
+    <div class="row" style="justify-content:space-between"><strong>${d.name}</strong>${d.online ? html`<span class="badge"><i class="dot good"></i>${KIND[d.kind]}</span>` : html`<span class="badge"><i class="dot bad"></i>offline</span>`}</div>
+    <div style="font-size:1.6rem;font-weight:600;margin:6px 0">${W(d.values.power ?? 0)}</div>
+    <${LoadControl} d=${d} admin=${admin} /></div>`;
 }
 
 const hm = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -5345,7 +5480,7 @@ function Colors({ onDemo }) {
   const [locked, setLocked] = useLock();
   useEffect(() => { if (s) setD({ ...(s.system.colors || {}) }); }, [s]);
   if (!s || !d) return html`<p class="muted">Lade …</p>`;
-  const std = (k) => cssVar(COLOR[k]);
+  const std = (k) => cssVar(stdColor(k));
   const cur = (k) => d[k] || std(k);
   const dirty = JSON.stringify(d) !== JSON.stringify(s.system.colors || {});
   const save = async (colors) => {
@@ -5358,7 +5493,7 @@ function Colors({ onDemo }) {
   const bar = (keys) => html`<div class="colorbar">${keys.map(([k, n]) => html`<div style=${`background:${cur(k)}`} title=${n}></div>`)}</div>
     <div class="legend">${keys.map(([k, n]) => html`<span><i class="key" style=${`background:${cur(k)}`}></i>${n}</span>`)}</div>`;
   return html`<h1>Farben</h1><${SysTabs} active="colors" />
-    <p class="muted">Farben der Datenpunkte in Übersicht, Energie und Verlauf. Der Energiefluss zeigt mit Grün und Orange die Richtung. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
+    <p class="muted">Farben der Datenpunkte in Übersicht, Energie und Verlauf. Der Energiefluss der klassischen Ansicht zeigt mit Grün und Orange die Richtung. Gilt für alle Benutzer; die Standardfarben passen sich hellem und dunklem Modus an, eigene Farben gelten in beiden.</p>
     <div class="grid g2">
       <div class="card"><${BlockHead} title="Datenpunkte" locked=${locked} setLocked=${setLocked} dirty=${dirty} busy=${busy} onSave=${() => save(d)} onDiscard=${discard} /><${LockBox} locked=${locked}>
         <div class="scroll"><table><thead><tr><th>Datenpunkt</th><th>Farbe</th><th></th></tr></thead><tbody>
@@ -5965,6 +6100,17 @@ const PAGES = [
   ["system-update", "Update", "⟳", SystemUpdate, true, "system"], ["setup", "Einrichtung", "✦", SetupWizard, true, "system"], ["colors", "Farben", "◐", Colors, true, "system"],
 ];
 
+// Neue Ansicht: sechs Hauptpunkte. Verlauf liegt bei Energie, alles Seltene unter „Mehr“
+const MORE = ["alerts", "events", "notices", "users", "api", "modbusserver", "loxone", "system", "system-update", "setup", "colors"];
+const navPages = (pages) => uiDesign !== "neu" ? pages
+  : [...pages.map(p => p[0] === "history" ? [...p.slice(0, 5), "energy"] : MORE.includes(p[0]) ? [...p.slice(0, 5), "more"] : p), ["more", "Mehr", "", null, false]];
+const NAV_ICON = {        // eigene Strichzeichnungen, 24 × 24
+  overview: "M3 12h18M6.5 12V5M12 12V5M17.5 12V5M6.5 19v-7M17.5 19v-7", energy: "M4 20h16M6.5 20v-6M12 20V5M17.5 20v-9",
+  economy: "M17.5 6.5A7 7 0 1 0 17.5 17.5M3.5 10.5H13M3.5 13.5H12", devices: "M5 4h14v7H5zM5 13h14v7H5zM8 7.5h3M8 16.5h3M16 7.5h.01M16 16.5h.01",
+  control: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", more: "M5 12h.01M12 12h.01M19 12h.01",
+};
+const navIcon = (id) => NAV_ICON[id] && html`<svg class="ni" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d=${NAV_ICON[id]} /></svg>`;
+
 // Reihenfolge der Menüpunkte je Benutzer: flache Liste der Seiten-IDs, leer = Standard. Seiten, die in der Liste fehlen
 // (z. B. nach einem Update neu), reihen sich hinter ihrem Vorgänger in der Standardreihenfolge ein.
 let menuOrder = [];
@@ -5997,7 +6143,7 @@ function MenuOrderDialog({ pages, onClose, onSaved }) {
     return html`<div key=${p[0]}><div class=${`mo-row${p[5] ? " sub" : ""}${drag === p ? " drag" : ""}`} draggable="true"
         onDragStart=${e => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p[0]); setDrag(p); }} onDragEnd=${() => setDrag(null)}
         onDragOver=${e => { if (drag && drag[5] === p[5]) { e.preventDefault(); } }} onDrop=${e => { e.preventDefault(); if (drag) place(drag, p); setDrag(null); }}>
-        <span class="mo-grip" aria-hidden="true">⠿</span><span aria-hidden="true">${p[2]}</span><span class="mo-name">${p[1]}</span>
+        <span class="mo-grip" aria-hidden="true">⠿</span>${uiDesign === "neu" ? navIcon(p[0]) : html`<span aria-hidden="true">${p[2]}</span>`}<span class="mo-name">${p[1]}</span>
         ${subs.length > 0 && html`<button type="button" class="ghost small" aria-expanded=${open === p[0]} onClick=${() => setOpen(open === p[0] ? null : p[0])}>${subs.length}<span class="mo-word"> ${subs.length === 1 ? "Unterpunkt" : "Unterpunkte"}</span> ${open === p[0] ? "▾" : "▸"}</button>`}
         <button type="button" class="ghost" aria-label=${`${p[1]} nach oben`} disabled=${i === 0} onClick=${() => place(p, sib[i - 1])}>↑</button>
         <button type="button" class="ghost" aria-label=${`${p[1]} nach unten`} disabled=${i === sib.length - 1} onClick=${() => place(p, sib[i + 1])}>↓</button></div>
@@ -6010,17 +6156,19 @@ function MenuOrderDialog({ pages, onClose, onSaved }) {
 }
 
 // Seitenmenü: Unterpunkte sind eingeklappt; offen ist nur die Gruppe der aktuellen Seite oder die per Pfeil geöffnete
-const navGroup = (id) => PAGES.find(p => p[0] === id)?.[5] || id;
 function SideNav({ pages, active }) {
+  const neu = uiDesign === "neu", navGroup = (id) => pages.find(p => p[0] === id)?.[5] || id;
   const [open, setOpen] = useState(navGroup(active));
-  useEffect(() => setOpen(navGroup(active)), [active]);
+  useEffect(() => setOpen(navGroup(active)), [active, neu]);
   const link = ([id, name, icon, , , parent], cls = "", onClick) => html`<a href=${`#/${id}`} onClick=${onClick} aria-current=${id === active ? "page" : null}
-    class=${[id === active ? "active" : "", parent ? "sub" : "", cls].join(" ").trim()}><span aria-hidden="true">${icon}</span>${name}</a>`;
+    class=${[id === active ? "active" : "", parent ? "sub" : "", cls].join(" ").trim()}>${neu ? navIcon(id) : html`<span aria-hidden="true">${icon}</span>`}${name}</a>`;
   pages = sortMenu(pages);
   return pages.filter(p => !p[5]).map(p => {
     const id = p[0], subs = pages.filter(x => x[5] === id), isOpen = open === id;
     if (!subs.length) return html`<div key=${id}>${link(p)}</div>`;
     const toggle = () => setOpen(isOpen ? null : id);
+    if (id === "more") return html`<div class="nav-group" key=${id}><button type="button" class=${`nav-more${!isOpen && navGroup(active) === id ? " within" : ""}`} aria-expanded=${isOpen} onClick=${toggle}>${navIcon(id)}${p[1]}<span class="nav-car" aria-hidden="true">${isOpen ? "▾" : "▸"}</span></button>
+      ${isOpen && subs.map(x => link(x))}</div>`;
     return html`<div class="nav-group" key=${id}><div class="nav-head">
         ${link(p, !isOpen && active !== id && navGroup(active) === id ? "within" : "", id === active ? (e) => { e.preventDefault(); toggle(); } : null)}
         <button type="button" class=${`nav-toggle${id === active ? " on" : ""}`} aria-expanded=${isOpen} aria-label=${`Unterpunkte von ${p[1]} ${isOpen ? "einklappen" : "ausklappen"}`} onClick=${toggle}>${isOpen ? "▾" : "▸"}</button></div>
@@ -6062,18 +6210,25 @@ function App() {
   const user = auth.user, admin = user.role === "admin";
   colorOverrides = auth.colors || {};
   menuOrder = auth.menu_order || [];
+  if (auth.design && auth.design !== uiDesign) setDesign(auth.design);
+  const neu = uiDesign === "neu";
   const pages = PAGES.filter(p => admin || !p[4]);
   const page = pages.find(p => p[0] === (MOVED[route] || route)) || pages[0];
+  const switchDesign = async () => {
+    try { await api("/api/auth/design", { method: "PUT", body: { design: neu ? "klassisch" : "neu" } }); setMenu(false); await loadAuth(); toast(neu ? "Klassische Ansicht – zurück über das Menü unten" : "Neue Ansicht"); }
+    catch (e) { toast(e.message, true); }
+  };
   const logout = async () => { await api("/api/auth/logout", { method: "POST" }); loadAuth(); };
   return html`${N}<div class="shell">
     <nav class=${`side ${menu ? "open" : ""}`} aria-label="Navigation">
       <div class="brand">${auth.site_name}<small>Energie-Management</small></div>
-      <div class="nav"><${SideNav} pages=${pages} active=${page[0]} />
+      <div class="nav"><${SideNav} pages=${navPages(pages)} active=${page[0]} />
         <div class="sep"></div>
-        <a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setSorting(true); }}><span aria-hidden="true">↕</span>Menü sortieren</a>
-        <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}><span aria-hidden="true">🔑</span>Passwort ändern</a>
-        ${isIOS && !standalone && html`<a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setInstall(true); }}><span aria-hidden="true">＋</span>Als App installieren</a>`}
-        <a href="#" onClick=${e => { e.preventDefault(); logout(); }}><span aria-hidden="true">⎋</span>Abmelden (${user.username})</a></div>
+        <a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setSorting(true); }}>${!neu && html`<span aria-hidden="true">↕</span>`}Menü sortieren</a>
+        <a href="#" onClick=${e => { e.preventDefault(); switchDesign(); }}>${!neu && html`<span aria-hidden="true">◫</span>`}${neu ? "Klassische Ansicht" : "Neue Ansicht"}</a>
+        <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}>${!neu && html`<span aria-hidden="true">🔑</span>`}Passwort ändern</a>
+        ${isIOS && !standalone && html`<a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setInstall(true); }}>${!neu && html`<span aria-hidden="true">＋</span>`}Als App installieren</a>`}
+        <a href="#" onClick=${e => { e.preventDefault(); logout(); }}>${!neu && html`<span aria-hidden="true">⎋</span>`}Abmelden (${user.username})</a></div>
     </nav>
     ${menu && html`<div class="side-bg" onClick=${() => setMenu(false)}></div>`}
     <main class="main">
@@ -6085,7 +6240,7 @@ function App() {
     </main></div>${install && html`<${Dialog} title="Als App installieren" onClose=${() => setInstall(false)}>
       <ol><li>Diese Seite in <strong>Safari</strong> öffnen.</li><li><strong>Teilen</strong> antippen (Quadrat mit Pfeil nach oben, je nach iOS-Version unter „…“).</li>
         <li><strong>Zum Home-Bildschirm</strong> wählen und mit <strong>Hinzufügen</strong> bestätigen. Gibt es dort den Schalter „Als Web-App öffnen“, muss er eingeschaltet sein.</li></ol>
-      <p class="muted small">In der App einmal neu anmelden. Sie erreicht das EMS nur dort, wo auch diese Seite erreichbar ist (Heimnetz oder VPN).</p><//>`}${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${pages} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
+      <p class="muted small">In der App einmal neu anmelden. Sie erreicht das EMS nur dort, wo auch diese Seite erreichbar ist (Heimnetz oder VPN).</p><//>`}${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${navPages(pages)} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
 }
 
 // Schmale Bildschirme: Tabellen mit Eingabefeldern werden je Zeile zur Karte (CSS: table[data-stack]), ebenso Tabellen mit
