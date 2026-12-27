@@ -421,10 +421,9 @@ let flowIds = 0;
 // an. Wer sie trotzdem sehen will, schaltet sie am Energiefluss ein – gespeichert im Browser, also je Gerät.
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const FLOW_MOTION_KEY = "ems-flow-motion";
-// Mit d (Weg) und len (ungefähre Länge) laufen sie auf einem beliebigen Weg, gleichmäßig hell und dichter.
-function FlowDots({ x1, y1, x2, y2, d, len: dl, phase = 0, speed, color: c, still }) {
-  const dots = useRef(null), st = useRef({ pos: phase, v: 0, a: 0, shown: null }), [id] = useState(() => `flow${++flowIds}`);
-  const len = d ? Math.round(dl) : Math.hypot(x2 - x1, y2 - y1), gap = d ? 19 : len / FLOW_DOTS;
+function FlowDots({ x1, y1, x2, y2, speed, color: c, still }) {
+  const dots = useRef(null), st = useRef({ pos: 0, v: 0, a: 0, shown: null }), [id] = useState(() => `flow${++flowIds}`);
+  const len = Math.hypot(x2 - x1, y2 - y1), gap = len / FLOW_DOTS;
   useEffect(() => {
     const line = (dt) => {
       const s = st.current, el = dots.current, k = 1 - Math.exp(-dt / 0.6);
@@ -438,7 +437,6 @@ function FlowDots({ x1, y1, x2, y2, d, len: dl, phase = 0, speed, color: c, stil
     flowRun(line);
     return () => flowTick.lines.delete(line);
   }, [speed, len, still]);
-  if (d) return html`<path ref=${dots} d=${d} pathLength=${len} stroke=${c} stroke-dasharray=${`0 ${gap}`} />`;
   return html`<g><linearGradient id=${id} gradientUnits="userSpaceOnUse" x1=${x1} y1=${y1} x2=${x2} y2=${y2} style=${`color:${c}`}>
       ${[[0, 0], [0.14, 1], [0.86, 1], [1, 0]].map(([o, a]) => html`<stop key=${o} offset=${o} stop-color="currentColor" stop-opacity=${a} />`)}</linearGradient>
     <path ref=${dots} d=${`M${x1},${y1} L${x2},${y2}`} stroke=${`url(#${id})`} stroke-dasharray=${`0 ${gap}`} /></g>`;
@@ -1034,6 +1032,98 @@ function houseScene({ W, H, G, RT, RB, P, nar, sun, has, soc, heat, car, wbOn })
     ${has.battery ? `<g transform="translate(${P.battery},${G})"><rect x="${-bw / 2}" y="-96" width="${bw}" height="96" rx="6" fill="${dark("#f4f6f7")}" stroke="${dark("#9aa6ae")}" stroke-width="2"/><rect x="${-bi / 2}" y="-86" width="${bi}" height="70" rx="3" fill="#2d363d"/>${soc != null ? `<rect x="${-bi / 2}" y="${-16 - .7 * soc}" width="${bi}" height="${.7 * soc}" rx="3" fill="${color("battery")}"/>` : ""}</g>` : ""}`;
 }
 
+// Bewegte Ebene über einem Bild: eine Zeichenfläche mit einem Takt. frame(ctx, dt) zeichnet ein Bild; außerhalb des
+// sichtbaren Bereichs ruht sie. Bei „Bewegung reduzieren“ steht das Bild (dt = 0) und wird nur bei neuen Werten neu gezeichnet.
+function Motion({ w, h, still, frame }) {
+  const el = useRef(null), fn = useRef(frame), draw = useRef(null); fn.current = frame;
+  useEffect(() => {
+    const c = el.current, ctx = c.getContext("2d"), q = Math.min(2, window.devicePixelRatio || 1); let raf = 0, last = null, seen = true;
+    c.width = Math.round(w * q); c.height = Math.round(h * q);
+    const paint = (dt) => { ctx.setTransform(q, 0, 0, q, 0, 0); ctx.clearRect(0, 0, w, h); ctx.globalAlpha = 1; fn.current(ctx, dt, still); };
+    const step = (now) => { raf = seen ? requestAnimationFrame(step) : 0; if (last != null && now - last < 12) return; paint(last == null ? 0 : Math.min(0.1, (now - last) / 1000)); last = seen ? now : null; };
+    draw.current = () => still && paint(0);
+    if (still) { paint(0); return; }
+    const io = new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (seen && !raf) { last = null; raf = requestAnimationFrame(step); } }); io.observe(c);
+    raf = requestAnimationFrame(step);
+    return () => { cancelAnimationFrame(raf); io.disconnect(); };
+  }, [w, h, still]);
+  useEffect(() => { draw.current?.(); });
+  return html`<canvas ref=${el} class="motion" aria-hidden="true" />`;
+}
+
+// Kabelnetz als Baum: jedes Gerät hängt mit einem Stich an der Sammelleitung. Aus den Leistungen folgt für jedes Teilstück der
+// echte Fluss samt Richtung, und welche Quelle ihn speist (Farbe). taps: { id, x, y, p, c } von links nach rechts, p > 0 speist ein.
+// Messwerte passen nie ganz genau zusammen; der Rest wird beim Hausverbrauch (hub) ausgeglichen.
+function cableNet(taps, y, hub) {
+  const at = Math.max(0, taps.findIndex(t => t.id === hub)), segs = [], sum = (l) => sumBy(l, t => t.p);
+  taps.forEach((t, i) => {
+    const p = i === at ? -(sum(taps) - t.p) : t.p;
+    segs.push({ id: t.id, a: `g:${t.id}`, b: `k:${i}`, x1: t.x, y1: t.y, x2: t.x, y2: y, v: Math.abs(t.p) > 20 ? (p * t.p > 0 ? p : t.p) : 0, c: t.c });
+    if (i) segs.push({ id: `s:${i}`, a: `k:${i - 1}`, b: `k:${i}`, x1: taps[i - 1].x, y1: y, x2: t.x, y2: y, v: i <= at ? sum(taps.slice(0, i)) : -sum(taps.slice(i)) });
+  });
+  for (const s of segs) { s.on = Math.abs(s.v) > 20; s.dir = s.v < 0 ? -1 : 1; s.from = s.dir > 0 ? s.a : s.b; s.to = s.dir > 0 ? s.b : s.a; s.len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1); }
+  const tint = (s, deep = 0) => {                                       // Farbe der Quelle, bei mehreren gemischt nach Anteil
+    if (s.from.startsWith("g:") || deep > 20) return s.c || "#ffffff";
+    let c = null, w = 0;
+    for (const x of segs) if (x !== s && x.on && x.to === s.from) { const p = Math.abs(x.v), k = tint(x, deep + 1); c = c ? mix(c, k, p / (w + p)) : k; w += p; }
+    return c || s.c || "#ffffff";
+  };
+  for (const s of segs) if (s.on) s.tint = tint(s);
+  return segs;
+}
+
+// Lichtimpulse im Kabelnetz. Alle laufen gleich schnell und mit gemeinsamer Phase, darum teilen sie sich an Abzweigungen ohne
+// Sprung. Kehrt ein Teilstück um, blendet es kurz aus und schließt sich seinen Nachbarn wieder an.
+const PULSE = 92, TAIL = 58;
+function CableMotion({ segs, w, h, still }) {
+  const mem = useRef({ pos: 0, speed: 60, m: new Map() });
+  const frame = (ctx, dt, fixed) => {
+    const { m } = mem.current, total = segs.reduce((a, s) => a + (s.a[0] === "g" && s.on && s.dir > 0 ? Math.abs(s.v) : 0), 0);
+    mem.current.speed += (48 + 62 * Math.min(1, total / 8000) - mem.current.speed) * (1 - Math.exp(-dt / 0.8));
+    const pos = mem.current.pos += mem.current.speed * dt;
+    const phase = (s, o, node) => o.off + (node === s.a ? 0 : o.dir * s.len);
+    for (const s of segs) { let o = m.get(s.id); if (!o) m.set(s.id, o = { a: 0, dir: 0, off: 0, b: s.b1 }); o.live = s.on && o.dir === s.dir; }
+    for (const s of segs) {
+      const o = m.get(s.id);
+      if (s.on && o.dir !== s.dir && o.a < 0.03) {
+        const near = [s.from, s.to].flatMap(n => segs.filter(x => x !== s && (x.a === n || x.b === n) && m.get(x.id).live).map(x => [n, phase(x, m.get(x.id), n)]))[0];
+        o.dir = s.dir; o.off = near ? (near[0] === s.a ? near[1] : near[1] - s.dir * s.len) : 0; o.live = true;
+      }
+      const want = o.live ? 1 : 0; o.a = fixed ? want : o.a + (want - o.a) * (1 - Math.exp(-dt / 0.22)); o.b += (s.b1 - o.b) * (fixed ? 1 : 1 - Math.exp(-dt / 0.5));
+      if (o.a < 0.02 || !o.dir) continue;
+      const start = o.dir > 0 ? o.off : o.off - s.len, ux = (s.x2 - s.x1) / s.len * o.dir, uy = (s.y2 - s.y1) / s.len * o.dir, x0 = o.dir > 0 ? s.x1 : s.x2, y0 = o.dir > 0 ? s.y1 : s.y2;
+      ctx.fillStyle = "#fff"; ctx.lineCap = "butt"; ctx.lineWidth = Math.max(2.5, o.b * .5);
+      for (let u = (((pos - start) % PULSE) + PULSE) % PULSE; u < s.len + TAIL; u += PULSE) {        // u: Kopf des Impulses, gemessen vom Anfang des Teilstücks
+        const e = Math.min(s.len, u), b = Math.max(0, u - TAIL), at = (d) => [x0 + ux * d, y0 + uy * d];
+        const g = ctx.createLinearGradient(...at(u - TAIL), ...at(u));
+        for (const q of [0, .25, .5, .75, 1]) g.addColorStop(q, `rgba(255,255,255,${(.95 * q ** 1.7).toFixed(3)})`);
+        ctx.globalAlpha = o.a; ctx.strokeStyle = g; ctx.beginPath(); ctx.moveTo(...at(b)); ctx.lineTo(...at(e)); ctx.stroke();
+        if (u <= s.len) { ctx.globalAlpha = o.a * .95; ctx.beginPath(); const w = Math.atan2(uy, ux); ctx.arc(x0 + ux * u, y0 + uy * u, ctx.lineWidth / 2, w - Math.PI / 2, w + Math.PI / 2); ctx.fill(); }
+      }
+    }
+  };
+  return html`<${Motion} w=${w} h=${h} still=${still} frame=${frame} />`;
+}
+
+// Lichtwellen in den Bändern des Energiestroms, von der Quelle zum Verbraucher
+function BandMotion({ bands, x1, x2, w, h, still }) {
+  const mem = useRef({ pos: 0, m: new Map() });
+  const frame = (ctx, dt, fixed) => {
+    const { m } = mem.current, pos = mem.current.pos += 95 * dt, L = 210, span = x2 - x1;
+    for (const id of [...m.keys()]) if (!bands.some(b => b.id === id)) m.delete(id);
+    bands.forEach((b, n) => {
+      const a0 = m.get(b.id) ?? 0, a = fixed ? 1 : a0 + (1 - a0) * (1 - Math.exp(-dt / 0.4)), g = ctx.createLinearGradient(x1, 0, x2, 0), steps = 48; m.set(b.id, a);
+      for (let i = 0; i <= steps; i++) {
+        const u = ((((pos + n * 67 - span * i / steps) % L) + L) % L) / L;                              // 0 Kopf der Welle, dahinter klingt sie aus
+        const f = u > .93 ? (u - .93) / .07 : Math.max(0, 1 - u / .62) ** 1.8, edge = Math.min(1, i / 4, (steps - i) / 4);
+        g.addColorStop(i / steps, `rgba(255,255,255,${(.5 * a * f * edge).toFixed(3)})`);
+      }
+      ctx.fillStyle = g; ctx.fill(new Path2D(b.d));
+    });
+  };
+  return html`<${Motion} w=${w} h=${h} still=${still} frame=${frame} />`;
+}
+
 // Ansicht „Haus“: Strom läuft in Erdkabeln zwischen Dach, Netz, Speicher und Verbrauchern
 function HousePicture({ nodes, w, still, open, pick }) {
   const [now, setNow] = useState(() => new Date());
@@ -1045,19 +1135,21 @@ function HousePicture({ nodes, w, still, open, pick }) {
   const has = Object.fromEntries(["pv", "grid", "battery", "ev", "heater"].map(id => [id, !!by[id]])), wx = P.h1 + (nar ? 20 : 23), mx = P.h0 + hw / 2;
   const cars = (by.ev?.items || []).map(x => x.dev?.values.status), scene = { W, H, G, RT, RB, P, nar, sun: sunNow(now), has, soc: by.battery?.soc == null ? null : Math.max(0, Math.min(100, by.battery.soc)), heat: on("heater") ? color("heater") : null, car: on("ev") || !cars.length || cars.some(x => x !== 0), wbOn: on("ev") };
   const key = JSON.stringify([scene, color("battery")]), art = useMemo(() => houseScene(scene), [key]);
-  // Wege immer vom Gerät zum Knoten unter dem Haus, der Verbrauch vom Knoten weg; Tempo < 0 läuft rückwärts
-  const path = { pv: `M${mx},${RB + 4}V${BY}`, grid: `M${P.grid},${G}V${BY}H${mx}`, battery: `M${P.battery},${G}V${BY}H${mx}`, load: `M${mx},${BY}H${P.load}V${RB + (nar ? 74 : 80)}`, heater: `M${mx},${BY}H${P.tx}V${G - 6}`, ev: `M${mx},${BY}H${wx}V${G - 50}` };
-  const len = { pv: BY - RB - 4, grid: 40 + mx - P.grid, battery: 40 + mx - P.battery, load: mx - P.load + BY - RB - 76, heater: 46 + P.tx - mx, ev: 90 + wx - mx };
-  const cables = ["grid", "battery", "ev", "heater", "load", "pv"].filter(id => by[id]).map(id => { const v = by[id].v || 0; return { id, on: on(id), b: 5 + 11 * Math.min(1, Math.abs(v) / Math.max(8000, ...nodes.map(n => Math.abs(n.v || 0)))), c: mix(color(id === "load" ? "home" : id), "#ffffff", .28), dir: id === "battery" ? -Math.sign(v) : id === "grid" ? Math.sign(v) : 1, v }; });
+  // Ein Netz mit Sammelleitung unter dem Haus; die Farbe eines Kabels zeigt, woher sein Strom kommt
+  const src = (id) => mix(color(id), "#ffffff", .22), taps = [["grid", P.grid, G, 1], ["battery", P.battery, G, -1], ["load", P.load, RB + (nar ? 74 : 80), -1], ["pv", mx, RB + 4, 1], ["heater", P.tx, G - 6, -1], ["ev", wx, G - 50, -1]]
+    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: x * k, y: y * k, p: sign * (by[id].v || 0), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
+  const net = cableNet(taps, BY * k, by.load ? "load" : "grid"), full = Math.max(8000, ...net.map(s => Math.abs(s.v)));
+  for (const s of net) s.b1 = s.on ? (nar ? 4.5 : 5.5) + (nar ? 7 : 11) * Math.sqrt(Math.abs(s.v) / full) : 4;
+  const cable = (s, cls, extra) => html`<path key=${cls + s.id} class=${`cb ${cls}`} d=${`M${s.x1},${s.y1}L${s.x2},${s.y2}`} style=${`stroke-width:${s.b1 + extra}px${s.on ? `;stroke:${s.tint}` : ""}`} />`;
   const cols = ["grid", "battery", "load", "heater", "ev"].filter(id => by[id]), cap = nar ? 62 : 104;
   const spot = (id) => { const i = cols.indexOf(id), x = P[id], l = Math.max(x - cap, i ? (P[cols[i - 1]] + x) / 2 : 0), r = Math.min(x + cap, i < cols.length - 1 ? (P[cols[i + 1]] + x) / 2 : W), h = Math.min(x - l, r - x), y = id === "grid" ? G - 215 : id === "load" ? RB + 8 : G - 124; return `left:${(x - h) * k}px;width:${2 * h * k}px;top:${y * k}px;bottom:4px`; };
   const label = (n, style, cls = "") => { const id = n.id, name = id === "pv" ? "Sonne" : id === "load" ? "Haus" : id === "ev" ? (n.items.length > 1 ? "Wallboxen" : "Wallbox") : id === "heater" ? (n.items.length === 1 && n.items[0].dev?.kind === "heater" ? "Heizstab" : "Heizung")
       : nar && id === "grid" ? (n.v < -20 ? "Ins Netz" : "Netz") : nar ? "Speicher" : n.name;
     return html`<button type="button" key=${id} class=${`hl ${cls}${open === id ? " sel" : ""}`} style=${style} disabled=${!n.items.length} aria-expanded=${open === id} onClick=${() => pick(id)}><span>${name}</span><b>${PW(n.v == null ? null : Math.abs(n.v))}</b>${id !== "pv" && html`<small>${n.soc != null ? `${pct(n.soc)} voll` : "\u00a0"}</small>`}</button>`; };
   return html`<div class=${`house${scene.sun.el < 3 ? " night" : ""}`} style=${`height:${H * k}px`}>
-    <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} />
-      ${cables.map(c => html`<path key=${c.id} d=${path[c.id]} fill="none" stroke=${c.on ? c.c : "#0005"} stroke-width=${c.on ? c.b : 5} stroke-linejoin="round" />`)}<circle cx=${mx} cy=${BY} r="9" fill="#fff" /></svg>
-    <svg class="flow-dots" viewBox=${`0 0 ${W} ${H}`} aria-hidden="true">${cables.map(c => html`<${FlowDots} key=${c.id} d=${path[c.id]} len=${len[c.id]} color="#fff" still=${still} speed=${c.on ? c.dir * (22 + 26 * Math.min(1, Math.abs(c.v) / 5000)) : 0} />`)}</svg>
+    <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} /></svg>
+    <svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true">${net.filter(s => !s.on).map(s => cable(s, "off", 0))}<g opacity=".28">${net.filter(s => s.on).map(s => cable(s, "glow", 8))}</g>${net.filter(s => s.on).map(s => cable(s, "on", 0))}</svg>
+    <${CableMotion} segs=${net} w=${w} h=${Math.round(H * k)} still=${still} />
     ${by.pv && label(by.pv, `left:${(mx - 130) * k}px;width:${260 * k}px;top:${RT * k - 62}px;height:${(RB - RT) * k + 62}px`, "top")}${cols.map(id => label(by[id], spot(id)))}</div>`;
 }
 
@@ -1078,13 +1170,14 @@ function StreamPicture({ top, low, w, still, open, pick }) {
     const t = v * K, y1 = a.at + t / 2, y2 = b.at + t / 2; a.at += t; b.at += t; a.left -= v; b.left -= v;
     bands.push({ id: `${a.n.id}-${b.n.id}`, v, t: Math.max(2, t), y1, y2, a: color(a.n.c), b: color(b.n.c) });
   }
-  const curve = (y1, y2) => `M${bw},${y1}C${w / 2},${y1} ${w / 2},${y2} ${w - bw},${y2}`, span = w - 2 * bw;
+  const curve = (y1, y2) => `M${bw},${y1}C${w / 2},${y1} ${w / 2},${y2} ${w - bw},${y2}`,
+    area = (b) => `${curve(b.y1 - b.t / 2, b.y2 - b.t / 2)}V${b.y2 + b.t / 2}C${w / 2},${b.y2 + b.t / 2} ${w / 2},${b.y1 + b.t / 2} ${bw},${b.y1 + b.t / 2}Z`;
   const box = ({ n, y, h }, right) => { const act = n.p > 20, c = color(n.c);
     return html`<button type="button" key=${(right ? "r" : "l") + n.id} class=${`sb${act ? " on" : ""}${open === n.id ? " sel" : ""}`} disabled=${!n.items.length} aria-expanded=${open === n.id} onClick=${() => pick(n.id)} style=${`${right ? "right" : "left"}:0;top:${y}px;width:${bw}px;height:${h}px;${act ? `background:${c};color:${inkOn(c)}` : ""}`}>
       <span>${n.name}</span><b>${n.offline ? "offline" : act ? PW(n.p) : "ruht"}${n.soc != null && (!right || !nar) ? html`<small> ${pct(n.soc)}</small>` : ""}</b></button>`; };
   return html`<div class="stream" style=${`height:${H}px`}><svg viewBox=${`0 0 ${w} ${H}`} aria-hidden="true">${bands.map(b => html`<g key=${b.id}><linearGradient id=${`sg-${b.id}`} gradientUnits="userSpaceOnUse" x1=${bw} x2=${w - bw}><stop stop-color=${b.a} /><stop offset="1" stop-color=${b.b} /></linearGradient>
-        <path d=${`${curve(b.y1 - b.t / 2, b.y2 - b.t / 2)}V${b.y2 + b.t / 2}C${w / 2},${b.y2 + b.t / 2} ${w / 2},${b.y1 + b.t / 2} ${bw},${b.y1 + b.t / 2}Z`} fill=${`url(#sg-${b.id})`} opacity=".68" /></g>`)}</svg>
-    <svg class="flow-dots" viewBox=${`0 0 ${w} ${H}`} aria-hidden="true">${bands.map(b => { const n = Math.max(1, Math.min(5, Math.round(b.t / 20))); return html`<g key=${b.id}>${Array.from({ length: n }, (_, i) => { const e = (i + .5 - n / 2) * b.t / n; return html`<${FlowDots} key=${i} d=${curve(b.y1 + e, b.y2 + e)} len=${Math.hypot(span, b.y2 - b.y1) * 1.04} phase=${i * .37} color="#fff" still=${still} speed=${24 + 26 * Math.min(1, b.v / 5000)} />`; })}</g>`; })}</svg>
+        <path d=${area(b)} fill=${`url(#sg-${b.id})`} opacity=".68" /></g>`)}</svg>
+    <${BandMotion} bands=${bands.map(b => ({ id: b.id, d: area(b) }))} x1=${bw} x2=${w - bw} w=${w} h=${Math.round(H)} still=${still} />
     ${A.map(x => box(x, false))}${B.map(x => box(x, true))}</div>`;
 }
 
@@ -1143,7 +1236,7 @@ function Busbar({ st, devs, loads, admin, view }) {
         ${x.soc != null && html`<span class="muted">${pct(x.soc)}</span>`}<b>${x.offline ? "offline" : PW(x.v == null ? null : Math.abs(x.v))}</b></button>`)}</div>`}
       ${cur?.dev && html`<${FlowDevice} sel=${cur} />`}</div>`}
     ${!under && loads.length > 0 && html`<div class="bus-ctl">${loads.map(d => html`<div key=${d.id}><div class="row"><strong style="flex:1">${d.name}</strong>${single ? "" : html`<b>${d.online ? PW(d.load_power ?? d.values.power ?? 0) : "offline"}</b>`}</div><${LoadControl} d=${d} admin=${admin} /></div>`)}</div>`}
-    ${reduced && html`<p class="small muted">${forced ? "Animation läuft, obwohl sie auf diesem Gerät ausgeschaltet ist." : "Animationen sind in den Einstellungen dieses Geräts ausgeschaltet."}
+    ${reduced && html`<p class="small muted">${forced ? "" : "Animationen sind in den Einstellungen dieses Geräts ausgeschaltet."}
       <button class="ghost small" onClick=${() => { setForced(!forced); lsSet(FLOW_MOTION_KEY, !forced); }}>${forced ? "Animation anhalten" : "Animation trotzdem zeigen"}</button></p>`}</section>`;
 }
 

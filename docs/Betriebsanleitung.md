@@ -60,7 +60,7 @@ Ganz oben wählt jeder Benutzer sein Bild. Die Wahl wird gespeichert und gilt au
 
 | Bild | Was es zeigt |
 |---|---|
-| **Haus** | Gezeichnetes Haus mit allem, was die Anlage hat. Der Strom läuft in Erdkabeln, die Punkte zeigen die Richtung. Der Speicher ist so voll wie in Wirklichkeit, der Himmel folgt der Uhrzeit. Steht kein Auto in der Garage, ist an keiner Wallbox eines angesteckt |
+| **Haus** | Gezeichnetes Haus mit allem, was die Anlage hat. Der Strom läuft in Erdkabeln: Die Lichtimpulse zeigen die Richtung, die Farbe die Quelle (gelb Sonne, grün Speicher, beerenrot Netz, dazwischen gemischt). Der Speicher ist so voll wie in Wirklichkeit, der Himmel folgt der Uhrzeit. Steht kein Auto in der Garage, ist an keiner Wallbox eines angesteckt |
 | **Energiestrom** | Links die Quellen, rechts die Verbraucher. Je breiter das Band, desto mehr Leistung |
 | **Stromschiene** | Schaltplan mit Kupferschiene: oben PV, Netz und Speicher, unten die Verbraucher |
 
