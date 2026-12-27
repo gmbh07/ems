@@ -99,8 +99,10 @@ const fmtMetric = (k, v, unit, kind) => {
 // Farben folgen dem Objekt, nie der Reihenfolge
 const COLOR = { grid: "--s1", grid_import: "--s1", pv: "--s2", pv_direct: "--s2", battery: "--s3", battery_charge: "--s3", battery_discharge: "--batt-out", grid_export: "--s4", home: "--s5", ev: "--s6", heater: "--s7", soc: "--s3" };
 // Neue Ansicht: Sonne gelb, Haus blau, Netz beerenrot (Bezug kräftig, Einspeisung hell); auch bei Farbsehschwäche unterscheidbar
-const COLOR_NEU = { ...COLOR, grid: "--net", grid_import: "--net", grid_export: "--net-out", pv: "--s4", pv_direct: "--s4", home: "--s1" };
-// Ansicht des Benutzers: "neu" (Stromschiene) oder "klassisch"; im Browser gemerkt, damit die Anmeldeseite passt
+const COLOR_NEU = { ...COLOR, grid: "--net", grid_import: "--net", grid_export: "--net-out", pv: "--s4", pv_direct: "--s4", home: "--s1", ev: "--s7", heater: "--heat" };
+// Bild der neuen Übersicht: haus, strom (Energiestrom) oder schiene (Stromschiene)
+let uiPicture = "haus";
+// Ansicht des Benutzers: "neu" oder "klassisch"; im Browser gemerkt, damit die Anmeldeseite passt
 let uiDesign = "neu";
 const setDesign = (d) => {
   uiDesign = d === "klassisch" ? d : "neu"; document.documentElement.dataset.design = uiDesign;
@@ -419,9 +421,10 @@ let flowIds = 0;
 // an. Wer sie trotzdem sehen will, schaltet sie am Energiefluss ein – gespeichert im Browser, also je Gerät.
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const FLOW_MOTION_KEY = "ems-flow-motion";
-function FlowDots({ x1, y1, x2, y2, speed, color: c, still }) {
-  const dots = useRef(null), st = useRef({ pos: 0, v: 0, a: 0, shown: null }), [id] = useState(() => `flow${++flowIds}`);
-  const len = Math.hypot(x2 - x1, y2 - y1), gap = len / FLOW_DOTS;
+// Mit d (Weg) und len (ungefähre Länge) laufen sie auf einem beliebigen Weg, gleichmäßig hell und dichter.
+function FlowDots({ x1, y1, x2, y2, d, len: dl, phase = 0, speed, color: c, still }) {
+  const dots = useRef(null), st = useRef({ pos: phase, v: 0, a: 0, shown: null }), [id] = useState(() => `flow${++flowIds}`);
+  const len = d ? Math.round(dl) : Math.hypot(x2 - x1, y2 - y1), gap = d ? 19 : len / FLOW_DOTS;
   useEffect(() => {
     const line = (dt) => {
       const s = st.current, el = dots.current, k = 1 - Math.exp(-dt / 0.6);
@@ -435,6 +438,7 @@ function FlowDots({ x1, y1, x2, y2, speed, color: c, still }) {
     flowRun(line);
     return () => flowTick.lines.delete(line);
   }, [speed, len, still]);
+  if (d) return html`<path ref=${dots} d=${d} pathLength=${len} stroke=${c} stroke-dasharray=${`0 ${gap}`} />`;
   return html`<g><linearGradient id=${id} gradientUnits="userSpaceOnUse" x1=${x1} y1=${y1} x2=${x2} y2=${y2} style=${`color:${c}`}>
       ${[[0, 0], [0.14, 1], [0.86, 1], [1, 0]].map(([o, a]) => html`<stop key=${o} offset=${o} stop-color="currentColor" stop-opacity=${a} />`)}</linearGradient>
     <path ref=${dots} d=${`M${x1},${y1} L${x2},${y2}`} stroke=${`url(#${id})`} stroke-dasharray=${`0 ${gap}`} /></g>`;
@@ -988,15 +992,112 @@ function usePoll(fn, ms, deps = []) {
 // ====================================================================== Neue Übersicht: Stromschiene und Tagesbogen
 const PW = (v) => v == null ? "–" : Math.abs(v) >= 9995 ? `${nf1.format(v / 1000)}\u00a0kW` : Math.abs(v) >= 1000 ? `${nf2.format(v / 1000)}\u00a0kW` : `${nf0.format(v)}\u00a0W`;
 
-// Einlinienschema: oben PV, Netz und Speicher, unten die Verbraucher. Die Breite der Leitung zeigt die Leistung, der Pfeil
+// Farben mischen (#rrggbb)
+const mix = (a, b, t) => /^#[0-9a-f]{6}$/i.test(a) && /^#[0-9a-f]{6}$/i.test(b) ? "#" + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, "0")).join("") : a;
+// Schriftfarbe auf einer Farbfläche
+const inkOn = (c) => /^#[0-9a-f]{6}$/i.test(c) && [1, 3, 5].reduce((s, i, n) => s + [0.299, 0.587, 0.114][n] * parseInt(c.slice(i, i + 2), 16), 0) > 120 ? "#14181c" : "#fff";
+
+// Sonnenstand für den Himmel im Bild. Die Mitte Österreichs genügt, die Regelung rechnet nicht damit.
+function sunNow(date = new Date()) {
+  const R = Math.PI / 180, lat = 47.6 * R, day = Math.floor((date - Date.UTC(date.getUTCFullYear(), 0, 0)) / 864e5);
+  const dec = 23.44 * R * Math.sin(2 * Math.PI * (284 + day) / 365), B = 2 * Math.PI * (day - 81) / 364, eot = 9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B);
+  const ha = ((date.getUTCHours() * 60 + date.getUTCMinutes() + 4 * 14.5 + eot) / 4 - 180), half = Math.acos(-Math.tan(lat) * Math.tan(dec)) / R;
+  return { el: Math.asin(Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha * R)) / R, a: (ha + half) / (2 * half) };   // a: 0 Aufgang, 1 Untergang
+}
+
+// Das gezeichnete Haus als SVG-Text (nur Zahlen und feste Farben). Gezeichnet wird nur, was die Anlage hat.
+function houseScene({ W, H, G, RT, RB, P, nar, sun, has, soc, heat, car, wbOn }) {
+  const day = Math.max(0, Math.min(1, (sun.el + 3) / 11)), dusk = Math.max(0, 1 - Math.abs(sun.el - 1.5) / 6), dark = (c) => mix(mix(c, "#141c36", .62), c, day);
+  const hw = P.h1 - P.h0, tx = P.tx, cx = P.ev, big = nar ? 0 : 1, lit = mix("#ffdc7a", "#d9f0fb", day), wood = dark("#8a6d52"), sx = W * (.05 + .9 * sun.a), sy = G - 60 - (G - 102) * Math.sin(Math.max(0, Math.min(1, sun.a)) * Math.PI);
+  const grad = (id, a, b, x = 0) => `<linearGradient id="${id}" x2="${x}" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`;
+  const tree = (x, q) => `<path d="M${x - 4 * q},${G}v${-50 * q}h${8 * q}v${50 * q}Z" fill="${dark("#7a5236")}"/><circle cx="${x}" cy="${G - 78 * q}" r="${36 * q}" fill="${dark("#2f8a51")}"/><circle cx="${x - 10 * q}" cy="${G - 88 * q}" r="${20 * q}" fill="${dark("#4cab69")}"/>`;
+  const trees = nar ? (has.ev ? [] : [[430, .8], [468, .6]]) : [...(has.battery ? [[238, .7]] : [[238, .7], [312, .95]]), ...(has.ev ? [[935, 1], [972, .72]] : [[740, .7], [830, 1], [900, .8]])];
+  const panel = [0, 1, 2, 3, 4].map(i => { const u = i / 5 + .012, v = (i + 1) / 5 - .012, X = (t, q) => P.h0 - 12 + (hw + 24) * t + (30 - 60 * t) * q, Y = (q) => RT + (RB - RT) * q;
+    return [[.06, .47], [.53, .94]].map(([q, r]) => `<path d="M${X(u, 1 - q)},${Y(q)}L${X(v, 1 - q)},${Y(q)}L${X(v, 1 - r)},${Y(r)}L${X(u, 1 - r)},${Y(r)}Z" fill="url(#hs-pan)" stroke="#8fb4d8" stroke-width=".8"/>`).join(""); }).join("");
+  const stars = day < .25 ? Array.from({ length: 46 }, (_, i) => `<circle cx="${(i * 173.7) % W}" cy="${(i * 67.3) % (G - 130)}" r="${.8 + i % 3 * .5}"/>`).join("") : "";
+  const mast = big ? [28, 48, 38, 24, 16] : [18, 34, 28, 16, 12], bw = big ? 60 : 36, bi = big ? 34 : 20, win = big ? 52 : 46, wx = P.h1 + (big ? 23 : 20);
+  return `<defs>${grad("hs-sky", mix(mix("#101a3a", "#4fb0ee", day), "#7a5fa8", dusk * .5), mix(mix("#2c3f74", "#d3effb", day), "#ffb27a", dusk * .8))}${grad("hs-pan", mix("#16294d", "#3f7cc4", day), mix("#0f1c38", "#1c3f78", day), 1)}${grad("hs-car", dark("#ff7a5a"), dark("#c93a22"))}</defs>
+    <rect width="${W}" height="${H}" fill="url(#hs-sky)"/>${stars && `<g fill="#fff" opacity="${((.25 - day) * 3.2).toFixed(2)}">${stars}</g><path d="M${W * .84},52a24,24 0 1 0 26,34a20,20 0 1 1 -26,-34" fill="#fdf3cf" opacity="${1 - day * 4}"/>`}
+    ${sun.a > -.02 && sun.a < 1.02 ? `<circle cx="${sx}" cy="${sy}" r="42" fill="#fff3b0" opacity=".35"/><circle cx="${sx}" cy="${sy}" r="29" fill="${mix("#ff9a3d", "#ffd21f", day)}"/>` : ""}
+    <g fill="#fff" opacity="${(.15 + day * .7).toFixed(2)}"><path d="M${W * .1 + sun.a * 60},112a18,18 0 0 1 34,-8a22,22 0 0 1 40,6a13,13 0 0 1 4,26h-74a12,12 0 0 1 -4,-24z"/><path d="M${W * .72 + sun.a * 40},70a14,14 0 0 1 27,-6a18,18 0 0 1 32,5a10,10 0 0 1 3,20h-60a10,10 0 0 1 -2,-19z"/></g>
+    <path d="M0,${G - 70}C${W * .2},${G - 150} ${W * .34},${G - 60} ${W * .55},${G - 105}S${W * .88},${G - 140} ${W},${G - 80}V${G}H0Z" fill="${dark("#8cc7a5")}"/><path d="M0,${G - 26}C${W * .25},${G - 70} ${W * .5},${G - 10} ${W * .72},${G - 46}S${W},${G - 40} ${W},${G - 30}V${G + 2}H0Z" fill="${dark("#5fae6a")}"/>
+    ${trees.map(([x, q]) => tree(x, q)).join("")}<rect y="${G}" width="${W}" height="${H - G}" fill="${mix("#2b2230", "#5b4033", day)}"/><rect y="${G}" width="${W}" height="9" fill="${dark("#4a9a55")}"/>
+    ${has.grid ? `<g stroke="${dark("#50606e")}" fill="none" stroke-width="${3 + big}"><path d="M${P.grid - mast[0]},${G}L${P.grid - 6},${G - 215}h12L${P.grid + mast[0]},${G}M${P.grid - mast[1]},${G - 178}h${2 * mast[1]}M${P.grid - mast[2]},${G - 140}h${2 * mast[2]}M${P.grid - mast[3]},${G - 30}L${P.grid + mast[4]},${G - 95}L${P.grid - 9},${G - 140}M${P.grid + mast[3]},${G - 30}L${P.grid - mast[4]},${G - 95}L${P.grid + 9},${G - 140}"/><path stroke-width="1.6" d="M0,${G - 158}Q${P.grid / 3},${G - 160} ${P.grid - mast[1]},${G - 172}M0,${G - 120}Q${P.grid / 3},${G - 122} ${P.grid - mast[2]},${G - 134}"/></g>` : ""}
+    ${has.ev ? `<path d="M${P.h1 - 4},${G - 108}H${P.g1}V${G}H${P.h1 - 4}Z" fill="${dark("#e4dccb")}"/><path d="M${P.h1 - 4},${G - 122}H${P.g1 + 8}V${G - 104}H${P.h1 - 4}Z" fill="${dark("#4b5561")}"/><rect x="${P.h1 + 10}" y="${G - 90}" width="${P.g1 - P.h1 - 20}" height="90" fill="${mix("#6b5a48", "#5a636d", day)}"/>
+    ${car ? `<g transform="translate(${cx + (big ? 8 : 2)},${G}) scale(${big ? 1 : .54})"><path d="M-78,-12V-32Q-76,-42 -58,-45L-38,-68Q-34,-72 -26,-72H20Q28,-72 34,-66L54,-45Q76,-42 78,-30V-12Z" fill="url(#hs-car)"/><path d="M-46,-46L-30,-64H-4V-46ZM3,-46V-64H20L38,-46Z" fill="${dark("#cfe8f5")}"/>${[-46, 46].map(x => `<circle cx="${x}" cy="-12" r="13" fill="#1b1f24"/><circle cx="${x}" cy="-12" r="5" fill="#aab4bc"/>`).join("")}</g><path d="M${wx},${G - 50}q2,34 ${big ? 22 : 16},${big ? 22 : 28}" fill="none" stroke="#111" stroke-width="3"/>` : ""}
+    <rect x="${P.h1 + 14}" y="${G - 78}" width="${big ? 18 : 12}" height="${big ? 28 : 20}" rx="3" fill="#fff"/><circle cx="${wx}" cy="${G - 70}" r="3" fill="${wbOn ? "#00c48f" : "#9aa4ac"}"/>` : ""}
+    <rect x="${P.h0}" y="${RB}" width="${hw}" height="${G - RB}" fill="${dark("#fbf4e6")}"/>
+    <rect x="${P.h0 + hw * .08}" y="${RB + 26}" width="${hw * .38}" height="${win}" fill="${lit}" stroke="${wood}" stroke-width="4"/><path d="M${P.load},${RB + 26}v${win}" stroke="${wood}" stroke-width="3"/>
+    ${has.heater ? `<rect x="${P.h0 + hw * .58}" y="${RB + 20}" width="${hw * .36}" height="${G - RB - 20}" fill="${mix("#4a3b46", "#cdb99b", day)}"/><rect x="${tx - hw * .11}" y="${G - 104}" width="${hw * .22}" height="98" rx="${hw * .09}" fill="#eef2f4"/><rect x="${tx - hw * .11}" y="${G - 78}" width="${hw * .22}" height="72" rx="${hw * .09}" fill="${heat || "#c3ccd2"}"/><path d="M${tx - hw * .05},${G - 30}h${hw * .1}m${-hw * .1},-9h${hw * .1}m${-hw * .1},-9h${hw * .1}" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>`
+      : `<rect x="${P.h0 + hw * .64}" y="${G - 92}" width="${hw * .2}" height="92" fill="${dark("#a5452f")}" stroke="${wood}" stroke-width="4"/><circle cx="${P.h0 + hw * .8}" cy="${G - 44}" r="3" fill="#fff"/>`}
+    <path d="M${P.h0 - 12},${RB}L${P.h0 + 18},${RT}H${P.h1 - 18}L${P.h1 + 12},${RB}Z" fill="${dark("#a5452f")}"/>${has.pv ? panel : ""}<rect x="${P.h0 - 14}" y="${RB - 1}" width="${hw + 28}" height="7" fill="${dark("#6d2c1e")}"/>
+    ${has.battery ? `<g transform="translate(${P.battery},${G})"><rect x="${-bw / 2}" y="-96" width="${bw}" height="96" rx="6" fill="${dark("#f4f6f7")}" stroke="${dark("#9aa6ae")}" stroke-width="2"/><rect x="${-bi / 2}" y="-86" width="${bi}" height="70" rx="3" fill="#2d363d"/>${soc != null ? `<rect x="${-bi / 2}" y="${-16 - .7 * soc}" width="${bi}" height="${.7 * soc}" rx="3" fill="${color("battery")}"/>` : ""}</g>` : ""}`;
+}
+
+// Ansicht „Haus“: Strom läuft in Erdkabeln zwischen Dach, Netz, Speicher und Verbrauchern
+function HousePicture({ nodes, w, still, open, pick }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
+  const by = Object.fromEntries(nodes.map(n => [n.id, n])), nar = w < 620, W = nar ? 500 : 1000, k = w / W, on = (id) => Math.abs(by[id]?.v || 0) > 20;
+  const G = Math.round((nar ? 334 : 344) + 62 / k), H = G + 48 + 88 / k, RT = G - (nar ? 232 : 250), RB = G - (nar ? 140 : 150), BY = G + 40;
+  const P = nar ? { grid: 45, battery: 141, h0: 172, h1: 382, g1: 496 } : { grid: 130, battery: 318, h0: 375, h1: 655, g1: 880 }, hw = P.h1 - P.h0;
+  P.load = P.h0 + hw * .27; P.tx = P.heater = P.h0 + hw * .76; P.ev = (P.h1 + P.g1) / 2;
+  const has = Object.fromEntries(["pv", "grid", "battery", "ev", "heater"].map(id => [id, !!by[id]])), wx = P.h1 + (nar ? 20 : 23), mx = P.h0 + hw / 2;
+  const cars = (by.ev?.items || []).map(x => x.dev?.values.status), scene = { W, H, G, RT, RB, P, nar, sun: sunNow(now), has, soc: by.battery?.soc == null ? null : Math.max(0, Math.min(100, by.battery.soc)), heat: on("heater") ? color("heater") : null, car: on("ev") || !cars.length || cars.some(x => x !== 0), wbOn: on("ev") };
+  const key = JSON.stringify([scene, color("battery")]), art = useMemo(() => houseScene(scene), [key]);
+  // Wege immer vom Gerät zum Knoten unter dem Haus, der Verbrauch vom Knoten weg; Tempo < 0 läuft rückwärts
+  const path = { pv: `M${mx},${RB + 4}V${BY}`, grid: `M${P.grid},${G}V${BY}H${mx}`, battery: `M${P.battery},${G}V${BY}H${mx}`, load: `M${mx},${BY}H${P.load}V${RB + (nar ? 74 : 80)}`, heater: `M${mx},${BY}H${P.tx}V${G - 6}`, ev: `M${mx},${BY}H${wx}V${G - 50}` };
+  const len = { pv: BY - RB - 4, grid: 40 + mx - P.grid, battery: 40 + mx - P.battery, load: mx - P.load + BY - RB - 76, heater: 46 + P.tx - mx, ev: 90 + wx - mx };
+  const cables = ["grid", "battery", "ev", "heater", "load", "pv"].filter(id => by[id]).map(id => { const v = by[id].v || 0; return { id, on: on(id), b: 5 + 11 * Math.min(1, Math.abs(v) / Math.max(8000, ...nodes.map(n => Math.abs(n.v || 0)))), c: mix(color(id === "load" ? "home" : id), "#ffffff", .28), dir: id === "battery" ? -Math.sign(v) : id === "grid" ? Math.sign(v) : 1, v }; });
+  const cols = ["grid", "battery", "load", "heater", "ev"].filter(id => by[id]), cap = nar ? 62 : 104;
+  const spot = (id) => { const i = cols.indexOf(id), x = P[id], l = Math.max(x - cap, i ? (P[cols[i - 1]] + x) / 2 : 0), r = Math.min(x + cap, i < cols.length - 1 ? (P[cols[i + 1]] + x) / 2 : W), h = Math.min(x - l, r - x), y = id === "grid" ? G - 215 : id === "load" ? RB + 8 : G - 124; return `left:${(x - h) * k}px;width:${2 * h * k}px;top:${y * k}px;bottom:4px`; };
+  const label = (n, style, cls = "") => { const id = n.id, name = id === "pv" ? "Sonne" : id === "load" ? "Haus" : id === "ev" ? (n.items.length > 1 ? "Wallboxen" : "Wallbox") : id === "heater" ? (n.items.length === 1 && n.items[0].dev?.kind === "heater" ? "Heizstab" : "Heizung")
+      : nar && id === "grid" ? (n.v < -20 ? "Ins Netz" : "Netz") : nar ? "Speicher" : n.name;
+    return html`<button type="button" key=${id} class=${`hl ${cls}${open === id ? " sel" : ""}`} style=${style} disabled=${!n.items.length} aria-expanded=${open === id} onClick=${() => pick(id)}><span>${name}</span><b>${PW(n.v == null ? null : Math.abs(n.v))}</b>${id !== "pv" && html`<small>${n.soc != null ? `${pct(n.soc)} voll` : "\u00a0"}</small>`}</button>`; };
+  return html`<div class=${`house${scene.sun.el < 3 ? " night" : ""}`} style=${`height:${H * k}px`}>
+    <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} />
+      ${cables.map(c => html`<path key=${c.id} d=${path[c.id]} fill="none" stroke=${c.on ? c.c : "#0005"} stroke-width=${c.on ? c.b : 5} stroke-linejoin="round" />`)}<circle cx=${mx} cy=${BY} r="9" fill="#fff" /></svg>
+    <svg class="flow-dots" viewBox=${`0 0 ${W} ${H}`} aria-hidden="true">${cables.map(c => html`<${FlowDots} key=${c.id} d=${path[c.id]} len=${len[c.id]} color="#fff" still=${still} speed=${c.on ? c.dir * (22 + 26 * Math.min(1, Math.abs(c.v) / 5000)) : 0} />`)}</svg>
+    ${by.pv && label(by.pv, `left:${(mx - 130) * k}px;width:${260 * k}px;top:${RT * k - 62}px;height:${(RB - RT) * k + 62}px`, "top")}${cols.map(id => label(by[id], spot(id)))}</div>`;
+}
+
+// Ansicht „Energiestrom“: links die Quellen, rechts die Verbraucher, die Bänder so breit wie die Leistung. Wer welchen Strom
+// bekommt, ist gerechnet: zuerst die Sonne, dann Speicher, dann Netz – der Reihe nach an Haus, Geräte, Speicher, Einspeisung.
+function StreamPicture({ top, low, w, still, open, pick }) {
+  const nar = w < 620, bw = nar ? Math.min(118, w * .32) : 200, pos = (x) => Math.max(0, x || 0), by = Object.fromEntries(top.map(n => [n.id, n]));
+  const src = [by.pv && { ...by.pv, name: "Sonne", p: pos(by.pv.v), c: "pv" }, by.battery && { ...by.battery, name: "Speicher", p: pos(-by.battery.v), c: "battery" }, by.grid && { ...by.grid, name: "Netz", p: pos(by.grid.v), c: "grid" }].filter(Boolean);
+  const dst = [...low.map(n => ({ ...n, p: pos(n.v), c: { ev: "ev", heater: "heater" }[n.icon] || "home" })), by.battery && { ...by.battery, name: "Speicher", p: pos(by.battery.v), c: "battery" }, by.grid && { ...by.grid, name: "Einspeisung", p: pos(-by.grid.v), c: "grid" }].filter(Boolean);
+  const MIN = nar ? 70 : 60, GAP = 12, rows = Math.max(src.length, dst.length), tot = Math.max(3000, sumBy(src, x => x.p), sumBy(dst, x => x.p)), H = Math.max(nar ? 420 : 460, rows * (MIN + GAP) + 110);
+  const fit = (l, K) => l.reduce((a, x) => a + Math.max(MIN, x.p * K), 0) + GAP * (l.length - 1) <= H;
+  let K = H / tot; while (K > 1e-4 && !(fit(src, K) && fit(dst, K))) K *= .96;
+  const lay = (l) => { const hs = l.map(x => Math.max(MIN, x.p * K)), sum = hs.reduce((a, b) => a + b, 0), gap = Math.min(28, (H - sum) / Math.max(1, l.length - 1)); let y = (H - sum - gap * (l.length - 1)) / 2;
+    return l.map((n, i) => { const o = { n, y, h: hs[i], at: y + (hs[i] - n.p * K) / 2, left: n.p }; y += hs[i] + gap; return o; }); };
+  const A = lay(src), B = lay(dst), bands = [];
+  for (const a of A) for (const b of B) {
+    const v = Math.min(a.left, b.left); if (v < 20 || a.n.id === b.n.id) continue;
+    const t = v * K, y1 = a.at + t / 2, y2 = b.at + t / 2; a.at += t; b.at += t; a.left -= v; b.left -= v;
+    bands.push({ id: `${a.n.id}-${b.n.id}`, v, t: Math.max(2, t), y1, y2, a: color(a.n.c), b: color(b.n.c) });
+  }
+  const curve = (y1, y2) => `M${bw},${y1}C${w / 2},${y1} ${w / 2},${y2} ${w - bw},${y2}`, span = w - 2 * bw;
+  const box = ({ n, y, h }, right) => { const act = n.p > 20, c = color(n.c);
+    return html`<button type="button" key=${(right ? "r" : "l") + n.id} class=${`sb${act ? " on" : ""}${open === n.id ? " sel" : ""}`} disabled=${!n.items.length} aria-expanded=${open === n.id} onClick=${() => pick(n.id)} style=${`${right ? "right" : "left"}:0;top:${y}px;width:${bw}px;height:${h}px;${act ? `background:${c};color:${inkOn(c)}` : ""}`}>
+      <span>${n.name}</span><b>${n.offline ? "offline" : act ? PW(n.p) : "ruht"}${n.soc != null && (!right || !nar) ? html`<small> ${pct(n.soc)}</small>` : ""}</b></button>`; };
+  return html`<div class="stream" style=${`height:${H}px`}><svg viewBox=${`0 0 ${w} ${H}`} aria-hidden="true">${bands.map(b => html`<g key=${b.id}><linearGradient id=${`sg-${b.id}`} gradientUnits="userSpaceOnUse" x1=${bw} x2=${w - bw}><stop stop-color=${b.a} /><stop offset="1" stop-color=${b.b} /></linearGradient>
+        <path d=${`${curve(b.y1 - b.t / 2, b.y2 - b.t / 2)}V${b.y2 + b.t / 2}C${w / 2},${b.y2 + b.t / 2} ${w / 2},${b.y1 + b.t / 2} ${bw},${b.y1 + b.t / 2}Z`} fill=${`url(#sg-${b.id})`} opacity=".68" /></g>`)}</svg>
+    <svg class="flow-dots" viewBox=${`0 0 ${w} ${H}`} aria-hidden="true">${bands.map(b => { const n = Math.max(1, Math.min(5, Math.round(b.t / 20))); return html`<g key=${b.id}>${Array.from({ length: n }, (_, i) => { const e = (i + .5 - n / 2) * b.t / n; return html`<${FlowDots} key=${i} d=${curve(b.y1 + e, b.y2 + e)} len=${Math.hypot(span, b.y2 - b.y1) * 1.04} phase=${i * .37} color="#fff" still=${still} speed=${24 + 26 * Math.min(1, b.v / 5000)} />`; })}</g>`; })}</svg>
+    ${A.map(x => box(x, false))}${B.map(x => box(x, true))}</div>`;
+}
+
+// Energiefluss der neuen Übersicht: Bild nach Wahl, darunter Messwerte und Bedienung.
+// Stromschiene (view "schiene") als Einlinienschema: oben PV, Netz und Speicher, unten die Verbraucher. Die Breite der Leitung zeigt die Leistung, der Pfeil
 // die Richtung. Passen nicht alle Verbraucher nebeneinander, stehen unten die Gruppen und die Bedienung darunter.
-function Busbar({ st, devs, loads, admin }) {
+function Busbar({ st, devs, loads, admin, view }) {
   const box = useRef(null), w = useWidth(box);
   const [reduced, setReduced] = useState(calm.matches), [forced, setForced] = useState(() => lsGet(FLOW_MOTION_KEY, false) === true);
   useEffect(() => { const f = () => setReduced(calm.matches); calm.addEventListener("change", f); return () => calm.removeEventListener("change", f); }, []);
   const [open, setOpen] = useState(null), [dev, setDev] = useState(null);
   const s = st.site, groups = flowGroups(s, devs), by = Object.fromEntries(groups.map(g => [g.id, g]));
-  const single = loads.length + 1 <= (w < 600 ? 3 : Math.min(7, Math.floor(w / 165))), under = single && w >= (loads.length + 1) * 245;
+  const rail = view === "schiene", single = view === "haus" ? false : view === "strom" ? loads.length <= 6 : loads.length + 1 <= (w < 600 ? 3 : Math.min(7, Math.floor(w / 165))), under = rail && single && w >= (loads.length + 1) * 245;
   const top = ["pv", "grid", "battery"].map(k => by[k]).filter(Boolean).map(g => ({ ...g, down: (g.v || 0) * g.dir > 0,
     note: g.id === "pv" ? (st.targets.pv_limit_total_w != null ? `begrenzt auf ${PW(st.targets.pv_limit_total_w)}` : null) : g.id === "battery" ? st.battery_note : null }));
   let low = groups.filter(g => !["pv", "grid", "battery"].includes(g.id));
@@ -1006,6 +1107,7 @@ function Busbar({ st, devs, loads, admin }) {
         v: Math.max(0, by.load.v - sumBy(loads.filter(d => d.kind === "switch" && d.online), d => d.load_power)) }] : []),
       ...loads.map(d => ({ id: d.id, ctl: d, name: d.name, icon: devIcon(d), offline: !d.online, v: d.online ? d.load_power ?? d.values.power ?? 0 : null, items: [{ id: d.id, dev: d, name: d.name }] }))];
   }
+  if (!single) low = low.map(n => n.id === "load" && !rail ? { ...n, name: "Haus" } : n);
   low = low.map(n => ({ ...n, down: (n.v || 0) >= 0 }));
   const all = [...top, ...low], max = Math.max(5000, ...all.map(n => Math.abs(n.v || 0)));
   const H = 176, by0 = H / 2, X = (i, n) => w * (i + 0.5) / n, xs = [...top.map((_, i) => X(i, top.length)), ...low.map((_, i) => X(i, low.length))];
@@ -1017,21 +1119,25 @@ function Busbar({ st, devs, loads, admin }) {
   const lines = [...top.map((n, i) => line(n, i, top, true)), ...low.map((n, i) => line(n, i, low, false))];
   const sel = all.find(n => n.id === open), items = sel?.items || [], cur = items.length === 1 ? items[0] : items.find(x => x.id === dev);
   const icon = (k) => html`<svg class="bi" viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d=${FLOW_ICON[k]} /></svg>`;
+  const pick = (id) => { setOpen(open === id ? null : id); setDev(null); }, still = reduced && !forced;
+  const notes = [st.targets.pv_limit_total_w != null && by.pv && `PV begrenzt auf ${PW(st.targets.pv_limit_total_w)}`, by.battery && st.battery_note && `Speicher: ${st.battery_note}`].filter(Boolean);
   const head = (n, up) => {
     const can = n.items.length > 0, txt = html`<span class="bn">${n.name}</span><b>${n.offline ? "offline" : PW(n.v == null ? null : Math.abs(n.v))}</b>
       ${n.soc != null && html`<span class="bs"><span class="meter"><i style=${`width:${Math.max(0, Math.min(100, n.soc))}%`}></i></span>${pct(n.soc)}</span>`}${n.note && html`<span class="bx">${n.note}</span>`}`;
     const inner = up ? [txt, icon(n.icon)] : [icon(n.icon), txt];
-    return can ? html`<button type="button" class=${`bh${open === n.id ? " sel" : ""}`} aria-expanded=${open === n.id} title="Messwerte anzeigen" onClick=${() => { setOpen(open === n.id ? null : n.id); setDev(null); }}>${inner}</button>` : html`<div class="bh">${inner}</div>`;
+    return can ? html`<button type="button" class=${`bh${open === n.id ? " sel" : ""}`} aria-expanded=${open === n.id} title="Messwerte anzeigen" onClick=${() => pick(n.id)}>${inner}</button>` : html`<div class="bh">${inner}</div>`;
   };
   const cols = (n) => `grid-template-columns:repeat(${n},minmax(0,1fr))`;
   return html`<section class="bus" ref=${box} aria-label="Energiefluss">
-    <div class="bus-row top" style=${cols(top.length || 1)}>${top.map(n => html`<div key=${n.id}>${head(n, true)}</div>`)}</div>
+    ${!rail && w > 0 && html`${view === "haus" ? html`<${HousePicture} nodes=${all} w=${w} still=${still} open=${open} pick=${pick} />` : html`<${StreamPicture} top=${top} low=${low} w=${w} still=${still} open=${open} pick=${pick} />`}
+      ${notes.length > 0 && html`<p class="pic-note">${notes.map(x => html`<span>${x}</span>`)}</p>`}`}
+    ${rail && html`<div class="bus-row top" style=${cols(top.length || 1)}>${top.map(n => html`<div key=${n.id}>${head(n, true)}</div>`)}</div>
     <div class="bus-pic" style=${`height:${H}px`} aria-hidden="true"><svg viewBox=${`0 0 ${w} ${H}`} width=${w} height=${H}>
         ${lines.map(l => html`<g key=${l.n.id}><path class=${`bl${l.on ? " on" : ""}`} d=${`M${l.x},${l.on ? l.s0 : l.y0}V${l.on ? l.s1 : l.y1}`} style=${`stroke-width:${l.b}px`} />${l.on && html`<path class="ba" d=${l.arrow} />`}</g>`)}
         ${xs.length > 0 && html`<rect class="bb" x=${Math.max(0, Math.min(...xs) - 46)} y=${by0 - 7} width=${Math.min(w, Math.max(...xs) + 46) - Math.max(0, Math.min(...xs) - 46)} height="14" />`}</svg>
       <svg class="flow-dots" viewBox=${`0 0 ${w} ${H}`}>${lines.map(l => html`<g key=${l.n.id} class=${l.b > 8 ? "in" : ""}><${FlowDots} x1=${l.x} y1=${l.n.down ? l.y0 : l.y1} x2=${l.x} y2=${l.n.down ? l.y1 : l.y0} color=${l.b > 8 ? "var(--page)" : "var(--live)"}
-        speed=${l.on ? 16 + 14 * Math.sqrt(Math.min(1, Math.abs(l.n.v) / 150)) : 0} still=${reduced && !forced} /></g>`)}</svg></div>
-    <div class="bus-row" style=${cols(low.length || 1)}>${low.map(n => html`<div key=${n.id}>${head(n, false)}${under && n.ctl && html`<div class="bc"><${LoadControl} d=${n.ctl} admin=${admin} /></div>`}</div>`)}</div>
+        speed=${l.on ? 16 + 14 * Math.sqrt(Math.min(1, Math.abs(l.n.v) / 150)) : 0} still=${still} /></g>`)}</svg></div>
+    <div class="bus-row" style=${cols(low.length || 1)}>${low.map(n => html`<div key=${n.id}>${head(n, false)}${under && n.ctl && html`<div class="bc"><${LoadControl} d=${n.ctl} admin=${admin} /></div>`}</div>`)}</div>`}
     ${sel && items.length > 0 && html`<div class="bus-det"><div class="row"><strong style="flex:1">${sel.name}</strong><button class="ghost small" onClick=${() => setOpen(null)}>Schließen</button></div>
       ${items.length > 1 && html`<div class="flow-list">${items.map(x => html`<button key=${x.id} class=${`flow-row${cur?.id === x.id ? " sel" : ""}`} disabled=${!x.dev} onClick=${() => setDev(dev === x.id ? null : x.id)}><span class="fn">${x.name}${x.note ? html`<span class="muted small"> ${x.note}</span>` : ""}</span>
         ${x.soc != null && html`<span class="muted">${pct(x.soc)}</span>`}<b>${x.offline ? "offline" : PW(x.v == null ? null : Math.abs(x.v))}</b></button>`)}</div>`}
@@ -1076,7 +1182,8 @@ function DayArc({ hist, fc, today }) {
 }
 
 function BusOverview({ st, devs, loads, limits, sensors, admin, hist, fc, today, series }) {
-  const s = st.site, home = Math.max(0, s.load_power || 0), imp = Math.max(0, s.grid_power || 0), exp = Math.max(0, -(s.grid_power || 0)), [lines, setLines] = useState(false);
+  const s = st.site, home = Math.max(0, s.load_power || 0), imp = Math.max(0, s.grid_power || 0), exp = Math.max(0, -(s.grid_power || 0)), [lines, setLines] = useState(false), [view, setView] = useState(uiPicture);
+  const choose = (v) => { uiPicture = v; setView(v); api("/api/auth/design", { method: "PUT", body: { picture: v } }).catch(e => toast(e.message, true)); };
   const lim = (name, v, max) => [name, `${PW(v)} von ${PW(max)}`, max > 0 ? 100 * v / max : v > 100 ? 100 : 0, v > max + Math.max(100, max * 0.02)];
   const facts = [
     s.grid_power != null && st.modes.max_export_w != null && lim("Einspeisegrenze", exp, st.modes.max_export_w),
@@ -1088,7 +1195,9 @@ function BusOverview({ st, devs, loads, limits, sensors, admin, hist, fc, today,
     ...sensors.map(({ d, m, c }) => [c.label || METRIC[m] || d.raw_meta?.[m]?.label || m, fmtMetric(m, d.values[m] ?? d.raw[m], c.unit ?? d.raw_meta?.[m]?.unit ?? undefined), null, false, d.name]),
   ].filter(Boolean);
   return html`${s.load_power < -50 && html`<div class="alert warn">⚠ Messwerte passen nicht zusammen: ${W(-s.grid_power)} Einspeisung bei ${W(s.inverter_ac_power)} Erzeugung – Erzeuger fehlt oder Vorzeichen des Netzzählers prüfen</div>`}
-    <h1 class="sr">Übersicht</h1><${Busbar} st=${st} devs=${devs} loads=${loads} admin=${admin} />
+    <h1 class="sr">Übersicht</h1>
+    <div class="pic-pick" role="group" aria-label="Bild wählen">${[["haus", "Haus"], ["strom", "Energiestrom"], ["schiene", "Stromschiene"]].map(([k, n]) => html`<button type="button" key=${k} aria-pressed=${view === k} onClick=${() => choose(k)}>${n}</button>`)}</div>
+    <${Busbar} view=${view} st=${st} devs=${devs} loads=${loads} admin=${admin} />
     ${facts.length > 0 && html`<div class="facts">${facts.map(([n, v, p, over, sub]) => html`<div key=${n}><span>${n}</span><b>${v}</b>${p != null && html`<div class=${`meter${over ? " over" : ""}`}><div style=${`width:${Math.max(0, Math.min(100, p))}%`}></div></div>`}${sub && html`<span class="muted small">${sub}</span>`}</div>`)}</div>`}
     ${limits.length > 0 && html`<div class="facts lim">${limits.map(([id, l]) => html`<${LimitRow} key=${id} l=${l} dev=${devs.find(d => d.id === id)} />`)}</div>`}
     <${DayArc} hist=${hist} fc=${fc} today=${today} />
@@ -6209,7 +6318,7 @@ function App() {
   if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}${N}`;
   const user = auth.user, admin = user.role === "admin";
   colorOverrides = auth.colors || {};
-  menuOrder = auth.menu_order || [];
+  menuOrder = auth.menu_order || []; uiPicture = auth.picture || uiPicture;
   if (auth.design && auth.design !== uiDesign) setDesign(auth.design);
   const neu = uiDesign === "neu";
   const pages = PAGES.filter(p => admin || !p[4]);

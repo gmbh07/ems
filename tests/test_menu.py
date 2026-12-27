@@ -26,7 +26,12 @@ async def test_design_per_user(client):  # noqa: F811
 
     assert await state() == "neu"
     assert (await client.put("/api/auth/design", json={"design": "bunt"}, headers=H)).status_code == 422
+    assert (await client.get("/api/auth/state")).json()["picture"] == "haus"
+    assert (await client.put("/api/auth/design", json={"picture": "bild"}, headers=H)).status_code == 422
+    assert (await client.put("/api/auth/design", json={"picture": "strom"}, headers=H)).status_code == 200
+    assert await state() == "neu"                                       # das Bild ändert die Ansicht nicht
     assert (await client.put("/api/auth/design", json={"design": "klassisch"}, headers=H)).status_code == 200
+    assert (await client.get("/api/auth/state")).json()["picture"] == "strom"
     assert await state() == "klassisch"
     assert (await client.put("/api/auth/design", json={"design": "neu"}, headers=H)).status_code == 200
     assert await state() == "neu"

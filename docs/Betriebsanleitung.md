@@ -56,12 +56,21 @@ Inselbetrieb. Danach kommen die Lastgrenzen der Zähler und die Bezugsgrenze, da
 
 ### Übersicht lesen
 
-Die Übersicht ist ein Schaltplan. Oben stehen PV, Netz und Speicher, unten die Verbraucher, dazwischen die Kupferschiene.
+Ganz oben wählt jeder Benutzer sein Bild. Die Wahl wird gespeichert und gilt auf allen seinen Geräten.
 
-- Je breiter die Leitung, desto mehr Leistung. Der Pfeil zeigt, wohin der Strom fließt. Eine gestrichelte Linie heißt: kein Stromfluss.
-- Unter Wallbox, Heizstab, Wärmepumpe und Schalter liegt gleich die Betriebsart zum Umschalten. Haben nicht alle Geräte nebeneinander
-  Platz, sind sie im Bild zu Gruppen zusammengefasst und die Bedienung steht darunter.
-- Ein Klick auf ein Symbol zeigt die Geräte dahinter und ihre Messwerte.
+| Bild | Was es zeigt |
+|---|---|
+| **Haus** | Gezeichnetes Haus mit allem, was die Anlage hat. Der Strom läuft in Erdkabeln, die Punkte zeigen die Richtung. Der Speicher ist so voll wie in Wirklichkeit, der Himmel folgt der Uhrzeit. Steht kein Auto in der Garage, ist an keiner Wallbox eines angesteckt |
+| **Energiestrom** | Links die Quellen, rechts die Verbraucher. Je breiter das Band, desto mehr Leistung |
+| **Stromschiene** | Schaltplan mit Kupferschiene: oben PV, Netz und Speicher, unten die Verbraucher |
+
+![Energiestrom (Demo-Anlage)](bilder/anleitung-energiestrom.png)
+
+- **Wer welchen Strom bekommt**, ist im Energiestrom gerechnet und nicht gemessen: zuerst die Sonne, dann der Speicher, dann das Netz.
+  Versorgt werden der Reihe nach Haushalt, Geräte, Speicher und Einspeisung. Abgerechnet wird unabhängig davon.
+- Die Betriebsart von Wallbox, Heizstab, Wärmepumpe und Schalter steht direkt beim Bild zum Umschalten.
+- Mehrere gleiche Geräte fasst das Haus zusammen. Der Energiestrom zeigt bis zu sechs regelbare Geräte einzeln, darüber Gruppen.
+- Ein Klick auf einen Bereich zeigt die Geräte dahinter und ihre Messwerte.
 - Die Balken darunter zeigen, wie nah die Anlage an ihren Grenzen ist. Rot heißt: Grenze überschritten.
 - Im Tagesbild steht über der Linie die Erzeugung (gelb, blass die Prognose), darunter der Verbrauch (blau), beide im selben Maßstab.
   Mit Maus oder Finger lassen sich die Werte zu jeder Uhrzeit ablesen.

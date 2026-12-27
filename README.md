@@ -516,7 +516,9 @@ Geräte erscheint ein Hinweis auf die fehlenden Angaben. Eigene Profile: `requir
 Beim Ersetzen fehlen die Werte des alten Geräts im Energiefluss, bis das neue aufgenommen ist (z. B. Netzzähler).
 Bestehende Geräte, die Demo-Geräte und Geräte aus einer `config.yaml` beim ersten Start behalten ihre Einstellung.
 
-**Übersicht (neue Ansicht):** Einlinienschema mit Kupferschiene – oben PV, Netz und Speicher, unten die Verbraucher mit ihrer
+**Übersicht (neue Ansicht):** Drei Bilder zur Wahl, je Benutzer gespeichert (`PUT /api/auth/design {picture: haus|strom|schiene}`):
+*Haus* (gezeichnete Anlage mit Erdkabeln, Himmel nach Uhrzeit), *Energiestrom* (Bänder von den Quellen zu den Verbrauchern;
+Zuordnung gerechnet: Sonne, dann Speicher, dann Netz) und *Stromschiene*, ein Einlinienschema mit Kupferschiene – oben PV, Netz und Speicher, unten die Verbraucher mit ihrer
 Betriebsart. Leitungsbreite = Leistung, Pfeil = Richtung, Klick auf ein Symbol zeigt Geräte und Messwerte. Darunter Grenzen und
 Autarkie sowie das Tagesbild mit Erzeugung, Prognose und Verbrauch. Unten im Menü wechselt jeder Benutzer zur **klassischen Ansicht**
 und zurück (`PUT /api/auth/design {design: neu|klassisch}`). Der Stand vor dem Umbau liegt im Branch `design-klassisch`.

@@ -112,7 +112,8 @@ class ApiKeyIn(BaseModel):
 
 
 class DesignIn(BaseModel):
-    design: Literal["neu", "klassisch"]
+    design: Literal["neu", "klassisch"] | None = None
+    picture: Literal["haus", "strom", "schiene"] | None = None          # Bild in der neuen Übersicht
 
 
 class MenuOrderIn(BaseModel):
@@ -289,7 +290,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
                 if user and user.get("via") == "cookie" else [],
-                "design": (db.get_meta(f"ui_design:{user['id']}") if user and user.get("via") == "cookie" else None) or "neu"}
+                "design": (db.get_meta(f"ui_design:{user['id']}") if user and user.get("via") == "cookie" else None) or "neu",
+                "picture": (db.get_meta(f"ui_picture:{user['id']}") if user and user.get("via") == "cookie" else None) or "haus"}
 
     @app.post("/api/auth/setup")
     def auth_setup(body: UserIn, request: Request, response: Response):
@@ -343,10 +345,12 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     @app.put("/api/auth/design")
     def ui_design(body: DesignIn, user=Depends(viewer)):
-        """Ansicht des angemeldeten Benutzers: neu (Stromschiene) oder klassisch."""
+        """Ansicht des angemeldeten Benutzers: neu oder klassisch, dazu das Bild der neuen Übersicht."""
         if user.get("via") != "cookie":
             raise HTTPException(400, "Nur für angemeldete Benutzer")
-        db.set_meta(f"ui_design:{user['id']}", body.design)
+        for key, value in (("ui_design", body.design), ("ui_picture", body.picture)):
+            if value:
+                db.set_meta(f"{key}:{user['id']}", value)
         return {"ok": True}
 
     # ------------------------------------------------------------------ Benutzer
@@ -375,7 +379,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             auth.delete_user(uid)
         except ValueError as exc:
             raise _err(exc)
-        db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"menu_order:{uid}", f"ui_design:{uid}"))
+        db.execute("DELETE FROM meta WHERE key IN (?,?,?)", (f"menu_order:{uid}", f"ui_design:{uid}", f"ui_picture:{uid}"))
         return {"ok": True}
 
     # ------------------------------------------------------------------ Status
