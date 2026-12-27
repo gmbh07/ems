@@ -1075,24 +1075,24 @@ function cableNet(taps, y, hub) {
 // Lichtimpulse im Kabelnetz. Alle laufen gleich schnell und mit gemeinsamer Phase, darum teilen sie sich an Abzweigungen ohne
 // Sprung. Kehrt ein Teilstück um, blendet es kurz aus und schließt sich seinen Nachbarn wieder an.
 const PULSE = 92, TAIL = 58;
-function CableMotion({ segs, w, h, still }) {
+function CableMotion({ segs, thick, w, h, still }) {
   const mem = useRef({ pos: 0, speed: 60, m: new Map() });
   const frame = (ctx, dt, fixed) => {
     const { m } = mem.current, total = segs.reduce((a, s) => a + (s.a[0] === "g" && s.on && s.dir > 0 ? Math.abs(s.v) : 0), 0);
     mem.current.speed += (48 + 62 * Math.min(1, total / 8000) - mem.current.speed) * (1 - Math.exp(-dt / 0.8));
     const pos = mem.current.pos += mem.current.speed * dt;
     const phase = (s, o, node) => o.off + (node === s.a ? 0 : o.dir * s.len);
-    for (const s of segs) { let o = m.get(s.id); if (!o) m.set(s.id, o = { a: 0, dir: 0, off: 0, b: s.b1 }); o.live = s.on && o.dir === s.dir; }
+    for (const s of segs) { let o = m.get(s.id); if (!o) m.set(s.id, o = { a: 0, dir: 0, off: 0 }); o.live = s.on && o.dir === s.dir; }
     for (const s of segs) {
       const o = m.get(s.id);
       if (s.on && o.dir !== s.dir && o.a < 0.03) {
         const near = [s.from, s.to].flatMap(n => segs.filter(x => x !== s && (x.a === n || x.b === n) && m.get(x.id).live).map(x => [n, phase(x, m.get(x.id), n)]))[0];
         o.dir = s.dir; o.off = near ? (near[0] === s.a ? near[1] : near[1] - s.dir * s.len) : 0; o.live = true;
       }
-      const want = o.live ? 1 : 0; o.a = fixed ? want : o.a + (want - o.a) * (1 - Math.exp(-dt / 0.22)); o.b += (s.b1 - o.b) * (fixed ? 1 : 1 - Math.exp(-dt / 0.5));
+      const want = o.live ? 1 : 0; o.a = fixed ? want : o.a + (want - o.a) * (1 - Math.exp(-dt / 0.22));
       if (o.a < 0.02 || !o.dir) continue;
       const start = o.dir > 0 ? o.off : o.off - s.len, ux = (s.x2 - s.x1) / s.len * o.dir, uy = (s.y2 - s.y1) / s.len * o.dir, x0 = o.dir > 0 ? s.x1 : s.x2, y0 = o.dir > 0 ? s.y1 : s.y2;
-      ctx.fillStyle = "#fff"; ctx.lineCap = "butt"; ctx.lineWidth = Math.max(2.5, o.b * .5);
+      ctx.fillStyle = "#fff"; ctx.lineCap = "butt"; ctx.lineWidth = thick / 2;
       for (let u = (((pos - start) % PULSE) + PULSE) % PULSE; u < s.len + TAIL; u += PULSE) {        // u: Kopf des Impulses, gemessen vom Anfang des Teilstücks
         const e = Math.min(s.len, u), b = Math.max(0, u - TAIL), at = (d) => [x0 + ux * d, y0 + uy * d];
         const g = ctx.createLinearGradient(...at(u - TAIL), ...at(u));
@@ -1138,9 +1138,8 @@ function HousePicture({ nodes, w, still, open, pick }) {
   // Ein Netz mit Sammelleitung unter dem Haus; die Farbe eines Kabels zeigt, woher sein Strom kommt
   const src = (id) => mix(color(id), "#ffffff", .22), taps = [["grid", P.grid, G, 1], ["battery", P.battery, G, -1], ["load", P.load, RB + (nar ? 74 : 80), -1], ["pv", mx, RB + 4, 1], ["heater", P.tx, G - 6, -1], ["ev", wx, G - 50, -1]]
     .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: x * k, y: y * k, p: sign * (by[id].v || 0), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
-  const net = cableNet(taps, BY * k, by.load ? "load" : "grid"), full = Math.max(8000, ...net.map(s => Math.abs(s.v)));
-  for (const s of net) s.b1 = s.on ? (nar ? 4.5 : 5.5) + (nar ? 7 : 11) * Math.sqrt(Math.abs(s.v) / full) : 4;
-  const cable = (s, cls, extra) => html`<path key=${cls + s.id} class=${`cb ${cls}`} d=${`M${s.x1},${s.y1}L${s.x2},${s.y2}`} style=${`stroke-width:${s.b1 + extra}px${s.on ? `;stroke:${s.tint}` : ""}`} />`;
+  const net = cableNet(taps, BY * k, by.load ? "load" : "grid"), thick = nar ? 7 : 10;                 // alle Kabel gleich stark, die Leistung steht als Zahl daneben
+  const cable = (s, cls, extra) => html`<path key=${cls + s.id} class=${`cb ${cls}`} d=${`M${s.x1},${s.y1}L${s.x2},${s.y2}`} style=${`stroke-width:${thick + extra}px${s.on ? `;stroke:${s.tint}` : ""}`} />`;
   const cols = ["grid", "battery", "load", "heater", "ev"].filter(id => by[id]), cap = nar ? 62 : 104;
   const spot = (id) => { const i = cols.indexOf(id), x = P[id], l = Math.max(x - cap, i ? (P[cols[i - 1]] + x) / 2 : 0), r = Math.min(x + cap, i < cols.length - 1 ? (P[cols[i + 1]] + x) / 2 : W), h = Math.min(x - l, r - x), y = id === "grid" ? G - 215 : id === "load" ? RB + 8 : G - 124; return `left:${(x - h) * k}px;width:${2 * h * k}px;top:${y * k}px;bottom:4px`; };
   const label = (n, style, cls = "") => { const id = n.id, name = id === "pv" ? "Sonne" : id === "load" ? "Haus" : id === "ev" ? (n.items.length > 1 ? "Wallboxen" : "Wallbox") : id === "heater" ? (n.items.length === 1 && n.items[0].dev?.kind === "heater" ? "Heizstab" : "Heizung")
@@ -1149,7 +1148,7 @@ function HousePicture({ nodes, w, still, open, pick }) {
   return html`<div class=${`house${scene.sun.el < 3 ? " night" : ""}`} style=${`height:${H * k}px`}>
     <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} /></svg>
     <svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true">${net.filter(s => !s.on).map(s => cable(s, "off", 0))}<g opacity=".28">${net.filter(s => s.on).map(s => cable(s, "glow", 8))}</g>${net.filter(s => s.on).map(s => cable(s, "on", 0))}</svg>
-    <${CableMotion} segs=${net} w=${w} h=${Math.round(H * k)} still=${still} />
+    <${CableMotion} segs=${net} thick=${thick} w=${w} h=${Math.round(H * k)} still=${still} />
     ${by.pv && label(by.pv, `left:${(mx - 130) * k}px;width:${260 * k}px;top:${RT * k - 62}px;height:${(RB - RT) * k + 62}px`, "top")}${cols.map(id => label(by[id], spot(id)))}</div>`;
 }
 
