@@ -4,6 +4,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStartPre=/bin/rm -f /var/lib/ems/update-request
 ExecStart=/bin/bash /opt/ems/deploy/update.sh
+# Erst nach dem Ende löschen (auch bei einem Fehler): Fällt mittendrin der Strom aus, läuft das Update nach dem Einschalten weiter
+ExecStopPost=/bin/rm -f /var/lib/ems/update-request /var/lib/ems/update-action.json
 TimeoutStartSec=30min

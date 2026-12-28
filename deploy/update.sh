@@ -39,7 +39,8 @@ if [[ -f "$ACTION_FILE" ]]; then
   ACTION="$(json_get action "$ACTION_FILE")"; ACTION="${ACTION:-update}"
   TARGET="$(json_get commit "$ACTION_FILE")"
   RESTORE="$(json_get restore_db "$ACTION_FILE")"
-  rm -f "$ACTION_FILE"
+  # Der Auftrag bleibt bis zum Ende liegen (Stromausfall während des Updates)
+  trap 'rm -f "$ACTION_FILE"' EXIT
 fi
 if [[ "$ACTION" == rollback ]]; then
   if ! [[ "$TARGET" =~ ^[0-9a-f]{7,40}$ ]]; then

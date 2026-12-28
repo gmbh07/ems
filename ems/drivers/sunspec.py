@@ -38,9 +38,7 @@ def _sf(v):
         return None
     if v > 0x7FFF:   # vorzeichenbehaftet
         v -= 0x10000
-    if v == -0x8000:
-        return None
-    return v
+    return v if -10 <= v <= 10 else None      # laut SunSpec nur −10…10; -0x8000 = nicht vorhanden
 
 
 def _scaled(regs, off, sf_off, dtype="i16"):

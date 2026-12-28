@@ -29,6 +29,8 @@ from ..device import Device
 
 FLEX_KINDS = ("wallbox", "heater", "switch", "heatpump")
 CONTROL_OF = {"wallbox": "charge", "heater": "power", "switch": "switch", "heatpump": "sg_ready"}
+FOLLOW_S = 10.0      # so lange nach einer neuen Vorgabe wird die noch ausstehende Änderung vorausberechnet
+SHORT_S = 60.0       # nimmt ein Verbraucher so lange deutlich weniger ab als freigegeben, zählt nur seine Messung
 SG_NAMES = {1: "Sperre", 2: "Normalbetrieb", 3: "Einschaltempfehlung", 4: "Einschaltbefehl"}
 
 
@@ -58,6 +60,9 @@ class _LpState:
     switch_changed: float = 0.0
     shed_until: float = 0.0
     temp_block: bool = False
+    want_w: float = 0.0            # letzte Vorgabe (W) und seit wann sie gilt
+    want_since: float = -1e9
+    short_since: float | None = None   # seit wann das Gerät deutlich weniger abnimmt als freigegeben
 
 
 @dataclass
@@ -92,7 +97,7 @@ class _ShareRound:
 class FlexResult:
     plans: list[Plan] = field(default_factory=list)
     logic_plans: list[Plan] = field(default_factory=list)   # von der Logik gesteuerte Geräte (nur Lastgrenzen)
-    delta_w: float = 0.0           # erwartete Änderung der Netzleistung
+    delta_w: float = 0.0           # erwartete Entlastung der Netzleistung (≤ 0), siehe expected_delta
     reserve_w: float = 0.0         # zusätzlicher Bedarf, den Verbraucher bei mehr PV aufnehmen könnten
     block_battery_discharge: bool = False
     surplus_w: float | None = None
@@ -204,7 +209,7 @@ class FlexController:
                 rnd = self._share_round(group, remaining) if remaining is not None else None
                 for wb in (rnd.order if rnd else group):
                     b = rnd.budget(wb) if rnd else None
-                    plan, used = self._wallbox(wb, b, now)
+                    plan, used = self._accepted(*self._wallbox(wb, b, now), now)
                     if rnd:
                         remaining -= used
                         rnd.give_back(b - used)
@@ -220,6 +225,7 @@ class FlexController:
                 plan, used = self._heatpump(d, remaining, soc, now)
             else:
                 plan, used = self._switch(d, remaining, now)
+            plan, used = self._accepted(plan, used, now)
             if remaining is not None:
                 remaining -= used
             res.plans.append(plan)
@@ -251,13 +257,37 @@ class FlexController:
                              "note": p.note, "priority": p.priority}
             if p.device.id in self._lp_notes:
                 p.device.flex["vehicle"] = self._lp_notes[p.device.id]
-            if p.params is not None or p.planned_w != p.current_w:
-                res.delta_w += p.planned_w - p.current_w
             res.reserve_w += p.reserve_w
             if p.device.kind == "wallbox" and p.planned_w > 0 and self._mode(p.device) in ("now", "minpv"):
                 if soc is None or soc < site_cfg.buffer_soc:
                     res.block_battery_discharge = True
         return res
+
+    def _accepted(self, plan: Plan, used: float, now: float) -> tuple[Plan, float]:
+        """Verbrauchter Anteil am Überschuss. Nimmt das Gerät dauerhaft weniger ab als freigegeben (Auto voll oder mit
+        kleinem Ladegerät, Heizstab am eigenen Thermostat), steht der Rest den folgenden Verbrauchern zu."""
+        s, short = self.st(plan.device.id), plan.planned_w - plan.current_w
+        if short <= max(300.0, 0.1 * plan.planned_w):
+            s.short_since = None
+        elif s.short_since is None:
+            s.short_since = now
+        elif now - s.short_since >= SHORT_S:
+            used = max(0.0, used - short)
+        return plan, used
+
+    def expected_delta(self, plans: list[Plan], now: float | None = None) -> float:
+        """Erwartete Änderung der Netzleistung durch frische Vorgaben, für Speicher und PV-Begrenzung. Nur eine Abnahme
+        der Last wird vorweggenommen (hält die Einspeisegrenze). Eine Zunahme zählt erst, wenn sie gemessen ist: Ein
+        volles oder noch wartendes Auto nimmt nichts ab, Speicher und PV würden sonst ins Netz liefern."""
+        now = time.monotonic() if now is None else now
+        delta = 0.0
+        for p in plans:
+            s = self.st(p.device.id)
+            if abs(p.planned_w - s.want_w) > 100:
+                s.want_w, s.want_since = p.planned_w, now
+            if now - s.want_since < FOLLOW_S:
+                delta += p.planned_w - p.current_w
+        return min(0.0, delta)
 
     def _logic_plans(self, targets: dict, devices: list[Device], controlled: set, now: float) -> list[Plan]:
         """Vorgaben der Logik als Pläne für das Lastmanagement. Ohne Vorgabe (Eingang fehlt) bleibt das Gerät, wie es

@@ -103,7 +103,7 @@ def test_cleanup_keeps_quarter_hours(db):
     old = time.time() - 900 * 86400
     db.executemany("INSERT INTO series VALUES(?,?,1,1,1)",
                    [("site:pv", old), ("site:import_q15", old), ("site:pv", time.time())])
-    Recorder(db)._write([], [])
+    Recorder(db)._cleanup()
     assert sorted(db.rows("SELECT key, COUNT(*) FROM series GROUP BY key")) == [("site:import_q15", 1), ("site:pv", 1)]
 
 

@@ -19,10 +19,14 @@ from .app import EmsApp, load_boot
 from .config import Config
 from .control.controller import Controller
 from .device import Device
+from .dbguard import repair
 from .drivers import create_driver
 from .modbus import ConnectionPool
+from .watchdog import Watchdog
 
 log = logging.getLogger("ems")
+
+WEB_RETRY_S = 15.0
 
 
 def build(cfg: Config):
@@ -35,26 +39,50 @@ def build(cfg: Config):
 async def amain(config_path: str) -> None:
     from .api import create_app
     boot, raw = load_boot(config_path)
-    ems = EmsApp(boot, raw)
-    await ems.start()
-    app = create_app(ems)
-    server = uvicorn.Server(uvicorn.Config(app, host=boot.api.host, port=boot.api.port,
-                                           log_level="warning", lifespan="off"))
-    server.install_signal_handlers = lambda: None  # Signale selbst behandeln
-    api_task = asyncio.create_task(server.serve(), name="api")
-
+    dog = Watchdog()
+    dog.start()
+    repaired = repair(boot.database)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
+    ems = EmsApp(boot, raw)
+    await ems.start()
+    dog.ctrl = ems.ctrl
+    if repaired:
+        ems.alerts.event("error", "Datenbank wiederhergestellt", repaired)
+    app = create_app(ems)
+    servers: list[uvicorn.Server] = []
+
+    async def web() -> None:
+        """Weboberfläche. Ist der Port belegt, läuft die Regelung weiter und es wird erneut versucht."""
+        while not stop.is_set():
+            server = uvicorn.Server(uvicorn.Config(app, host=boot.api.host, port=boot.api.port, log_level="warning",
+                                                   lifespan="off", timeout_graceful_shutdown=5))
+            server.install_signal_handlers = lambda: None  # Signale selbst behandeln
+            servers[:] = [server]
+            try:
+                await server.serve()
+            except SystemExit:                             # uvicorn: Start nicht möglich
+                pass
+            except Exception:
+                log.exception("Weboberfläche")
+            if not stop.is_set():
+                log.error("Weboberfläche nicht verfügbar (Port %s belegt?) – die Regelung läuft weiter, neuer Versuch in "
+                          "%.0f s", boot.api.port, WEB_RETRY_S)
+                try:
+                    await asyncio.wait_for(stop.wait(), WEB_RETRY_S)
+                except asyncio.TimeoutError:
+                    pass
+    api_task = asyncio.create_task(web(), name="api")
     log.info("EMS läuft – Oberfläche: http://%s:%s/", boot.api.host, boot.api.port)
     if ems.db.count_users() == 0:
         log.warning("Noch kein Benutzer angelegt – beim ersten Aufruf der Oberfläche wird ein Administrator erstellt")
 
-    done_wait = asyncio.create_task(stop.wait())
-    await asyncio.wait([done_wait, api_task], return_when=asyncio.FIRST_COMPLETED)
+    await stop.wait()
     log.info("Beende EMS ...")
-    server.should_exit = True
+    for server in servers:
+        server.should_exit = True
     await ems.stop()          # Vorgaben freigeben -> Geräte zurück in Eigenregelung
     await asyncio.gather(api_task, return_exceptions=True)
 

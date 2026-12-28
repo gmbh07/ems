@@ -13,8 +13,10 @@ import hashlib
 import html
 import io
 import json
+import logging
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from datetime import date, datetime, timedelta
@@ -26,7 +28,7 @@ import secrets
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
@@ -42,6 +44,9 @@ from .recorder import energy_report, history
 
 STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "ems_session"
+
+
+log = logging.getLogger(__name__)
 
 
 class AssignIn(BaseModel):
@@ -175,6 +180,12 @@ def create_app(ems: EmsApp) -> FastAPI:
     app = FastAPI(title="EMS", version=__version__, description="Energie-Management-System",
                   docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
     db, auth = ems.db, ems.auth
+
+    @app.exception_handler(sqlite3.Error)
+    async def db_error(request: Request, exc: sqlite3.Error):
+        log.error("%s %s: Datenbank: %s", request.method, request.url.path, exc)
+        text = "Der Speicherplatz ist voll – nicht gespeichert." if "full" in str(exc) else f"Datenbankfehler: {exc}"
+        return JSONResponse({"detail": text + " Die Regelung läuft mit den bisherigen Einstellungen weiter."}, 507)
 
     # ------------------------------------------------------------------ Berechtigungen
     def key_principal(key: str) -> dict | None:

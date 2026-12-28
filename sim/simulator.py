@@ -146,6 +146,7 @@ class Plant:
         self.capacity_wh = 10000
         self.speed = speed
         self.car = car                 # Fahrzeug an der Wallbox angesteckt
+        self.car_max_a = 16.0          # so viel nimmt das Auto höchstens (weniger als die Wallbox freigibt)
         self.t0 = time.monotonic()
         self.inv1_out = 0.0
         self.hyb_batt = 0.0
@@ -211,7 +212,7 @@ class Plant:
         phases = 1 if wb.get(5, 3) == 1 else 3
         amps = wb.get(3, 160) / 10
         enabled = self.car and wb.get(4, 1) == 1 and amps >= 6 and self.car_soc < 100
-        target = 230 * phases * min(amps, 16) if enabled else 0.0
+        target = 230 * phases * min(amps, 16, self.car_max_a) if enabled else 0.0
         self.wb_power += (target - self.wb_power) * min(1, dt * 2)
         if self.wb_power < 50 and not enabled:
             self.wb_power = 0.0

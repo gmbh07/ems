@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 OFFLINE_AFTER = 3                # Fehlversuche hintereinander bis „offline“
 RETRY_MAX_S = 15.0               # ausgefallene Geräte: längste Pause zwischen zwei Leseversuchen
+ORPHAN_S = 30.0                  # Reste eines früheren Laufs: so lange auf eine neue Vorgabe warten, dann freigeben
 WRITE_RETRY_S = 10.0             # nach drei Schreibfehlern hintereinander: Pause bis zum nächsten Versuch
 
 # Hauptwert je Steuerbefehl für den Totband-Vergleich
@@ -38,6 +39,18 @@ def _min_nonzero(*vals: float) -> float:
     return min(nz) if nz else 0.0
 
 
+MAX_POWER_W = 2e6              # mehr hat keine Anlage, für die das EMS gedacht ist
+POWER_KEYS = ("power", "ac_power", "pv_power", "battery_power", "grid_power", "load_power")
+
+
+def _finite(vals: dict) -> dict:
+    """NaN, unendlich und sinnlos große Zahlen als „kein Wert“ (Register mit Unsinn, kurz nach dem Einschalten häufig)."""
+    for k, v in vals.items():
+        if isinstance(v, (int, float)) and not (abs(v) < 1e15):          # auch NaN: jeder Vergleich ist falsch
+            vals[k] = None
+    return vals
+
+
 ISLAND_HZ = (52.0, 57.0)       # Netzfrequenz, die es nur im Inselbetrieb gibt
 
 
@@ -51,6 +64,7 @@ class _Setpoint:
     fails: int = 0                   # Schreibfehler hintereinander
     retry_at: float = 0.0
     rewrite: bool = False            # Gerät war weg (evtl. Neustart): aktuelle Vorgabe erneut schreiben
+    orphan: bool = False             # Vorgabe stammt aus einem früheren Lauf (Absturz, Stromausfall): Wert unbekannt
 
     @property
     def value(self):
@@ -67,6 +81,7 @@ class DeviceState:
     last_update: float = 0.0
     fail_count: int = 0
     offline_since: float | None = None
+    online_since: float = 0.0        # monotonic
 
 
 class Device:
@@ -246,6 +261,16 @@ class Device:
             self.state.offline_since = time.time()
         self.state.online = False
 
+    def _check_plausible(self, vals: dict) -> None:
+        """Übertragungsfehler oder falsch gelesene Register: Mit unmöglichen Leistungen wird weder geregelt noch
+        gerechnet. Das zählt wie eine fehlende Antwort (nach drei hintereinander gilt das Gerät als offline)."""
+        rated = self.cfg.rated_power_w or vals.get("rated_power")
+        own = 3 * rated + 5000 if rated and self.kind in ("inverter", "hybrid") else MAX_POWER_W
+        for k in POWER_KEYS:
+            v = vals.get(k)
+            if isinstance(v, (int, float)) and abs(v) > (own if k in ("ac_power", "pv_power", "battery_power") else MAX_POWER_W):
+                raise ValueError(f"unmöglicher Messwert {k} = {v:.4g} W")
+
     async def poll(self) -> None:
         now = time.monotonic()
         try:
@@ -254,7 +279,8 @@ class Device:
                     return
                 await self.driver.setup()
                 self._ready = True
-            vals = await self.driver.read()
+            vals = _finite(await self.driver.read())
+            _finite(self.driver.last)
             if self.kind == "meter" and vals.get("power") is None and vals.get("grid_power") is not None:
                 vals["power"] = vals["grid_power"]
             self.auto_values = vals
@@ -269,9 +295,11 @@ class Device:
                 if self.kind == "meter":
                     vals["energy_import_wh"], vals["energy_export_wh"] = (
                         vals.get("energy_export_wh"), vals.get("energy_import_wh"))
+            self._check_plausible(vals)
             self.state.values = vals
             if not self.state.online:
                 log.info("Gerät %s online", self.id)
+                self.state.online_since = time.monotonic()
                 for sp in self.sp.values():
                     sp.rewrite = sp.params is not None
             self.state.online = True
@@ -292,7 +320,7 @@ class Device:
     # ---------- Schreiben ----------
     def _needs_write(self, sp: _Setpoint, params: dict | None, deadband: float, refresh: float, main: str) -> bool:
         if params is None:
-            return sp.active and sp.params is not None
+            return sp.active and (sp.params is not None or sp.orphan)
         if sp.params is None or sp.rewrite:
             return True
         for k, v in params.items():
@@ -351,7 +379,7 @@ class Device:
             sp.params, sp.written_at = (dict(params) if params is not None else None), time.monotonic()
             sp.active = sp.active or params is not None
             sp.error = None
-            sp.fails, sp.rewrite = 0, False
+            sp.fails, sp.rewrite, sp.orphan = 0, False, False
             log.debug("%s: %s -> %s", self.id, name, params)
         except Exception as exc:
             sp.error = str(exc)
@@ -374,6 +402,25 @@ class Device:
         if not self.cfg.control.battery:
             return
         await self.apply("battery_mode", None if mode is None else {"mode": int(mode)}, 0.0, refresh)
+
+    @property
+    def active_setpoints(self) -> list[str]:
+        """Befehle, deren Vorgabe derzeit im Gerät steht – merkt sich das EMS über einen Absturz hinweg."""
+        return sorted(n for n, sp in self.sp.items() if sp.active and (sp.params is not None or sp.orphan))
+
+    def adopt_setpoints(self, names) -> None:
+        """Vorgaben eines früheren Laufs übernehmen, der sie nicht mehr freigeben konnte (Stromausfall, Absturz)."""
+        for n in names:                      # ob das Gerät den Befehl kennt, zeigt sich oft erst nach dem Verbinden
+            sp = self.setpoint(n)
+            sp.active = sp.orphan = True
+
+    async def release_orphans(self) -> None:
+        """Reste eines früheren Laufs freigeben, die seither keine Funktion übernommen hat."""
+        if self.state.online and time.monotonic() - self.state.online_since >= ORPHAN_S:
+            for name, sp in list(self.sp.items()):
+                if sp.orphan and self.can(name) and time.monotonic() >= sp.retry_at:
+                    log.info("%s: Vorgabe „%s“ aus dem früheren Lauf wird freigegeben", self.id, name)
+                    await self.apply(name, None)
 
     async def release_all(self) -> None:
         for name, sp in list(self.sp.items()):

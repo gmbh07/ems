@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from pydantic import ValidationError
 
-from . import assign, required
+from . import assign, dbguard, required
 from .auth import Auth
 from .config import SETTINGS_SECTIONS, Config, DeviceConfig
 from .control.controller import Controller
@@ -49,6 +49,8 @@ DEMO_DEVICES = [
      "sensors": {"temperature": {"label": "Wassertemperatur", "unit": "°C", "dashboard": True}}},
 ]
 
+GUARD_START_S = 600.0            # erste Sicherung erst nach dem Hochlauf
+
 _RUNTIME_KEYS = ("driver", "host", "port", "unit_id", "timeout_s", "request_delay_ms", "options", "enabled", "kind")
 
 
@@ -61,6 +63,7 @@ class EmsApp:
         self.db = Database(boot.database)
         self.auth = Auth(self.db)
         self.pool = ConnectionPool()
+        self.lost_settings: list[str] = []           # Abschnitte, die beim Start nicht gültig waren (Standardwerte)
         self.cfg = self._load_settings()
         self.devices: list[Device] = []
         self.errors: dict[str, str] = {}
@@ -68,7 +71,12 @@ class EmsApp:
         self.notifier = Notifier(self.cfg.notify, self.cfg.site.name)
         self.alerts = Alerts(self.db, self.notifier, lambda: self.cfg.notify)
         self.recorder = Recorder(self.db, self.cfg.system.history_days)
-        self.ctrl.hooks += [self.recorder.hook, self.alerts.hook]
+        self.ctrl.hooks += [self._remember_hook, self.recorder.hook, self.alerts.hook]
+        self._setpoints: dict[str, list[str]] = json.loads(self.db.get_meta("active_setpoints") or "{}")
+        self._setpoints_at = 0.0
+        self._stage = json.loads(self.db.get_meta("grid_operator_stage") or "null")
+        if self._stage is not None and self.cfg.grid_operator.enabled:
+            self.ctrl.gridop.restore(self._stage)
         self.ctrl.gridop.on_change = self._grid_operator_changed
         self.ctrl.on_grid_violation = self._grid_operator_violation
         self.ctrl.on_island = self._island_changed
@@ -178,9 +186,19 @@ class EmsApp:
         for section in SETTINGS_SECTIONS:
             if section in stored:
                 data[section] = stored[section]
-        cfg = Config.model_validate({**data, "api": self.boot.api.model_dump(), "database": self.boot.database,
-                                     "profile_dirs": self.boot.profile_dirs})
-        return cfg
+        base = {"api": self.boot.api.model_dump(), "database": self.boot.database, "profile_dirs": self.boot.profile_dirs}
+        try:
+            return Config.model_validate({**data, **base})
+        except ValidationError as exc:               # z. B. gerettete Datenbank: Rest übernehmen statt nicht zu starten
+            log.error("Gespeicherte Einstellungen unvollständig: %s", exc.errors()[0]["msg"])
+        good: dict = {}
+        for section, value in data.items():
+            try:
+                Config.model_validate({**good, section: value, **base})
+                good[section] = value
+            except ValidationError:
+                self.lost_settings.append(section)
+        return Config.model_validate({**good, **base})
 
     # ------------------------------------------------------------------ Netzbetreibervorgaben
     @staticmethod
@@ -222,6 +240,22 @@ class EmsApp:
                           f"{what} {(measured or 0) / 1000:.2f} kW, erlaubt {st['limit_w'] / 1000:.2f} kW "
                           f"({st['label']}). Steuerbare Wechselrichter und deren Regelung prüfen.")
 
+    def _remember_hook(self, ctrl, dt: float) -> None:
+        """Für die Zeit nach einem Absturz oder Stromausfall merken, welche Geräte eine Vorgabe des EMS halten und welche
+        Stufe des Netzbetreibers gilt. Neue Vorgaben gleich, freigegebene höchstens einmal je Minute (wenig Schreiben)."""
+        now = {d.id: names for d in self.devices if (names := d.active_setpoints)}
+        if now != self._setpoints:
+            new = any(set(v) - set(self._setpoints.get(k, ())) for k, v in now.items())
+            if new or time.monotonic() - self._setpoints_at >= 60:
+                self.db.set_meta("active_setpoints", json.dumps(now))
+                if new:
+                    self.db.sync()
+                self._setpoints, self._setpoints_at = now, time.monotonic()
+        if ctrl.gridop.saved_stage != self._stage:
+            self._stage = ctrl.gridop.saved_stage
+            self.db.set_meta("grid_operator_stage", json.dumps(self._stage))
+            self.db.sync()
+
     def settings(self) -> dict:
         return {s: getattr(self.cfg, s).model_dump() for s in SETTINGS_SECTIONS}
 
@@ -236,8 +270,8 @@ class EmsApp:
         old = getattr(self.cfg, section)
         if section == "system" and model.demo != old.demo:
             await self.set_demo(model.demo, save=False)
+        self.db.set_setting(section, model.model_dump())     # zuerst speichern: scheitert es, gilt weiter das Bisherige
         setattr(self.cfg, section, model)
-        self.db.set_setting(section, model.model_dump())
         if section == "notify":
             self.notifier.cfg = model
         if section == "site":
@@ -289,12 +323,16 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.loxone.run(), name="loxone"))
         self._tasks.append(asyncio.create_task(self.economy.run(), name="economy"))
         self._tasks.append(asyncio.create_task(self._reserve_loop(), name="backup_reserve"))
+        self._tasks.append(asyncio.create_task(self._guard_loop(), name="db_guard"))
         self._restart_mqtt()
         for d in self.devices:
             if not d.driver.verified and not d.cfg.values_confirmed:
                 log.warning("Gerät %s nutzt Profil '%s', das noch nicht an einem echten Gerät verifiziert ist.",
                             d.id, d.cfg.driver)
         self.alerts.event("info", "EMS gestartet", f"{len(self.devices)} Geräte", notify=False)
+        if self.lost_settings:
+            self.alerts.event("error", "Einstellungen prüfen", "Diese gespeicherten Einstellungen sind ungültig, es gelten die "
+                              f"Standardwerte: {', '.join(self.lost_settings)}. Bitte unter Einstellungen bzw. Regelung neu setzen.")
 
     def _migrate_driver_ids(self) -> None:
         """Umbenannte Registerkarten: frühere Treiber-ID mit Präfix (z. B. "<präfix>_solax") auf die neue ID
@@ -318,6 +356,8 @@ class EmsApp:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self.modbus_server.stop()
         self.logic.save_state(force=True)
+        self._setpoints_at = -1e9
+        self._remember_hook(self.ctrl, 0.0)
         self.recorder.flush(series=True)
         for d in self.devices:
             await d.close()
@@ -369,6 +409,7 @@ class EmsApp:
             return None
         self.errors.pop(dc.id, None)
         dev = Device(dc, drv, row["series_id"])
+        dev.adopt_setpoints(self._setpoints.get(dc.id, ()))
         if dc.battery.backup_auto:
             dev.reserve_advice = (self._reserve_state(dc.id) or {}).get("soc")
         self.devices.append(dev)
@@ -654,6 +695,28 @@ class EmsApp:
                 await asyncio.wait_for(self._reserve_wake.wait(), 3600)
             except asyncio.TimeoutError:
                 pass
+
+    async def _guard_loop(self) -> None:
+        """Tägliche Sicherung der Datenbank und Warnung bei knappem Speicherplatz."""
+        await asyncio.sleep(GUARD_START_S)
+        told: str | None = None
+        while True:
+            try:
+                res, free = await asyncio.to_thread(dbguard.daily_backup, self.db.path), dbguard.low_space(self.db.path)
+                msg = None
+                if free is not None or res == "space":
+                    msg = ("warning", "Speicherplatz wird knapp", f"Nur noch {free} MB frei. "
+                           "Ist der Datenträger voll, kann das EMS nichts mehr aufzeichnen; die Regelung läuft weiter."
+                           if free is not None else "Der Platz reicht nicht für die tägliche Sicherung der Datenbank.")
+                elif res not in ("ok", "fresh"):
+                    msg = ("error", "Datenbank beschädigt", f"Prüfung der Datenbank: {res}. Die letzten guten Sicherungen "
+                           "bleiben erhalten. Datenträger prüfen und eine Sicherung zurückspielen.")
+                if msg and msg[1] != told:
+                    self.alerts.event(*msg)
+                told = msg[1] if msg else None
+            except Exception:                        # noqa: BLE001 – die Sicherung darf nichts anderes stören
+                log.exception("Tägliche Sicherung")
+            await asyncio.sleep(3600)
 
     def tariff_price(self):
         """Preisfunktion (ct/kWh) mit den Tarifen der Wirtschaftlichkeit; ohne Bezugstarif gelten die Strompreise."""

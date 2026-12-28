@@ -290,6 +290,7 @@ Wartungsmenü in der VM: `sudo ems-setup` (Update, Demo-Modus, Port, Administrat
 |---|---|
 | `/etc/ems/config.yaml` | Startkonfiguration: nur Port und Datenbankpfad |
 | `/var/lib/ems/ems.db` | Geräte, Einstellungen, Benutzer, Statistik (Sicherung unter **System → Datensicherung**) |
+| `/var/lib/ems/auto-backups/` | tägliche Sicherungen der Datenbank (die letzten 3), werden nach einem Schaden automatisch eingesetzt |
 
 **Analyse-Export** (System → „Analyse-Export herunterladen“): gzip-komprimierte Kopie der Datenbank zum
 Weitergeben, etwa zur Fehlersuche. Energie, Verläufe, Preise, Importe, Gemeinschaften, Gutschriften, Einstellungen und

@@ -1183,6 +1183,7 @@ Benachrichtigung über ntfy, Telegram, E-Mail oder Webhook. „Testnachricht sen
 | Funktion | Wo |
 |---|---|
 | **Datensicherung** herunterladen | System. Enthält Zugangsdaten, nicht weitergeben |
+| **Tägliche Sicherung** | läuft von selbst, die letzten 3 liegen unter `/var/lib/ems/auto-backups`. Gegen einen defekten Datenträger hilft nur eine heruntergeladene Sicherung |
 | **Analyse-Export** zur Fehlersuche | System. Ohne Passwörter und Schlüssel, aber mit Ihren Messwerten und Preisen |
 | **Update** und Rückkehr zu einer früheren Version | System → Update. Die Datenbank wird vorher gesichert |
 | **Verläufe aufbewahren** | Standard 730 Tage, Energiewerte unbegrenzt |
@@ -1200,9 +1201,17 @@ Während eines Updates ist das EMS 1 bis 3 Minuten nicht erreichbar. Die Geräte
 | **Gerät antwortet nicht** | nach 3 Versuchen offline. Neuer Versuch alle 5–15 s, danach wird die Vorgabe erneut geschrieben |
 | **Netzzähler fällt aus** | PV geht auf die sichere Grenze, Speicher auf den Ersatzwert. Automatisch geregelte Überschussverbraucher schalten ab, der Logik-Überschuss-Schalter hält seinen Zustand |
 | **Externe Vorgabe bleibt aus** | nach 120 s gilt das Rückfallverhalten |
-| **Eingang des Netzbetreibers nicht lesbar** | letzte Stufe bleibt |
+| **Eingang des Netzbetreibers nicht lesbar** | letzte Stufe bleibt, auch über einen Neustart des EMS hinweg |
+| **Unmögliche Messwerte** (z. B. 9 GW) | werden wie eine fehlende Antwort behandelt: nicht geregelt, nicht aufgezeichnet |
+| **Auto voll oder lädt mit weniger Leistung** | nach 60 s bekommen die nächsten Verbraucher den ungenutzten Überschuss, der Speicher lädt sofort damit |
 | **Stromausfall mit Inselbetrieb** | PV- und Speichervorgaben werden freigegeben, Wallboxen und Heizstäbe gehen aus, eine Meldung erscheint |
 | **EMS wird beendet** | Vorgaben werden freigegeben bzw. die sichere Grenze gesetzt |
+| **EMS verliert den Strom oder stürzt ab** | Die Geräte behalten die letzte Vorgabe, bis das EMS wieder läuft oder ihre eigene Zeitüberwachung greift. Nach dem Start regelt das EMS weiter. Reste, die keine Funktion mehr braucht, gibt es frei (spätestens nach 30 s) |
+| **Regelung hängt** | systemd startet das EMS nach spätestens 2 Minuten neu |
+| **Uhr geht nach dem Einschalten falsch** | geregelt wird sofort, aufgezeichnet erst, wenn die Uhrzeit nicht mehr vor dem letzten Messwert liegt (höchstens 1 Stunde Wartezeit). Zeitabhängige Regeln brauchen die richtige Uhrzeit |
+| **Speicherplatz voll** | Die Regelung läuft weiter, Messwerte werden nachgeholt, sobald wieder Platz ist. Unter 200 MB kommt eine Warnung |
+| **Datenbank beschädigt** | Beim Start wird die letzte gute Sicherung eingesetzt, sonst alles Lesbare gerettet. Es erscheint eine Meldung, die beschädigte Datei bleibt liegen |
+| **Stromausfall während eines Updates** | Das Update läuft nach dem Einschalten von selbst weiter (Internet nötig) |
 | **Tarifseite nicht erreichbar** | der letzte bekannte Preis gilt weiter |
 
 Damit das EMS bei Stromausfall weiterläuft, müssen EMS, Netzwerk und Gateways am Notstromkreis hängen.

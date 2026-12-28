@@ -11,6 +11,9 @@ WorkingDirectory=/opt/ems
 ExecStart=/opt/ems/venv/bin/python -m ems --config /etc/ems/config.yaml
 Restart=always
 RestartSec=5
+# Hängt die Regelung, bleibt das Lebenszeichen aus und systemd startet das EMS neu
+WatchdogSec=120
+NotifyAccess=main
 # Beim Stoppen gibt das EMS alle Vorgaben frei (Geräte zurück in Eigenregelung)
 TimeoutStopSec=30
 KillSignal=SIGTERM

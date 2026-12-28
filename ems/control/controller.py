@@ -35,6 +35,7 @@ from ..tariff import Tariff
 
 log = logging.getLogger(__name__)
 
+STOP_S = 15.0                    # so lange beim Beenden auf die Freigabe der Vorgaben warten
 POLL_WAIT_S = 5.0                # so lange wartet ein Zyklus höchstens auf Messwerte
 
 EXTERNAL_KEYS = ("pv_limit_w", "pv_limit_pct", "export_limit_w", "battery_power_w", "grid_target_w")
@@ -58,7 +59,7 @@ class ExternalSetpoints:
         if value is None:
             self._v.pop(key, None)
         else:
-            self._v[key] = (float(value), time.time())
+            self._v[key] = (float(value), time.monotonic())      # unabhängig von Sprüngen der Uhr
         log.info("Externe Vorgabe %s = %s (%s)", key, value, source)
 
     def clear(self) -> None:
@@ -69,12 +70,12 @@ class ExternalSetpoints:
         item = self._v.get(key)
         if item is None:
             return None
-        if timeout > 0 and key not in self._pinned and time.time() - item[1] > timeout:
+        if timeout > 0 and key not in self._pinned and time.monotonic() - item[1] > timeout:
             return None
         return item[0]
 
     def to_dict(self, timeout: float) -> dict:
-        now = time.time()
+        now = time.monotonic()
         return {k: {"value": v, "age_s": round(now - ts, 1), "pinned": k in self._pinned,
                     "valid": timeout <= 0 or k in self._pinned or now - ts <= timeout}
                 for k, (v, ts) in self._v.items()}
@@ -134,6 +135,8 @@ class Controller:
         self._hold_pv: float | None = None                    # letzte Werte mit gültiger Netzleistung
         self._hold_batt: float | None = None
         self._hold_loads = 0.0
+        self.alive_at = time.monotonic()                      # Beginn des letzten Regelzyklus (Überwachung)
+        self._reported: dict[str, float] = {}
         self._backup_held: set[str] = set()                   # Speicher (nur Betriebsarten) an der Notstromreserve
 
     # ------------------------------------------------------------------ Laufzeit
@@ -141,18 +144,31 @@ class Controller:
         log.info("Regelung gestartet: PV=%s, Batterie=%s, Intervall=%ss",
                  self.cfg.pv_control.mode, self.cfg.battery_control.mode, self.cfg.site.control_interval_s)
         while not self._stop.is_set():
-            t0 = time.monotonic()
+            self.alive_at = t0 = time.monotonic()
             try:
                 async with self.lock:
                     await self.cycle()
-            except Exception:
-                log.exception("Fehler im Regelzyklus")
+            except Exception as exc:
+                self._report("Fehler im Regelzyklus", exc)
             self.last_cycle_ms = (time.monotonic() - t0) * 1000
             delay = max(0.05, self.cfg.site.control_interval_s - (time.monotonic() - t0))
             try:
                 await asyncio.wait_for(self._stop.wait(), delay)
             except asyncio.TimeoutError:
                 pass
+
+    def _report(self, what: str, exc: Exception) -> None:
+        """Fehler protokollieren; derselbe Fehler in jedem Zyklus (z. B. Datenträger voll) nur einmal je 10 Minuten."""
+        key, now = f"{what}: {type(exc).__name__}: {exc}", time.monotonic()
+        if now - self._reported.get(key, -1e9) >= 600:
+            if len(self._reported) > 100:
+                self._reported.clear()
+            self._reported[key] = now
+            log.error("%s", what, exc_info=exc)
+
+    @property
+    def stopping(self) -> bool:
+        return self._stop.is_set()
 
     def failsafe_pv_w(self) -> float | None:
         """Sichere PV-Gesamtgrenze ohne Regelung (EMS beendet, Netzzähler ausgefallen): die Einspeisegrenze als
@@ -188,8 +204,13 @@ class Controller:
                         await d.apply(name, None)
             else:
                 await d.release_all()
-        async with self.lock:
-            await asyncio.gather(*(finish(d) for d in self.devices), return_exceptions=True)
+        async def release():
+            async with self.lock:
+                await asyncio.gather(*(finish(d) for d in self.devices), return_exceptions=True)
+        try:                                     # der Dienst muss in 30 s beendet sein, auch wenn Geräte nicht antworten
+            await asyncio.wait_for(release(), STOP_S)
+        except asyncio.TimeoutError:
+            log.warning("Nicht alle Geräte haben die Freigabe angenommen – das holt das EMS beim nächsten Start nach")
 
     async def _poll(self) -> None:
         tasks = [t for d in self.devices if (t := d.start_poll()) is not None]
@@ -249,6 +270,7 @@ class Controller:
         if self.island and self.cfg.site.island_shed_loads:
             self._block_loads(logic_targets, "Inselbetrieb: abgeschaltet", lambda d: d.kind in ("wallbox", "heater"))
         self._grid_block(logic_targets)
+        self.flex.delta_w = self.flex_ctl.expected_delta(self.flex.plans)
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
         mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
@@ -287,6 +309,7 @@ class Controller:
                 elif d is not None:
                     self.logic.released.add(dev_id)         # freigeben, sobald es wieder erreichbar ist
         await asyncio.gather(*jobs)
+        await asyncio.gather(*(d.release_orphans() for d in self.devices))
         self._grid_check()
         self.cycle_count += 1
         now = time.monotonic()
@@ -295,8 +318,8 @@ class Controller:
         for hook in list(self.hooks):
             try:
                 hook(self, dt)
-            except Exception:
-                log.exception("Fehler in %s", getattr(hook, "__qualname__", hook))
+            except Exception as exc:
+                self._report(f"Fehler in {getattr(hook, '__qualname__', hook)}", exc)
 
     def _curtailed(self) -> float:
         """Geschätzte abgeregelte PV-Leistung (Wechselrichter, die an ihrer Vorgabe anliegen)."""
@@ -531,10 +554,8 @@ class Controller:
             c, prm = params(p.device)
             if c == "charge" and p.params:
                 prm["phases"] = p.params.get("phases", 0)
-            before = p.planned_w if (p.params is not None or p.planned_w != p.current_w) else p.current_w
             p.control, p.params, p.note = c, prm, label
             p.planned_w = 0.0 if c != "sg_ready" else min(p.current_w, p.planned_w)
-            self.flex.delta_w += p.planned_w - before
             p.device.flex = {**(p.device.flex or {}), "planned_w": round(p.planned_w), "note": label}
         for d in self.flow_devices:
             if (d.kind not in FLEX_KINDS or d.id in planned or not match(d)
@@ -571,12 +592,10 @@ class Controller:
             if p is None and new == want:
                 continue
             if p is not None:
-                before = p.planned_w if (p.params is not None or p.planned_w != p.current_w) else p.current_w
                 if p.params is not None and new == want:
                     continue                                # liegt schon darunter
                 p.control, p.params, p.note = "charge", new, label
                 p.planned_w = planned
-                self.flex.delta_w += planned - before
             else:
                 logic_targets[d.id] = ("charge", new)
             d.flex = {**(d.flex or {}), "planned_w": round(planned), "note": label}
@@ -890,7 +909,7 @@ class Controller:
         actual = sum(d.v("battery_power") or 0 for d in ctrl)
         grid = self._grid()
         if grid is not None:
-            grid += flex_delta          # erwartete Änderung durch Wallboxen/Heizstäbe/Schalter
+            grid += flex_delta          # gleich wegfallende Last von Wallboxen/Heizstäben/Schaltern
         total: float | None
 
         if bc.mode == "fixed":

@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -74,6 +77,14 @@ class Database:
         with self._lock:
             return self._conn.execute(sql, params)
 
+    def sync(self) -> None:
+        """Bisherige Änderungen sofort fest auf den Datenträger schreiben. Messwerte brauchen das nicht (nach einem
+        Stromausfall fehlen höchstens die letzten Sekunden), eine gerade gespeicherte Einstellung schon."""
+        try:
+            self.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+        except sqlite3.Error as exc:                 # z. B. gerade gesperrt: SQLite holt es selbst nach
+            log.debug("Checkpoint: %s", exc)
+
     def executemany(self, sql: str, rows) -> None:
         with self._lock:
             self._conn.execute("BEGIN")
@@ -82,7 +93,8 @@ class Database:
                 self._conn.executemany(sql, rows)
                 self._conn.execute("COMMIT")
             except Exception:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:        # bei vollem Datenträger rollt SQLite teils selbst zurück
+                    self._conn.execute("ROLLBACK")
                 raise
             finally:
                 self._tx_thread = None
@@ -181,6 +193,7 @@ class Database:
         self.execute("INSERT INTO settings(section,data,updated_at) VALUES(?,?,?) "
                      "ON CONFLICT(section) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
                      (section, json.dumps(data), time.time()))
+        self.sync()
 
     # ------------------------------------------------------------------ Geräte
     @staticmethod
@@ -208,12 +221,14 @@ class Database:
                      "VALUES(?,?,?,?,?,?,?,?,?)",
                      (dev_id, config.get("name") or dev_id, config["driver"], config.get("kind"),
                       json.dumps(config), series_id or dev_id, 1 if demo else 0, now, now))
+        self.sync()
         return dev_id
 
     def update_device(self, dev_id: str, config: dict) -> None:
         self.execute("UPDATE devices SET name=?, driver=?, kind=?, config=?, updated_at=? WHERE id=?",
                      (config.get("name") or dev_id, config["driver"], config.get("kind"),
                       json.dumps({**config, "id": dev_id}), time.time(), dev_id))
+        self.sync()
 
     def delete_device(self, dev_id: str) -> None:
         """Gerät aus dem Betrieb nehmen – Messdaten bleiben im Archiv."""

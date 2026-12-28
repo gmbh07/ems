@@ -12,6 +12,7 @@ Die series_id bleibt beim Ersetzen eines Geräts erhalten, gelöschte Geräte be
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime
@@ -29,6 +30,9 @@ DEFAULT_METRICS = ("temperature", "battery_soc")
 # Zähler: Phasenströme/-leistungen und der höchste Phasenstrom (Lastmanagement, Tages-Min/Max)
 METER_METRICS = ("current_l1", "current_l2", "current_l3", "power_l1", "power_l2", "power_l3")
 STORAGE_METRICS = ("battery_power", "grid_power")     # Hybrid/Fremd-EMS: Speicher- und Netzleistung je Gerät
+CLOCK_MIN = 1767225600           # 1.1.2026: eine frühere Uhrzeit ist sicher falsch
+CLOCK_WAIT_S = 3600.0
+FAILED_MAX = 20000               # so viele Verlaufswerte bei vollem Datenträger im Arbeitsspeicher behalten
 MAX_GAP_S = 30.0                 # längere Lücken nicht integrieren (z. B. nach Neustart)
 
 SITE_ENERGY = ("grid_import", "grid_export", "pv", "battery_charge", "battery_discharge",
@@ -58,6 +62,12 @@ class Recorder:
         self._fine_slot: int | None = None
         self._last_flush = time.monotonic()
         self._last_cleanup = 0.0
+        self._failed: tuple[dict, list] = ({}, [])  # nicht gespeicherte Werte (Datenträger voll): nächster Versuch
+        self._failed_lock = threading.Lock()
+        # Uhr: vor dem letzten gespeicherten Messwert kann „jetzt“ nicht liegen (Start ohne Uhrenbaustein, noch kein NTP)
+        self._floor = max([CLOCK_MIN, *(r[0] for k in ("site:pv", "site:grid", "site:battery") for r in
+                                        db.rows("SELECT MAX(ts) FROM series WHERE key=?", (k,)) if r[0])])
+        self._clock_since: float | None = None      # seit wann (monotonic) die Uhr nicht stimmen kann
         # Fortlaufende Zählerstände (Wh) je Schlüssel, z. B. für Home Assistant (total_increasing)
         self._totals: dict[str, float] = {
             r["key"]: r["wh"] for r in db.query("SELECT key, SUM(wh) AS wh FROM energy GROUP BY key")}
@@ -66,6 +76,8 @@ class Recorder:
     def hook(self, ctrl, dt: float) -> None:
         now = time.time()
         site = ctrl.site
+        if not self._clock_ok(now):
+            return
         # Erst aufzeichnen, wenn ein Gerät Werte liefert (frische Installation, alle offline: keine Nullreihen)
         if site.get("devices_online"):
             if 0 < dt <= MAX_GAP_S:
@@ -73,6 +85,23 @@ class Recorder:
             self._sample(ctrl, site, now)
         if time.monotonic() - self._last_flush >= 60:
             self.flush_async()
+
+    def _clock_ok(self, now: float) -> bool:
+        """Falsche Uhrzeit nach dem Einschalten: nichts aufzeichnen, sonst landen die Werte in einem alten Zeitraum.
+        Bleibt die Uhr so stehen, war eher der letzte Messwert falsch datiert – dann geht es nach einer Stunde weiter."""
+        if now >= self._floor:
+            if self._clock_since is not None:
+                log.info("Uhrzeit stimmt wieder – Aufzeichnung läuft")
+                self._clock_since = None
+            return True
+        if self._clock_since is None:
+            self._clock_since = time.monotonic()
+            log.warning("Uhrzeit liegt vor dem letzten Messwert – Aufzeichnung wartet auf die richtige Zeit (NTP)")
+        if now >= CLOCK_MIN and time.monotonic() - self._clock_since > CLOCK_WAIT_S:
+            log.warning("Uhrzeit bleibt so – Aufzeichnung läuft weiter")
+            self._floor, self._clock_since = CLOCK_MIN, None
+            return True
+        return False
 
     def _add(self, key: str, watts: float, dt: float, hour: int) -> None:
         if watts > 0:
@@ -83,6 +112,7 @@ class Recorder:
     def reset(self) -> None:
         """Ungespeicherte Werte verwerfen und Zählerstände neu aus der Datenbank laden (nach Löschungen)."""
         self._energy = defaultdict(float)
+        self._failed = ({}, [])
         self._acc = {}
         self._totals = {r["key"]: r["wh"] for r in self.db.query("SELECT key, SUM(wh) AS wh FROM energy GROUP BY key")}
 
@@ -185,14 +215,17 @@ class Recorder:
 
     # ------------------------------------------------------------------ Speichern
     def _take(self, with_series: bool):
+        with self._failed_lock:
+            (again, series), self._failed = self._failed, ({}, [])
+        for k, wh in again.items():
+            self._energy[k] += wh
         energy = [(k, b, wh) for (k, b), wh in self._energy.items()]
         self._energy = defaultdict(float)
-        series = []
         if with_series and self._slot is not None:
             # Anteil am Intervall, falls es davon schon Werte gibt (Neustart mitten im Intervall)
             end = min(time.time(), self._slot + SLOT)
             share = min(1.0, max(0.0, (end - self._slot_from) / max(1.0, end - self._slot)))
-            series = [(k, self._slot, a[0] / a[1], a[2], a[3], share) for k, a in self._acc.items() if a[1]]
+            series = series + [(k, self._slot, a[0] / a[1], a[2], a[3], share) for k, a in self._acc.items() if a[1]]
             self._acc = {}
         self._last_flush = time.monotonic()
         return energy, series
@@ -207,12 +240,17 @@ class Recorder:
                 "INSERT INTO series(key,ts,avg,min,max) VALUES(?1,?2,?3,?4,?5) "
                 "ON CONFLICT(key,ts) DO UPDATE SET avg=avg+(excluded.avg-avg)*?6, "
                 "min=MIN(min,excluded.min), max=MAX(max,excluded.max)", series)
-        if time.time() - self._last_cleanup > 86400:
+
+    def _cleanup(self) -> None:
+        if abs(time.time() - self._last_cleanup) > 86400:
             self._last_cleanup = time.time()
-            cutoff = time.time() - self.history_days * 86400
+            limit = time.time() - self.history_days * 86400
             # Viertelstunden-Bezug (Netzentgelt-Abrechnung) bleibt erhalten – klein und für Monatsvergleiche nötig
             for k in self.db.keys("series"):               # je Schlüssel über den Index statt die ganze Tabelle
                 if not k.endswith("_q15"):
+                    # höchstens eine Woche je Tag: Geht die Uhr falsch (weit in der Zukunft), bleibt der Verlauf erhalten
+                    oldest = self.db.rows("SELECT MIN(ts) FROM series WHERE key=?", (k,))[0][0]
+                    cutoff = min(limit, (oldest or 0) + 7 * 86400)
                     self.db.execute("DELETE FROM series WHERE key=? AND ts<?", (k, cutoff))
 
     def flush_async(self, series: bool = False) -> None:
@@ -230,10 +268,23 @@ class Recorder:
         await self.db.run(self._safe_write, *self._take(False))      # reiht sich hinter noch laufende Schreibvorgänge
 
     def _safe_write(self, energy, series) -> None:
+        ok = True
+        for e, s in ((energy, []), ([], series)):
+            try:
+                self._write(e, s)
+            except Exception as exc:
+                with self._failed_lock:              # beim nächsten Speichern erneut versuchen
+                    old_e, old_s = self._failed
+                    for k, b, wh in e:
+                        old_e[(k, b)] = old_e.get((k, b), 0.0) + wh
+                    self._failed = (old_e, (old_s + s)[-FAILED_MAX:])
+                log.error("Aufzeichnung fehlgeschlagen: %s – wird nachgeholt", exc)
+                ok = False
         try:
-            self._write(energy, series)
-        except Exception:
-            log.exception("Aufzeichnung fehlgeschlagen")
+            if ok:
+                self._cleanup()
+        except Exception as exc:
+            log.error("Alte Verläufe löschen fehlgeschlagen: %s", exc)
 
     def current(self, keys: list[str]) -> dict[str, tuple[int, float, float, float]]:
         """Noch nicht gespeicherter Mittelwert des laufenden Intervalls (für Live-Diagramme)."""

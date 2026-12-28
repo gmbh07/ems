@@ -66,6 +66,16 @@ class GridOperator:
         self.violation = False
         self.on_change: Callable[[dict | None, dict | None, str], None] | None = None
 
+    # ------------------------------------------------------------------ über einen Neustart hinweg
+    @property
+    def saved_stage(self) -> int | None:
+        """Stufe laut Eingängen (während eines Tests die davor)."""
+        return self.stage_idx if self.test is None else self._pre_test
+
+    def restore(self, stage: int) -> None:
+        """Zuletzt gültige Stufe eines früheren Laufs: gilt weiter, bis die Eingänge wieder lesbar sind."""
+        self.stage_idx, self.since = stage, time.time()
+
     # ------------------------------------------------------------------ Inbetriebnahme
     def set_test(self, stage: int | None, seconds: float) -> None:
         if self.test is None:
@@ -152,7 +162,8 @@ class GridOperator:
                 self.note = f"Eingang nicht lesbar – Ersatzstufe {cfg.stages[cfg.fallback_stage].label}"
                 self._take(cfg, cfg.fallback_stage, rated_w, now, "Eingang nicht lesbar")
             else:
-                self.note = "Eingang nicht lesbar – letzte Stufe wird gehalten"
+                self.note = "Eingang nicht lesbar – " + ("letzte Stufe wird gehalten" if self.since is not None
+                                                         else "noch keine Stufe bekannt")
                 self.active = self.describe(cfg, self.stage_idx, rated_w)   # Bezugsgröße kann sich ändern
             return self.active
         self.fallback = False
