@@ -6306,7 +6306,8 @@ const MORE = ["alerts", "events", "notices", "users", "api", "modbusserver", "lo
 const navPages = (pages) => uiDesign !== "neu" ? pages
   : [...pages.map(p => p[0] === "history" ? [...p.slice(0, 5), "energy"] : MORE.includes(p[0]) ? [...p.slice(0, 5), "more"] : p), ["more", "Mehr", "", null, false]];
 const NAV_ICON = {        // eigene Strichzeichnungen, 24 × 24
-  overview: "M3 12h18M6.5 12V5M12 12V5M17.5 12V5M6.5 19v-7M17.5 19v-7", energy: "M4 20h16M6.5 20v-6M12 20V5M17.5 20v-9",
+  overview: "M2 17.5A10 10 0 0 1 14.2 7.8M21.2 13.6A10 10 0 0 1 22 17.5M16 9.8a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0M2 21h20",
+  energy: "M4 20h16M6.5 20v-6M12 20V5M17.5 20v-9",
   economy: "M17.5 6.5A7 7 0 1 0 17.5 17.5M3.5 10.5H13M3.5 13.5H12", devices: "M5 4h14v7H5zM5 13h14v7H5zM8 7.5h3M8 16.5h3M16 7.5h.01M16 16.5h.01",
   control: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", more: "M5 12h.01M12 12h.01M19 12h.01",
 };
