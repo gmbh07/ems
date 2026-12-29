@@ -32,9 +32,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
-from . import __version__
+from . import __version__, permissions
 from .app import EmsApp
+from .auth import RESET_MINUTES
 from .compress import CompressText, PackedStatic
+from .config import SETTINGS_SECTIONS
 from .drivers import catalog
 from .drivers.base import CANONICAL
 from .drivers.loxone import number
@@ -88,20 +90,47 @@ class ModesIn(BaseModel):
     max_import_w: float | None = Field(None, ge=0)
 
 
+PASSWORD = Field(max_length=1000)
+
+
 class LoginIn(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=200)
+    password: str = Field("", max_length=1000)          # leer: Benutzer ohne Passwort
 
 
 class UserIn(BaseModel):
     username: str
-    password: str
-    role: Literal["admin", "viewer"] = "viewer"
+    password: str | None = Field(None, max_length=1000)
+    no_password: bool = False                           # ohne Passwort anmelden, nur lesen
+    role: str = "viewer"                                # Berechtigungsmodell: admin, viewer oder m<Nummer>
+    email: str | None = None
 
 
 class UserUpdate(BaseModel):
-    password: str | None = None
-    role: Literal["admin", "viewer"] | None = None
+    password: str | None = Field(None, max_length=1000)
+    no_password: bool = False
+    role: str | None = None
+    email: str | None = None
+
+
+class PermModelIn(BaseModel):
+    name: str = Field(max_length=200)
+    perms: dict[str, str]
+
+
+class ForgotIn(BaseModel):
+    username: str = Field(max_length=200)
+
+
+class ResetIn(BaseModel):
+    username: str = Field(max_length=200)
+    code: str = Field(max_length=100)
+    new_password: str = PASSWORD
+
+
+class AccountIn(BaseModel):
+    password: str = PASSWORD                            # bisheriges Passwort zur Bestätigung
+    email: str | None = None
 
 
 class NoticeIn(BaseModel):
@@ -180,6 +209,7 @@ def create_app(ems: EmsApp) -> FastAPI:
     app = FastAPI(title="EMS", version=__version__, description="Energie-Management-System",
                   docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
     db, auth = ems.db, ems.auth
+    mails: set[asyncio.Task] = set()
 
     @app.exception_handler(sqlite3.Error)
     async def db_error(request: Request, exc: sqlite3.Error):
@@ -211,24 +241,36 @@ def create_app(ems: EmsApp) -> FastAPI:
                 raise HTTPException(403, "CSRF-Schutz: Header X-Requested-With fehlt")
         return user
 
-    def viewer(request: Request) -> dict:
+    def signed_in(request: Request) -> dict:
         p = principal(request)
         if not p:
             raise HTTPException(401, "Bitte anmelden")
         return p
 
-    def admin(request: Request) -> dict:
-        p = viewer(request)
-        if p["role"] != "admin":
-            raise HTTPException(403, "Nur für Administratoren")
+    def _check(request: Request, p: dict) -> dict:
+        """Recht des Benutzers auf einem der Menüpunkte dieser Schnittstelle (permissions.py)."""
+        if not permissions.allowed(p, request.method, request.scope["route"].path):
+            write = request.method not in ("GET", "HEAD")
+            raise HTTPException(403, "Keine Berechtigung: Ihr Benutzer darf hier nur lesen." if write and p.get("perms")
+                                else "Keine Berechtigung für diesen Bereich")
         return p
 
+    # Benutzer: überall entscheidet das Berechtigungsmodell. Die drei Stufen unterscheiden nur, was API-Keys dürfen.
+    def viewer(request: Request) -> dict:
+        """Lesen, auch mit API-Key."""
+        p = signed_in(request)
+        return p if p["role"] == "api" else _check(request, p)
+
+    def admin(request: Request) -> dict:
+        """Nur angemeldete Benutzer, kein API-Key."""
+        p = signed_in(request)
+        if p["role"] == "api":
+            raise HTTPException(403, "Mit API-Key nicht möglich")
+        return _check(request, p)
+
     def operator(request: Request) -> dict:
-        """Admin oder externes System mit API-Key (Vorgaben, Betriebsarten)."""
-        p = viewer(request)
-        if p["role"] not in ("admin", "api"):
-            raise HTTPException(403, "Keine Berechtigung")
-        return p
+        """Auch externe Systeme mit API-Key (Vorgaben, Betriebsarten)."""
+        return viewer(request)
 
     def loxone_key(request: Request) -> dict:
         """Nur API-Key, im Header X-API-Key oder als Passwort (Basic): Loxone kann in Vorlagen nur die Adresse mitgeben.
@@ -298,6 +340,8 @@ def create_app(ems: EmsApp) -> FastAPI:
             user = None
         return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name, "ui": _asset_version(),
                 "demo": ems.cfg.system.demo, "version": __version__,
+                # vor der Anmeldung: Benutzer ohne Passwort zur Auswahl, „Passwort vergessen“ per E-Mail möglich?
+                "guests": [] if user else auth.guests(), "reset_mail": ems.notifier.can_mail,
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
                 if user and user.get("via") == "cookie" else [],
@@ -309,7 +353,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         if db.count_users() > 0:
             raise HTTPException(409, "Es gibt bereits einen Administrator")
         try:
-            auth.create_user(body.username, body.password, "admin")
+            auth.create_user(body.username, body.password or "", "admin")
         except ValueError as exc:
             raise _err(exc)
         set_cookie(response, auth.login(body.username, body.password), request)
@@ -332,13 +376,74 @@ def create_app(ems: EmsApp) -> FastAPI:
         response.delete_cookie(COOKIE)
         return {"ok": True}
 
+    @app.post("/api/auth/forgot")
+    async def forgot(body: ForgotIn):
+        """Code zum Zurücksetzen per E-Mail. Die Antwort verrät nicht, ob es den Benutzer gibt."""
+        if not ems.notifier.can_mail:
+            raise HTTPException(400, "Es ist kein Mailserver eingerichtet. Bitte den Wiederherstellungscode verwenden "
+                                     "oder einen Administrator fragen.")
+        out = await db.run(auth.start_reset, body.username)
+        if out:
+            to, name, code = out
+            text = (f"Für den Benutzer „{name}“ wurde ein neues Passwort angefordert.\n\nCode: {code}\n\n"
+                    f"Der Code gilt {RESET_MINUTES} Minuten. Haben Sie nichts angefordert, ist nichts zu tun: "
+                    "Das bisherige Passwort bleibt gültig.")
+
+            async def send():                        # im Hintergrund: die Dauer der Antwort verrät sonst den Benutzer
+                try:
+                    await asyncio.to_thread(ems.notifier._email, f"{ems.cfg.site.name}: Code für neues Passwort", text, to)
+                except Exception as exc:
+                    log.warning("Code zum Zurücksetzen nicht gesendet: %s", exc)
+                    ems.alerts.event("error", "Passwort zurücksetzen: E-Mail nicht gesendet", str(exc), notify=False)
+            t = asyncio.create_task(send())
+            mails.add(t)
+            t.add_done_callback(mails.discard)
+        return {"ok": True}
+
+    @app.post("/api/auth/reset")
+    async def reset_password(body: ResetIn):
+        """Neues Passwort mit Code aus der E-Mail oder mit Wiederherstellungscode."""
+        try:
+            name = await db.run(auth.finish_reset, body.username, body.code, body.new_password)
+        except ValueError as exc:
+            raise _err(exc)
+        if not name:
+            await asyncio.sleep(1)                   # Durchprobieren bremsen
+            raise HTTPException(400, "Benutzername oder Code ist falsch, oder der Code ist abgelaufen")
+        ems.alerts.event("warning", f"Passwort von „{name}“ zurückgesetzt", "Mit Code auf der Anmeldeseite")
+        return {"ok": True}
+
+    def _own_account(user: dict, password: str) -> None:
+        if user.get("via") != "cookie" or user.get("guest"):
+            raise HTTPException(400, "Nur für Benutzer mit Passwort")
+        if not auth.check_password(user["id"], password):
+            time.sleep(1)
+            raise HTTPException(400, "Das Passwort ist falsch")
+
+    @app.put("/api/auth/account")
+    def account(body: AccountIn, user=Depends(viewer)):
+        """Eigene E-Mail-Adresse für „Passwort vergessen“."""
+        _own_account(user, body.password)
+        try:
+            auth.update_user(user["id"], email=body.email or "")
+        except ValueError as exc:
+            raise _err(exc)
+        return {"ok": True}
+
+    @app.post("/api/auth/recovery")
+    def recovery_code(body: AccountIn, user=Depends(viewer)):
+        """Neuer Wiederherstellungscode; der alte gilt damit nicht mehr."""
+        _own_account(user, body.password)
+        return {"code": auth.new_recovery_code(user["id"])}
+
     @app.put("/api/auth/password")
     def change_password(body: PasswordIn, user=Depends(viewer)):
         if user.get("via") != "cookie":
             raise HTTPException(400, "Nur für angemeldete Benutzer")
-        row = db.one("SELECT pw_hash FROM users WHERE id=?", (user["id"],))
-        from .auth import verify_password
-        if not row or not verify_password(body.old_password, row["pw_hash"]):
+        if user.get("guest"):
+            raise HTTPException(400, "Dieser Benutzer hat kein Passwort")
+        if not auth.check_password(user["id"], body.old_password):
+            time.sleep(1)
             raise HTTPException(400, "Bisheriges Passwort ist falsch")
         try:
             auth.update_user(user["id"], password=body.new_password)
@@ -372,14 +477,16 @@ def create_app(ems: EmsApp) -> FastAPI:
     @app.post("/api/users", dependencies=[Depends(admin)])
     def add_user(body: UserIn):
         try:
-            return {"id": auth.create_user(body.username, body.password, body.role)}
+            return {"id": auth.create_user(body.username, None if body.no_password else body.password or "", body.role,
+                                           body.email)}
         except ValueError as exc:
             raise _err(exc)
 
     @app.put("/api/users/{uid}", dependencies=[Depends(admin)])
     def update_user(uid: int, body: UserUpdate):
         try:
-            auth.update_user(uid, password=body.password or None, role=body.role)
+            auth.update_user(uid, password=body.password or None, role=body.role, no_password=body.no_password,
+                             email=body.email)
         except ValueError as exc:
             raise _err(exc)
         return {"ok": True}
@@ -391,6 +498,39 @@ def create_app(ems: EmsApp) -> FastAPI:
         except ValueError as exc:
             raise _err(exc)
         db.execute("DELETE FROM meta WHERE key IN (?,?,?)", (f"menu_order:{uid}", f"ui_design:{uid}", f"ui_picture:{uid}"))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ Berechtigungsmodelle
+    @app.get("/api/perm-models", dependencies=[Depends(admin)])
+    def perm_models():
+        return {"models": auth.models(),
+                "pages": [{"id": i, "name": n, "parent": p, "max": "read" if i in permissions.VIEW_ONLY
+                           else permissions.MAX_LEVEL.get(i, "write")} for i, n, p in permissions.PAGES]}
+
+    @app.post("/api/perm-models", dependencies=[Depends(admin)])
+    def perm_model_add(body: PermModelIn):
+        try:
+            return {"id": auth.save_model(body.name, body.perms)}
+        except ValueError as exc:
+            raise _err(exc)
+
+    @app.put("/api/perm-models/{mid}", dependencies=[Depends(admin)])
+    def perm_model_put(mid: str, body: PermModelIn):
+        try:
+            return {"id": auth.save_model(body.name, body.perms, mid)}
+        except KeyError:
+            raise HTTPException(404, "Berechtigungsmodell nicht gefunden")
+        except ValueError as exc:
+            raise _err(exc)
+
+    @app.delete("/api/perm-models/{mid}", dependencies=[Depends(admin)])
+    def perm_model_delete(mid: str):
+        try:
+            auth.delete_model(mid)
+        except KeyError:
+            raise HTTPException(404, "Berechtigungsmodell nicht gefunden")
+        except ValueError as exc:
+            raise _err(exc)
         return {"ok": True}
 
     # ------------------------------------------------------------------ Status
@@ -426,18 +566,18 @@ def create_app(ems: EmsApp) -> FastAPI:
     def get_catalog():
         return catalog(ems.profile_dirs)
 
-    @app.get("/api/devices", dependencies=[Depends(viewer)])
-    def devices(include_deleted: bool = False):
-        return ems.devices_view(include_deleted)
+    @app.get("/api/devices")
+    def devices(include_deleted: bool = False, user: dict = Depends(viewer)):
+        return [permissions.device_for(user, d) for d in ems.devices_view(include_deleted)]
 
-    @app.get("/api/devices/{dev_id}", dependencies=[Depends(viewer)])
-    def device(dev_id: str):
+    @app.get("/api/devices/{dev_id}")
+    def device(dev_id: str, user: dict = Depends(viewer)):
         for d in ems.devices_view(True):
             if d["id"] == dev_id:
                 rt = ems._runtime(dev_id)
                 if rt:
                     d["raw"] = {k: v for k, v in rt.driver.last.items() if isinstance(v, (int, float, str))}
-                return d
+                return permissions.device_for(user, d)
         raise HTTPException(404, "Gerät nicht gefunden")
 
     @app.get("/api/devices/{dev_id}/backup", dependencies=[Depends(viewer)])
@@ -456,10 +596,16 @@ def create_app(ems: EmsApp) -> FastAPI:
         except (ValueError, ValidationError, FileNotFoundError) as exc:
             raise _err(exc)
 
-    @app.put("/api/devices/{dev_id}", dependencies=[Depends(admin)])
-    async def update_device(dev_id: str, body: DeviceIn):
+    @app.put("/api/devices/{dev_id}")
+    async def update_device(dev_id: str, body: DeviceIn, user: dict = Depends(admin)):
+        config = body.config
+        if not permissions.can(user, "devices", "write"):    # Regelung → Wallboxen: nur Laden und Freigabe
+            cur = db.get_device(dev_id)
+            if not cur or cur.get("deleted_at") or not any(d.id == dev_id and d.kind == "wallbox" for d in ems.devices):
+                raise HTTPException(403, "Keine Berechtigung: nur Wallboxen lassen sich hier ändern")
+            config = {**cur["config"], **{k: config[k] for k in ("loadpoint", "control") if k in config}}
         try:
-            await ems.update_device(dev_id, body.config)
+            await ems.update_device(dev_id, config)
         except KeyError:
             raise HTTPException(404, "Gerät nicht gefunden")
         except (ValueError, ValidationError, FileNotFoundError) as exc:
@@ -931,7 +1077,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         listed = [{k: d.get(k) for k in ("id", "kind", "title", "doc_type", "type_name", "issued", "filename", "size",
                                          "added")} | {"valid_until": d["info"].get("valid_until"),
                                                       "missing": d["info"].get("missing")}
-                  for d in pdocs] if user.get("role") == "admin" else []
+                  for d in pdocs] if permissions.can(user, "control-nak") else []
         ops = _op_store()
         return {"config": ems.cfg.nak.model_dump(),
                 "check": nakmod.check(ems.cfg, ems.ctrl, archived=archived, rules=ops.get("rules"),
@@ -1227,14 +1373,18 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"ok": True}
 
     # ------------------------------------------------------------------ Einstellungen
-    @app.get("/api/settings", dependencies=[Depends(admin)])
-    def get_settings():
-        return ems.settings()
+    @app.get("/api/settings")
+    def get_settings(user: dict = Depends(admin)):
+        return permissions.settings_for(user, ems.settings())
 
-    @app.put("/api/settings/{section}", dependencies=[Depends(admin)])
-    async def put_settings(section: str, body: dict):
+    @app.put("/api/settings/{section}")
+    async def put_settings(section: str, body: dict, user: dict = Depends(admin)):
         try:
-            return await ems.set_settings(section, body)
+            cur = getattr(ems.cfg, section).model_dump() if section in SETTINGS_SECTIONS else {}
+            new = await ems.set_settings(section, permissions.merge_settings(user, section, cur, body))
+            return permissions.settings_for(user, {section: new}).get(section, {})
+        except PermissionError:
+            raise HTTPException(403, "Keine Berechtigung: Ihr Benutzer darf hier nur lesen.")
         except KeyError:
             raise HTTPException(404, "Unbekannter Abschnitt")
         except (ValueError, ValidationError) as exc:
@@ -1798,6 +1948,15 @@ def create_app(ems: EmsApp) -> FastAPI:
         from . import forms
         return forms.context(ems.cfg, list(ems.ctrl.devices), next(iter(_protocols()), None))
 
+    async def _own_doc(user: dict, did: int, level: str = "read") -> None:
+        """Netzanschluss (NAK) sieht im gemeinsamen Archiv nur Anlagenunterlagen, keine Rechnungen."""
+        from . import documents as docmod
+        if permissions.can(user, "economy-documents", level):
+            return
+        r = await db.run(docmod.get, db, did)
+        if not r or r["kind"] not in ("nak", "plant"):
+            raise HTTPException(403, "Keine Berechtigung für diesen Beleg")
+
     async def _form_file(did: int) -> bytes:
         from . import documents as docmod
         f = await db.run(docmod.file, db, did)
@@ -1805,22 +1964,24 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(404, "Unterlage nicht gefunden")
         return f[0]
 
-    @app.get("/api/forms/{did}", dependencies=[Depends(admin)])
-    async def form_fields(did: int):
+    @app.get("/api/forms/{did}")
+    async def form_fields(did: int, user: dict = Depends(admin)):
         import asyncio
         from . import forms
+        await _own_doc(user, did)
         data = await _form_file(did)
         try:
             return await asyncio.to_thread(forms.analyse, data, _form_ctx())
         except ValueError as e:
             raise HTTPException(422, str(e))
 
-    @app.post("/api/forms/{did}/fill", dependencies=[Depends(admin)])
-    async def form_fill(did: int, body: FormFill):
+    @app.post("/api/forms/{did}/fill")
+    async def form_fill(did: int, body: FormFill, user: dict = Depends(admin)):
         """Formular mit den (geprüften) Werten füllen: herunterladen oder als ausgefülltes Formular ablegen."""
         import asyncio
         from urllib.parse import quote
         from . import documents as docmod, forms
+        await _own_doc(user, did)
         data = await _form_file(did)
         src = await db.run(docmod.get, db, did)
         try:
@@ -1839,17 +2000,20 @@ def create_app(ems: EmsApp) -> FastAPI:
         return Response(out, media_type=mime, headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}", "Cache-Control": "no-store"})
 
-    @app.post("/api/documents", dependencies=[Depends(admin)])
+    @app.post("/api/documents")
     async def documents_upload(request: Request, apply: bool = True,
                                kind: Literal["auto", "nak", "plant", "operator"] = "auto", doc_type: str | None = None,
                                title: str | None = Query(None, max_length=200),
-                               issued: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+                               issued: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                               user: dict = Depends(admin)):
         """Beleg (PDF im Body) auswerten, Werte übernehmen und im Archiv ablegen.
         kind=nak: Netzanschlusskonzept (Werte lesen, auch wenn nichts erkannt wird ablegen);
         kind=plant: Anlagenunterlage ohne Auswertung (PDF, JPG oder PNG), doc_type laut DOC_TYPES."""
         import asyncio
         from urllib.parse import unquote
         from . import documents as docs, oemag
+        if kind == "auto" and not permissions.can(user, "economy-documents", "write"):
+            raise HTTPException(403, "Keine Berechtigung: Belege dürfen Sie nicht einlesen")
         data = await request.body()
         name = unquote(request.headers.get("X-Filename") or "beleg.pdf")[:200] or "beleg.pdf"
         if not data or len(data) > 20_000_000:
@@ -1982,10 +2146,11 @@ def create_app(ems: EmsApp) -> FastAPI:
         from . import documents as docs
         return await db.run(docs.listing, db)
 
-    @app.get("/api/documents/{did}/file", dependencies=[Depends(admin)])
-    async def documents_file(did: int, download: bool = False):
+    @app.get("/api/documents/{did}/file")
+    async def documents_file(did: int, download: bool = False, user: dict = Depends(admin)):
         from urllib.parse import quote
         from . import documents as docs
+        await _own_doc(user, did)
         f = await db.run(docs.file, db, did)
         if not f:
             raise HTTPException(404, "Beleg nicht gefunden")
@@ -2057,10 +2222,11 @@ def create_app(ems: EmsApp) -> FastAPI:
                 exp += res["export"]
         return {"documents": len(rows), "import": imp, "export": exp}
 
-    @app.delete("/api/documents/{did}", dependencies=[Depends(admin)])
-    async def documents_delete(did: int, undo: bool = True):
+    @app.delete("/api/documents/{did}")
+    async def documents_delete(did: int, undo: bool = True, user: dict = Depends(admin)):
         """Beleg aus dem Archiv löschen; mit undo auch die übernommenen Werte (Tarife bzw. Gutschrift)."""
         from . import documents as docs, estmk, oemag
+        await _own_doc(user, did, "write")
         r = await db.run(docs.get, db, did)
         if not r:
             raise HTTPException(404, "Beleg nicht gefunden")

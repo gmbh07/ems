@@ -81,12 +81,17 @@ class Notifier:
                                                         "ts": time.time()})
         r.raise_for_status()
 
-    def _email(self, title, message):
+    @property
+    def can_mail(self) -> bool:
+        """Mailserver eingetragen (auch wenn E-Mail-Benachrichtigungen ausgeschaltet sind)."""
+        return bool(self.cfg.smtp_host and (self.cfg.email_from or self.cfg.smtp_user))
+
+    def _email(self, title, message, to: str | None = None):
         c = self.cfg
         msg = EmailMessage()
         msg["Subject"] = title
         msg["From"] = c.email_from or c.smtp_user
-        msg["To"] = c.email_to
+        msg["To"] = to or c.email_to
         msg.set_content(message)
         if c.smtp_port == 465:
             with smtplib.SMTP_SSL(c.smtp_host, c.smtp_port, context=ssl.create_default_context(), timeout=15) as s:

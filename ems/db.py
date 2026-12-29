@@ -32,7 +32,10 @@ CREATE TABLE IF NOT EXISTS devices(
   created_at REAL, updated_at REAL, deleted_at REAL);
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pw_hash TEXT NOT NULL,
-  role TEXT NOT NULL, created_at REAL, last_login REAL);
+  role TEXT NOT NULL, created_at REAL, last_login REAL, email TEXT, recovery_hash TEXT);
+CREATE TABLE IF NOT EXISTS perm_models(id INTEGER PRIMARY KEY, name TEXT NOT NULL, perms TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pw_resets(user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, created_at REAL, expires_at REAL,
+  tries INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
   created_at REAL, expires_at REAL);
 CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
@@ -71,6 +74,10 @@ class Database:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
+            have = {r[1] for r in self._conn.execute("PRAGMA table_info(users)")}
+            for col in ("email", "recovery_hash"):           # Datenbanken früherer Versionen
+                if col not in have:
+                    self._conn.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT")
 
     # ------------------------------------------------------------------ Grundfunktionen
     def execute(self, sql: str, params=()) -> sqlite3.Cursor:

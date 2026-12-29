@@ -476,3 +476,12 @@ button.hl:hover, .hl.sel { background: rgba(255, 255, 255, .13); } .hl:disabled 
 .pic-note { display: flex; flex-wrap: wrap; gap: 0 22px; margin: 8px 0 0; font-size: .92rem; color: var(--text-2); }
 @media (max-width: 640px) { .hl span { font-size: .86rem; } .hl b { font-size: .97rem; } .hl small { font-size: .8rem; } .hl.top b { font-size: 1.6rem; } .hl.top span { font-size: .95rem; } .sb { padding: 4px 9px; } .sb span { font-size: .9rem; line-height: 1.12; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; flex: none; } .sb b, .sb.on b { font-size: 1.12rem; } }
 @media (prefers-reduced-motion: reduce) { .sb { transition: none; } }
+
+/* Berechtigungen: Seite nur lesen bzw. nur für Administratoren */
+.ro :is(button.primary, button.danger, label.btn):not(.free, .free *, dialog *), .ro .rw, .no-admin .adm { display: none !important; }
+.pm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--grid); }
+.pm-row.sub { padding-left: 16px; } .pm-group { margin-top: 10px; } .pm-sub { text-align: right; } .pm-all { margin: 10px 0 0; }
+.pm-seg button { font-size: .84rem; padding: 6px 10px; }
+.login-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 10px; }
+.login-guests { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--grid); }
+.rec-code { font-family: ui-monospace, monospace; font-size: 1.15rem; letter-spacing: .04em; user-select: all; }

@@ -52,7 +52,7 @@ async def test_auth_roles_and_csrf(client):
     assert (await client.get("/api/status")).status_code == 200
     assert (await client.get("/api/energy")).status_code == 200
     # Betrachter darf nichts ändern
-    assert (await client.get("/api/settings")).status_code == 403
+    assert not {"notify", "system", "mqtt", "forecast"} & set((await client.get("/api/settings")).json())
     assert (await client.put("/api/settings/site", json={"name": "x"}, headers=H)).status_code == 403
     assert (await client.post("/api/devices", json={"config": {}}, headers=H)).status_code == 403
 

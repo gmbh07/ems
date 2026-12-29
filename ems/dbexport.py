@@ -55,6 +55,10 @@ def sanitize(path: str, config: dict | None = None, series: bool = True) -> dict
         info["sessions"] = con.execute("DELETE FROM sessions").rowcount
     if "api_keys" in tables:
         con.execute("DELETE FROM api_keys")
+    if "pw_resets" in tables:
+        con.execute("DELETE FROM pw_resets")
+    if "perm_models" in tables:                    # frei gewählte Namen
+        con.execute("UPDATE perm_models SET name='Modell ' || id")
     if "notices" in tables:
         con.execute("UPDATE notices SET username=''")
     if "documents" in tables:                      # Belegarchiv: PDFs mit Namen, Anschrift, Zählpunkten
@@ -63,6 +67,8 @@ def sanitize(path: str, config: dict | None = None, series: bool = True) -> dict
         rows = con.execute("SELECT id, role FROM users ORDER BY id").fetchall()
         for i, r in enumerate(rows, 1):
             con.execute("UPDATE users SET username=?, pw_hash='' WHERE id=?", (f"{r['role']}{i}", r["id"]))
+        for col in {r[1] for r in con.execute("PRAGMA table_info(users)")} & {"email", "recovery_hash"}:
+            con.execute(f"UPDATE users SET {col}=NULL")
         info["users"] = len(rows)
     if "meta" in tables:
         for r in con.execute("SELECT key, value FROM meta").fetchall():

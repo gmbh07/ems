@@ -15,7 +15,8 @@ Vergütungen.
 
 **Bedienung ohne Konsole**
 - Weboberfläche für alle Einstellungen: Geräte, Regelung, Lastgrenzen, Alarme, Benutzer, System
-- **Administrator** und beliebig viele **Betrachter** (nur Ansicht); Anmeldung mit Passwort
+- Benutzer mit **Berechtigungsmodellen**: je Menüpunkt und Unterpunkt kein Zugriff, lesen oder ändern (am Server geprüft);
+  Benutzer ohne Passwort (nur lesen); „Passwort vergessen“ per E-Mail-Code oder Wiederherstellungscode
 - **Geräte-Assistent**: gespeicherte Netzliste mit Checkboxen (das Netz des Servers ist vorab eingetragen, weitere
   Netze/VLANs lassen sich anlegen), automatische Suche (SunSpec, Herstellerprofile, Shelly, go-e, Fronius), mehrere
   gefundene Geräte auf einmal hinzufügen – bereits eingerichtete sind markiert und werden nicht doppelt angelegt;
@@ -1361,6 +1362,7 @@ ems/
   app.py                 Anwendungskern: Geräte zur Laufzeit, Einstellungen, Demo
   api.py, static/        REST-API, Weboberfläche (Preact + htm, uPlot – ohne Build-Schritt)
   db.py, auth.py         SQLite, Benutzer und Sitzungen
+  permissions.py         Rechte je Menüpunkt: Zuordnung aller Schnittstellen und Einstellungen
   recorder.py            Energie- und Verlaufsaufzeichnung, Auswertung
   notify.py              Alarme und Benachrichtigungen
   discovery.py           Netzwerksuche

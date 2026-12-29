@@ -93,7 +93,7 @@ unter **Mehr**. In der klassischen Ansicht sind es eigene Hauptpunkte.
 | **Regelung** | PV-Begrenzung, Speicher, Netzspitze, Wallboxen, Verbraucher, Logik & Regeln, Prognose, Netzbetreiber, Netzanschluss (NAK) |
 | **Alarme** | Grenzwerte und Benachrichtigungen |
 | **Ereignisse** | Protokoll. Dazu das *Meldungsarchiv* |
-| **Benutzer** | Administratoren und Betrachter |
+| **Benutzer** | Benutzer und Berechtigungsmodelle |
 | **API** | Schnittstellen. Dazu *Modbus-Server* und *Loxone* |
 | **System** | Anlage, MQTT, Datensicherung. Dazu *Update*, *Einrichtung*, *Farben* |
 
@@ -110,12 +110,38 @@ Gespeicherte Einstellungen sind gesperrt, damit nichts aus Versehen geändert wi
 In Listen (Tarife, Investitionen, Gemeinschaften) hat jede Zeile ihr eigenes ✎. Betriebsarten und Handschalter lassen sich
 jederzeit ohne Freigabe bedienen. Ungespeicherte Änderungen gehen beim Verlassen der Seite verloren.
 
-### Benutzer
+### Benutzer und Berechtigungen
 
-| Rolle | Darf |
+Unter **Benutzer** legt ein Administrator Benutzer an und weist jedem ein **Berechtigungsmodell** zu.
+
+| Modell | Darf |
 |---|---|
-| **Administrator** | alles |
-| **Betrachter** | Übersicht, Energie, Verlauf, Geräte und Ereignisse ansehen, nichts ändern |
+| **Administrator** (fest) | alles |
+| **Betrachter** (fest) | Übersicht, Energie, Verlauf, Geräte und Ereignisse ansehen, nichts ändern |
+| **eigene Modelle** | je Menüpunkt und Unterpunkt: *Kein Zugriff*, *Lesen* oder *Ändern* |
+
+1. **+ Modell**, Namen vergeben (z. B. „Familie“) und für jeden Menüpunkt die Stufe wählen. **Kopieren** übernimmt ein vorhandenes Modell als Vorlage.
+2. **+ Benutzer** und das Modell auswählen.
+
+*Ändern* schließt das Bedienen ein, zum Beispiel den Lademodus auf der Übersicht. Eine Änderung am Modell gilt sofort für alle Benutzer mit diesem Modell.
+
+Dem Administrator vorbehalten bleiben: Benutzer und Modelle verwalten, Einrichtung, API-Keys, Datensicherung und Analyse-Export.
+Die Seiten der Wirtschaftlichkeit nutzen eine gemeinsame Berechnung. Wer eine davon lesen darf, kann über die Schnittstelle auch deren
+übrige Ergebnisse abrufen.
+
+**Ohne Passwort:** Mit dem Haken „Ohne Passwort anmelden“ erscheint der Benutzer als Knopf auf der Anmeldeseite, etwa für ein Tablet an der Wand.
+Er darf immer nur lesen, auch wenn sein Modell mehr erlaubt.
+
+> **Achtung:** So kann sich jeder anmelden, der die Anmeldeseite erreicht. Nur verwenden, wenn das EMS nicht aus dem Internet erreichbar ist.
+
+### Passwort vergessen
+
+Auf der Anmeldeseite **Passwort vergessen?** wählen. Dafür muss vorher eines davon eingerichtet sein:
+
+- **Wiederherstellungscode:** unter **Mein Konto** (unten im Menü) erzeugen und sicher aufbewahren. Er gilt einmal und braucht keine E-Mail.
+- **Code per E-Mail:** unter **Mein Konto** eine E-Mail-Adresse eintragen. Zusätzlich muss unter **Alarme** der Mailserver eingerichtet sein. Der Code gilt 15 Minuten.
+
+Sonst setzt ein Administrator das Passwort unter **Benutzer** neu. Ist auch das Passwort des Administrators verloren, hilft am Gerät `sudo ems-setup`.
 
 ### Als App am iPhone oder iPad
 

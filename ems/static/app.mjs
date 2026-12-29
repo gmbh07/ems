@@ -27,6 +27,12 @@ if (standalone) {
   document.addEventListener("click", e => { const a = e.target.closest?.("a[href]"); if (a && a.pathname.startsWith("/api/") && /^https?:$/.test(a.protocol)) a.target = "_blank"; }, true);
 }
 
+// Rechte des angemeldeten Benutzers (Berechtigungsmodell). Geprüft wird am Server, hier wird nur passend angezeigt.
+let me = null, pageWrite = true;                         // pageWrite: aktuelle Seite darf geändert werden
+const mayRead = (id) => !me || me.role === "admin" || !!me.perms?.[id];
+const mayWrite = (id) => !me || me.role === "admin" || me.perms?.[id] === "write";
+const fullAdmin = () => me?.role === "admin";
+
 const api = async (path, opts = {}) => {
   const o = { method: opts.method || "GET", headers: { "X-Requested-With": "ems" }, credentials: "same-origin" };
   if (opts.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
@@ -848,11 +854,11 @@ const lockTarget = (t) => t?.closest && t.closest("input, select, textarea, butt
 const lockBlock = (e) => { if (lockTarget(e.target)) { e.preventDefault(); e.stopPropagation(); } };
 // Sperr-Attribute für ein beliebiges Element (div, tr …)
 const lockAttrs = (locked, extra = "") => locked
-  ? { class: `lock locked ${extra}`.trim(), title: "Gesperrt – zum Bearbeiten ✎ drücken", onClickCapture: lockBlock, onMouseDownCapture: lockBlock,
+  ? { class: `lock locked ${extra}`.trim(), title: pageWrite ? "Gesperrt – zum Bearbeiten ✎ drücken" : "Nur Leserechte", onClickCapture: lockBlock, onMouseDownCapture: lockBlock,
       onKeyDownCapture: e => e.key !== "Tab" && lockBlock(e), onBeforeInputCapture: lockBlock, onPasteCapture: lockBlock, onDropCapture: lockBlock,
       onChangeCapture: lockBlock, onInputCapture: lockBlock }
   : { class: `lock ${extra}`.trim() };
-const LockBox = ({ locked, children }) => html`<div ...${lockAttrs(locked)}>${children}</div>`;
+const LockBox = ({ locked, children }) => html`<div ...${lockAttrs(locked || !pageWrite)}>${children}</div>`;
 // Sperre je Zeile in Listen (Investitionen, Tarife, Gemeinschaften): gespeicherte Zeilen sind gesperrt, „✎“ gibt eine
 // Zeile frei; neue und geänderte Zeilen sind offen. Ohne SettingsCard im Zeilenmodus (z. B. im Einrichtungsassistenten)
 // ist nichts gesperrt.
@@ -863,7 +869,7 @@ function useRowLock(savedList) {
   useEffect(() => setOpen(new Set()), [ctx?.epoch]);
   const saved = useMemo(() => new Set((savedList || []).map(x => JSON.stringify(x))), [savedList]);
   return {
-    locked: (row, i) => !!ctx && saved.has(JSON.stringify(row)) && !open.has(i),
+    locked: (row, i) => !pageWrite || !!ctx && saved.has(JSON.stringify(row)) && !open.has(i),
     canLock: (row, i) => !!ctx && saved.has(JSON.stringify(row)) && open.has(i),
     unlock: (i) => setOpen(o => new Set(o).add(i)),
     lock: (i) => setOpen(o => { const n = new Set(o); n.delete(i); return n; }),
@@ -871,7 +877,7 @@ function useRowLock(savedList) {
   };
 }
 // ✎ / 🔒 für eine Zeile (✎ bleibt in der gesperrten Zeile bedienbar)
-const RowLockBtn = ({ rl, row, i }) => rl.locked(row, i)
+const RowLockBtn = ({ rl, row, i }) => !pageWrite ? null : rl.locked(row, i)
   ? html`<button class="ghost small free" title="Zeile bearbeiten" aria-label="Zeile bearbeiten" onClick=${() => rl.unlock(i)}>✎</button>`
   : rl.canLock(row, i) ? html`<button class="ghost small" title="Zeile wieder sperren" aria-label="Zeile sperren" onClick=${() => rl.lock(i)}>🔒</button>` : null;
 
@@ -895,11 +901,11 @@ function SettingsCard({ section, data, onSaved, children, extra, top, confirmSav
   if (rows) return html`<div class="card"><h2>${title || SETTINGS[section].title}</h2><${RowLockCtx.Provider} value=${{ epoch }}>
     ${top && top(d, setD)}
     ${f.length > 0 && html`<div class="as-head" style="margin-top:16px"><h3 style="flex:1;margin:0">${fieldsTitle}</h3>
-        ${locked ? html`<button class="small" aria-label=${`${fieldsTitle} ändern`} onClick=${() => setLocked(false)}>✎ Ändern</button>`
+        ${!pageWrite ? "" : locked ? html`<button class="small" aria-label=${`${fieldsTitle} ändern`} onClick=${() => setLocked(false)}>✎ Ändern</button>`
           : !dirty && html`<button class="small ghost" title="Eingaben wieder sperren" onClick=${() => setLocked(true)}>🔒 Sperren</button>`}</div>
       <${LockBox} locked=${locked}><${Fields} fields=${f} data=${d} onChange=${(p, v) => setD(set(d, p, v))} /></${LockBox}>`}
     ${extra && extra(d, setD)}</${RowLockCtx.Provider}>
-    <div class="row"><button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>
+    <div class="row">${pageWrite && html`<button class="primary" disabled=${!dirty || busy} onClick=${save}>Speichern</button>`}
       ${dirty && html`<button class="ghost" onClick=${discard}>Verwerfen</button>`}${children}</div></div>`;
   const long = !locked && dirty && f.length > 6;        // lange Karte: Speichern auch unten
   return html`<div class=${`card${locked ? " is-locked" : ""}`}><${BlockHead} title=${title || SETTINGS[section].title} locked=${locked} setLocked=${setLocked} dirty=${dirty} busy=${busy} onSave=${save} onDiscard=${discard} />
@@ -1539,7 +1545,7 @@ function InfluxConn({ c, onSaved, onDelete }) {
       const cc = r.config.connections.find(x => x.id === r.saved); toast(`Verbunden – ${cc?.buckets ?? 0} Buckets`); onSaved(r); }
     catch (err) { toast(err.message, true); } finally { setBusy(false); } };
   const inp = (k, label, attrs = {}) => html`<label class="small" style="display:flex;flex-direction:column;gap:2px">${label}<input aria-label=${label} value=${f[k]} onInput=${e => setF({ ...f, [k]: e.target.value })} ...${attrs} /></label>`;
-  return html`<div class="card" style="padding:10px;margin:8px 0"><div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+  return html`<div class="card rw" style="padding:10px;margin:8px 0"><div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
     ${inp("name", "Name", { placeholder: "z. B. ioBroker", style: "width:9em" })}
     ${inp("url", "Adresse", { placeholder: "http://192.0.2.10:8086", style: "min-width:15em" })}
     ${inp("org", "Organisation", { style: "width:9em" })}
@@ -2783,7 +2789,7 @@ function Smart1Mapping({ st, reload }) {
 
 // Blocküberschrift mit den Knöpfen rechts: ✎ Ändern bzw. Speichern/Verwerfen – nur für diesen Block
 const BlockHead = ({ title, locked, setLocked, dirty, busy, onSave, onDiscard, canSave = true }) => html`<div class="as-head"><h2>${title}</h2>
-  ${locked ? html`<button class="small" aria-label=${`${title} ändern`} title="Diesen Bereich zum Bearbeiten freigeben" onClick=${() => setLocked(false)}>✎ Ändern</button>`
+  ${!pageWrite ? "" : locked ? html`<button class="small" aria-label=${`${title} ändern`} title="Diesen Bereich zum Bearbeiten freigeben" onClick=${() => setLocked(false)}>✎ Ändern</button>`
     : dirty ? html`<button class="small ghost" disabled=${busy} onClick=${onDiscard}>Verwerfen</button><button class="small primary" disabled=${busy || !canSave} onClick=${onSave}>Speichern</button>`
       : html`<button class="small ghost" title="Eingaben wieder sperren" onClick=${() => setLocked(true)}>🔒 Sperren</button>`}</div>`;
 
@@ -3015,8 +3021,8 @@ function Loxone() {
       <p class="muted small">Die Vorlagen legen alle Ein- und Ausgänge mit Bezeichnung und Einheit an. Der Zugangsschlüssel steht in der Vorlage und wird hier nur einmal angezeigt.</p>
       <div class="fields"><label class="f" for="lox-base"><span>Adresse des EMS</span><input id="lox-base" value=${base} onInput=${e => setBase(e.target.value)} /><span class="help">so, wie der Miniserver das EMS erreicht, am besten mit fester IP-Adresse</span></label>
         <label class="f" for="lox-key"><span>Zugangsschlüssel (API-Key)</span><input id="lox-key" value=${key} autocomplete="off" placeholder="erzeugen oder vorhandenen einfügen" onInput=${e => setKey(e.target.value.trim())} /><span class="help">verwalten und löschen unter <a href="#/api">API → API-Keys</a></span></label></div>
-      <div class="row" style="flex-wrap:wrap;margin-top:8px"><button disabled=${busy} onClick=${newKey}>Neuen Schlüssel erzeugen</button>
-        <button class="primary" disabled=${busy || !key} onClick=${() => tpl("vi")}>Werte (HTTP)</button><button class="primary" disabled=${busy || !key} onClick=${() => tpl("vo")}>Befehle</button><button disabled=${busy} onClick=${() => tpl("viu")}>Werte (UDP)</button></div>
+      <div class="row" style="flex-wrap:wrap;margin-top:8px"><button class="adm rw" disabled=${busy} onClick=${newKey}>Neuen Schlüssel erzeugen</button>
+        <button class="primary" disabled=${busy || !key} onClick=${() => tpl("vi")}>Werte (HTTP)</button><button class="primary" disabled=${busy || !key} onClick=${() => tpl("vo")}>Befehle</button><button class="rw" disabled=${busy} onClick=${() => tpl("viu")}>Werte (UDP)</button></div>
       <details style="margin-top:10px"><summary class="muted small">So geht der Import</summary><ol class="small">
         <li>In Loxone Config „Virtuelle Eingänge“ bzw. „Virtuelle Ausgänge“ markieren und bei den Vorlagen den Import wählen (Dateien VI_…, VIU_…, VO_…).</li>
         <li>Nicht benötigte Zeilen löschen, die übrigen auf die Seite ziehen und ins Programm übertragen.</li>
@@ -3106,11 +3112,12 @@ function ApiKeysCard({ onChange }) {
       ${d.keys.map(k => html`<tr key=${k.id}><td>${edit?.id === k.id ? html`<form class="row" onSubmit=${rename}><input value=${edit.name} maxlength="60" aria-label="Name des API-Keys" onInput=${e => setEdit({ ...edit, name: e.target.value })} />
             <button class="primary small" disabled=${busy || !edit.name.trim()}>Speichern</button><button type="button" class="ghost small" onClick=${() => setEdit(null)}>Abbrechen</button></form>` : html`<strong>${k.name}</strong>`}</td>
         <td class="hide-s"><code>${k.hint ? `…${k.hint}` : "•••"}</code></td><td class="hide-s">${when(k.created_at)}</td><td>${k.last_used ? when(k.last_used) : html`<span class="muted">noch nie</span>`}</td>
-        <td style="text-align:right"><button class="ghost small" disabled=${busy} aria-label=${`${k.name} umbenennen`} onClick=${() => setEdit({ id: k.id, name: k.name })}>Umbenennen</button>
+        <td class="adm" style="text-align:right"><button class="ghost small" disabled=${busy} aria-label=${`${k.name} umbenennen`} onClick=${() => setEdit({ id: k.id, name: k.name })}>Umbenennen</button>
           <button class="danger small" disabled=${busy} aria-label=${`${k.name} löschen`} onClick=${() => del(k)}>Löschen</button></td></tr>`)}
       ${d.config_key && html`<tr><td>Fester Schlüssel</td><td colspan="4" class="muted small">steht als <code>api.api_key</code> in der Datei config.yaml und lässt sich nur dort ändern</td></tr>`}
     </tbody></table></div>`}
-    <form class="row" style="margin-top:12px" onSubmit=${create}><input value=${name} maxlength="60" placeholder="Name, z. B. Home Assistant" aria-label="Name für neuen API-Key" style="flex:1;min-width:200px;max-width:320px" onInput=${e => setName(e.target.value)} />
+    ${!fullAdmin() && html`<p class="muted small">API-Keys erzeugt und löscht nur ein Administrator.</p>`}
+    <form class="row adm" style="margin-top:12px" onSubmit=${create}><input value=${name} maxlength="60" placeholder="Name, z. B. Home Assistant" aria-label="Name für neuen API-Key" style="flex:1;min-width:200px;max-width:320px" onInput=${e => setName(e.target.value)} />
       <button class="primary" disabled=${busy || !name.trim()}>API-Key erzeugen</button></form></div>`;
 }
 
@@ -3440,7 +3447,7 @@ function ForecastRecalcDialog({ changed, onClose }) {
 const CONTROL_TABS = [["control", "Übersicht"], ["control-pv", "PV-Begrenzung"], ["control-battery", "Speicher"], ["control-peak", "Netzspitze"], ["control-wallbox", "Wallboxen"], ["control-loads", "Verbraucher"],
   ["control-logic", "Logik & Regeln"], ["control-forecast", "Prognose"], ["control-gridop", "Netzbetreiber"], ["control-nak", "Netzanschluss (NAK)"]];
 function SubTabs({ tabs, active, label }) {
-  return html`<nav class="ctabs" aria-label=${label}>${sortMenu(tabs).map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
+  return html`<nav class="ctabs" aria-label=${label}>${sortMenu(tabs).filter(t => mayRead(t[0])).map(([id, name]) => html`<a href=${`#/${id}`} class=${id === active ? "on" : ""} aria-current=${id === active ? "page" : null}>${name}</a>`)}</nav>`;
 }
 const ControlTabs = ({ active }) => html`<${SubTabs} tabs=${CONTROL_TABS} active=${active} label="Regelung" />`;
 function useSettings() { return usePoll(() => api("/api/settings"), 0); }
@@ -3548,7 +3555,7 @@ function ControlForecast() {
   return html`<h1>Prognose</h1><${ControlTabs} active="control-forecast" />
     ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="forecast" data=${s.forecast} onSaved=${reload} extra=${(d, setD) => html`<${ForecastSetup} d=${d} setD=${setD} />`}
       afterSave=${(a, b) => { const sig = (x) => JSON.stringify([(x.planes || []).map(p => ({ ...p, module_type: "" })), x.efficiency_pct, x.ac_limit_kw]); if (sig(a) !== sig(b)) setRecalc({ changed: true }); }}>
-      <button class="ghost" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>${s.forecast.enabled && html`<${ForecastAccuracy} />`}`}
+      <button class="ghost rw" onClick=${() => setRecalc({ changed: false })} title="Protokollierte Prognosen mit der aktuellen Anlagenbeschreibung neu berechnen">Rückwirkend neu berechnen …</button></${SettingsCard}><${ForecastCard} admin=${true} /></div>${s.forecast.enabled && html`<${ForecastAccuracy} />`}`}
     ${recalc && html`<${ForecastRecalcDialog} changed=${recalc.changed} onClose=${() => setRecalc(null)} />`}`;
 }
 // aktuelle Strompreise (Wirtschaftlichkeit → Strompreise & Tarife)
@@ -4442,7 +4449,7 @@ function InvestEditor({ list, onChange, saved }) {
         <td class="r" style="white-space:nowrap"><${RowLockBtn} rl=${rl} row=${x} i=${i} /><button class="ghost small" title="Zeile löschen" onClick=${() => { rl.reset(); onChange(list.filter((_, j) => j !== i)); }}>✕</button></td></tr>`)}
       ${list.length > 0 && html`<tr><td colspan="3"><strong>Summe nach Förderung</strong></td><td class="r" colspan="2"><strong>${money(sum)}</strong></td><td></td></tr>`}
     </tbody></table></div>
-    <div class="row" style="margin:8px 0"><button onClick=${add}>+ Investition / Erweiterung</button></div>`;
+    <div class="row" style="margin:8px 0"><button class="rw" onClick=${add}>+ Investition / Erweiterung</button></div>`;
 }
 
 // Tarife mit Zeitraum (von – bis): Auswahl der Quelle im Menü (Online-Portale oder manueller Preis), mischbar
@@ -4532,7 +4539,7 @@ function PlanEditor({ dir, list, onChange, saved }) {
   const n = (i, k, { nullable, ...attrs } = {}) => html`<${DecimalInput} style="width:7em" value=${list[i][k]} nullable=${!!nullable} ...${attrs}
     onValue=${v => upd(i, { [k]: v })} />`;
   return html`${!list.length && html`<p class="muted small">${dir === "export" ? "Noch kein Einspeisetarif – ohne Tarif wird die Einspeisung mit 0 ct bewertet." : "Kein eigener Tarif – es gelten die Preise unter „Strompreise“."}</p>`}
-    ${list.length > 3 && html`<div class="row" style="margin:8px 0"><button onClick=${add}>+ Tarif mit Zeitraum</button></div>`}
+    ${list.length > 3 && html`<div class="row" style="margin:8px 0"><button class="rw" onClick=${add}>+ Tarif mit Zeitraum</button></div>`}
     ${groups.map(([gk, title, rows, open]) => html`<details key=${gk} class="plan-year" open=${open}><summary>${title}</summary>${rows.map(([p, i]) => html`<div ...${lockAttrs(rl.locked(p, i), "card")} style="padding:10px;margin:8px 0">
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
         ${cell("von", html`<input type="date" aria-label="von" value=${p.from_date} onInput=${e => upd(i, { from_date: e.target.value })} />`)}
@@ -4555,7 +4562,7 @@ function PlanEditor({ dir, list, onChange, saved }) {
           : p.kind === "url" ? "Der Preis wird täglich von der Seite gelesen (erster Preis nach dem Suchtext)."
           : p.kind === "prices" ? "Preise aus Wirtschaftlichkeit → Strompreise & Tarife." : ""}${dir === "import" && p.grid_auto ? " Netzentgelte kommen je Stunde aus Wirtschaftlichkeit → Netzentgelte – der Aufschlag nur noch für Händleraufschlag o. Ä." : ""}</span>
       </div></div>`)}</details>`)}
-    <div class="row" style="margin:8px 0"><button onClick=${add}>+ Tarif mit Zeitraum</button>
+    <div class="row" style="margin:8px 0"><button class="rw" onClick=${add}>+ Tarif mit Zeitraum</button>
       ${list.length > 0 && html`<span class="muted small">Ein neuer Tarif beendet einen unbefristeten am Vortag. Überschneiden sich Zeiträume, gilt der später begonnene.</span>`}</div>`;
 }
 
@@ -4602,7 +4609,7 @@ function FeedInOnline({ d, setD, e, reload }) {
   return html`<${Fields} fields=${[
       ["market_url", "Link zum Marktpreis (E-Control)", "text", { help: "wird zyklisch abgerufen; neue Quartale werden automatisch übernommen" }],
       ["market_check_hours", "Online-Tarife abrufen alle", "num", { unit: "h", nullable: false, help: "Marktpreis, Börsenpreise und Tarifseiten" }]]} data=${d} onChange=${(pp, v) => setD(set(d, pp, v))} />
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button class="free" disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Online-Tarife jetzt abrufen"}</button>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin:4px 0 8px"><button class="free rw" disabled=${busy} onClick=${check}>${busy ? "Rufe ab …" : "Online-Tarife jetzt abrufen"}</button>
       <span class="small ${st.ok === false ? "" : "muted"}" style=${st.ok === false ? "color:var(--critical-text)" : ""}>${st.ok === false ? `⚠ Marktpreis: ${st.error}` : st.checked ? `Marktpreis zuletzt geprüft ${fmtTs(st.checked)}${st.latest ? ` · ${st.latest.quarter}: ${nf2.format(st.latest.ct)} ct/kWh` : ""}` : "Marktpreis noch nicht abgerufen"}
       ${on.spot?.ok === false ? html` · <span style="color:var(--critical-text)">⚠ Börse: ${on.spot.error}</span>` : ""}${on.url?.ok === false ? html` · <span style="color:var(--critical-text)">⚠ Tarifseite: ${on.url.error}</span>` : ""}</span></div>`;
 }
@@ -4915,11 +4922,11 @@ function ZeroCard({ s, cur = "€", admin = false }) {
 // Wirtschaftlichkeit: Unterpunkte wie bei der Regelung (Übersicht, Investitionen, Tarife, Einspeisevergütung, Gemeinschaften)
 const ECO_TABS = [["economy", "Übersicht", false], ["economy-invest", "Investitionen", true], ["economy-tariffs", "Strompreise & Tarife", true],
   ["economy-feedin", "Einspeisevergütung", true], ["economy-communities", "Energiegemeinschaften", false], ["economy-costs", "Kostenstellen", false], ["economy-gridfees", "Netzentgelte", false], ["economy-documents", "Belege", true]];
-const EcoTabs = ({ active, admin }) => html`<${SubTabs} tabs=${ECO_TABS.filter(t => admin || !t[2])} active=${active} label="Wirtschaftlichkeit" />`;
+const EcoTabs = ({ active }) => html`<${SubTabs} tabs=${ECO_TABS} active=${active} label="Wirtschaftlichkeit" />`;
 function useEconomy(user, withCalc = true) {
   const admin = user.role === "admin";
   const [e, reload] = usePoll(() => withCalc ? api("/api/economy") : Promise.resolve(null), withCalc ? 300000 : 0);
-  const [s, reloadS] = usePoll(() => admin ? api("/api/settings") : Promise.resolve(null), 0);
+  const [s, reloadS] = usePoll(() => api("/api/settings"), 0);
   return { admin, e, reload, s, cur: e?.currency || "€", onSaved: () => { reloadS(); reload(); } };
 }
 // eine Einstellungskarte je Unterpunkt (alle speichern den Abschnitt „economy“, es ist immer nur eine sichtbar)
@@ -4938,7 +4945,7 @@ function Economy({ user }) {
     ];
   }, [e]);
   const cur = e?.currency || "€";
-  return html`<h1>Wirtschaftlichkeit</h1><${EcoTabs} active="economy" admin=${admin} />
+  return html`<h1>Wirtschaftlichkeit</h1><${EcoTabs} active="economy" />
     ${!e ? html`<p class="muted">Lade …</p>` : !e.configured ? html`<div class="card"><p>Noch keine Investitionen erfasst. ${admin ? html`Unter <a href="#/economy-invest">Investitionen</a> die Kosten der Anlage eintragen – Amortisation und Rendite werden dann aus den gemessenen Ersparnissen berechnet.` : "Ein Administrator kann die Investitionen eintragen."}</p></div>` : html`
     ${e.as_of && html`<p class="muted small">Berechnet: ${fmtTs(e.as_of)}</p>`}
     <div class="tiles">
@@ -4982,13 +4989,13 @@ function Economy({ user }) {
 
 function EconomyInvest({ user }) {
   const { admin, s, onSaved } = useEconomy(user, false);
-  return html`<h1>Investitionen</h1><${EcoTabs} active="economy-invest" admin=${admin} />
+  return html`<h1>Investitionen</h1><${EcoTabs} active="economy-invest" />
     <${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} top=${(d, setD) => html`<${InvestEditor} list=${d.investments} saved=${s?.economy?.investments} onChange=${l => setD({ ...d, investments: l })} />`} fieldsTitle="Laufende Kosten und Annahmen" />`;
 }
 
 function EconomyTariffs({ user }) {
   const { admin, s, onSaved } = useEconomy(user, false);
-  return html`<h1>Strompreise & Tarife</h1><${EcoTabs} active="economy-tariffs" admin=${admin} />
+  return html`<h1>Strompreise & Tarife</h1><${EcoTabs} active="economy-tariffs" />
     <p class="muted small"><strong>Strompreise</strong> sind die laufenden Preise für Energie-Seite und Regelung. <strong>Tarife</strong> gelten für einen Zeitraum und nur für die Wirtschaftlichkeit; ohne eigenen Stromtarif zählen dort die Strompreise. Netzentgelte und Abgaben stehen unter <a href="#/economy-gridfees">Netzentgelte</a>.</p>
     <${CurrentPrices} s=${s} onSaved=${onSaved} />
     <${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} title="Tarife je Zeitraum (Wirtschaftlichkeit)" fields=${[]} extra=${(d, setD) => html`
@@ -5038,7 +5045,7 @@ function LoadProfileCard() {
 
 function EconomyFeedIn({ user }) {
   const { admin, e, reload, s, onSaved } = useEconomy(user);
-  return html`<h1>Einspeisevergütung</h1><${EcoTabs} active="economy-feedin" admin=${admin} />
+  return html`<h1>Einspeisevergütung</h1><${EcoTabs} active="economy-feedin" />
     <${EcoSettings} s=${s} onSaved=${onSaved} title="Online-Abruf der Einspeisetarife" fields=${[]}
       extra=${(d, setD) => html`<${FeedInOnline} d=${d} setD=${setD} e=${e} reload=${reload} />`} />
     ${admin && html`<div class="card"><${OemagStatements} reload=${reload} /></div>`}
@@ -5047,7 +5054,7 @@ function EconomyFeedIn({ user }) {
 
 function EconomyCommunities({ user }) {
   const { admin, e, s, cur, onSaved } = useEconomy(user);
-  return html`<h1>Energiegemeinschaften</h1><${EcoTabs} active="economy-communities" admin=${admin} />
+  return html`<h1>Energiegemeinschaften</h1><${EcoTabs} active="economy-communities" />
     ${e && html`<${SplitTable} e=${e} />`}
     ${admin && html`<${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} title="Gemeinschaften, Preise und Monatswerte" fields=${[]}
       extra=${(d, setD) => html`<${CommunityEditor} list=${d.communities || []} saved=${s?.economy?.communities} onChange=${l => setD({ ...d, communities: l })} />`} />`}
@@ -5104,7 +5111,7 @@ function CostCenterCard({ c, cur }) {
 function EconomyCosts({ user }) {
   const { admin, e, s, cur, onSaved } = useEconomy(user);
   const [devices] = usePoll(() => api("/api/economy/devices"), 0);
-  return html`<h1>Kostenstellen</h1><${EcoTabs} active="economy-costs" admin=${admin} />
+  return html`<h1>Kostenstellen</h1><${EcoTabs} active="economy-costs" />
     <p class="muted small">Ein Heizstab verbraucht Strom, der sonst eingespeist würde. Damit dieser Verbrauch nicht als Ersparnis zum vollen Strompreis zählt, hier eine Kostenstelle anlegen (z. B. Heizung) und die Geräte zuordnen. Der PV-Anteil kostet den Einspeisetarif des jeweiligen Monats, der Netzanteil den normalen Bezugspreis.</p>
     ${admin && (!devices ? html`<p class="muted">Lade …</p>` : html`<${EcoSettings} s=${s} onSaved=${onSaved} rows=${true} title="Kostenstellen und Geräte" fields=${[]}
       extra=${(d, setD) => html`<${CostCenterEditor} list=${d.cost_centers || []} devices=${devices} saved=${s?.economy?.cost_centers} onChange=${l => setD({ ...d, cost_centers: l })} />`} />`)}
@@ -5139,7 +5146,7 @@ function EconomyGridFees({ user }) {
   const fYears = [...new Set(fy.map(f => f.year))];
   const sec = { energy: "Energie", grid: "Netz", levy: "Abgaben" };
   const unit = (f) => f.unit ? `${nf1.format(f.qty)} ${f.unit}` : "";
-  return html`<h1>Netzentgelte</h1><${EcoTabs} active="economy-gridfees" admin=${admin} />
+  return html`<h1>Netzentgelte</h1><${EcoTabs} active="economy-gridfees" />
     <${GridFeeSetup} admin=${admin} simple=${e && !e.configured} onChange=${reload}>
     ${!e ? html`<p class="muted">Lade …</p>` : html`${e.configured && html`
     <div class="card"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><h2 style="margin:0">Netzentgelte je Monat</h2>
@@ -5262,7 +5269,7 @@ function EconomyDocuments({ user }) {
   }
   const yearOpen = (y, i) => open[y] ?? (filtered || i === 0);
   const sum = (ds) => ds.reduce((a, d) => a + (d.total_eur || 0), 0);
-  return html`<h1>Belege</h1><${EcoTabs} active="economy-documents" admin=${admin} />
+  return html`<h1>Belege</h1><${EcoTabs} active="economy-documents" />
     <div class="card"><h2>Belege einlesen</h2>
       <p class="muted small">Stromrechnungen der Energie Steiermark, Gutschriften der OeMAG und Abrechnungen von Energiegemeinschaften als PDF – mehrere auf einmal möglich. Erkannt wird die Art des Belegs am Inhalt.</p>
       <ul class="small" style="margin:6px 0 10px 18px">
@@ -5348,14 +5355,14 @@ function PriceCard() {
     <table><tbody>${Object.keys(PRICE_NAME).map(k => { const st = p.status[k] || {}; return html`<tr><td>${PRICE_NAME[k]}</td><td class="r"><strong>${p.now[k] != null ? `${nf2.format(p.now[k])} ct/kWh` : "–"}</strong></td>
       <td class="small">${st.ok === false ? html`<span style="color:var(--critical)">⚠ ${st.error}</span>` : st.snippet ? html`<span class="muted">„${st.snippet}“</span>` : ""}
       ${st.checked ? html`<div class="muted">geprüft ${fmtTs(st.checked)}</div>` : ""}</td></tr>`; })}</tbody></table>
-    <div class="row" style="margin:8px 0"><button disabled=${busy} onClick=${check}>Jetzt prüfen</button></div>
+    <div class="row" style="margin:8px 0"><button class="rw" disabled=${busy} onClick=${check}>Jetzt prüfen</button></div>
     <details><summary>Preisverlauf (gilt jeweils ab Datum)</summary>
       ${Object.keys(PRICE_NAME).map(k => html`<h3 class="small">${PRICE_NAME[k]}</h3><table><tbody>
         ${(p.entries[k] || []).filter(e => e.source !== "spot").slice(0, 24).map(e => html`<tr><td>${fmtTs(e.ts)}</td><td class="r">${nf2.format(e.ct)} ct/kWh</td><td class="muted small">${e.source}</td>
-          <td class="r"><button class="ghost small" title="Löschen" onClick=${() => del(k, e.ts)}>✕</button></td></tr>`)}
+          <td class="r"><button class="ghost small rw" title="Löschen" onClick=${() => del(k, e.ts)}>✕</button></td></tr>`)}
         ${(p.entries[k] || []).some(e => e.source === "spot") ? html`<tr><td colspan="4" class="muted small">Börsenpreise je Stunde werden automatisch gespeichert.</td></tr>` : ""}
       </tbody></table>`)}
-      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+      <div class="row rw" style="margin-top:8px;flex-wrap:wrap;gap:6px">
         <select value=${add.key} onChange=${e => setAdd({ ...add, key: e.target.value })}>${Object.entries(PRICE_NAME).map(([k, n]) => html`<option value=${k}>${n}</option>`)}</select>
         <input type="date" value=${add.day} onInput=${e => setAdd({ ...add, day: e.target.value })} />
         <input style="width:8em" placeholder="ct/kWh" value=${add.ct} onInput=${e => setAdd({ ...add, ct: e.target.value })} />
@@ -5385,7 +5392,7 @@ function Alerts() {
           <td class="r">${r.last_value != null ? nf1.format(r.last_value) : "–"}</td>
           <td>${!r.enabled ? html`<span class="badge"><i class="dot off"></i>aus</span>` : r.active ? html`<span class="badge"><i class="dot bad"></i>ausgelöst</span>` : html`<span class="badge"><i class="dot good"></i>ok</span>`}</td>
           <td class="r"><button class="ghost" onClick=${() => setForm({ ...r, enabled: !!r.enabled })}>Bearbeiten</button><button class="ghost" onClick=${() => delA(r)}>Löschen</button></td></tr>`)}</tbody></table>`}</div>
-    <${SettingsCard} section="notify" data=${s.notify} onSaved=${reloadS}><button onClick=${test}>Testnachricht senden</button></${SettingsCard}>
+    <${SettingsCard} section="notify" data=${s.notify} onSaved=${reloadS}><button class="rw" onClick=${test}>Testnachricht senden</button></${SettingsCard}>
     ${form && html`<${Dialog} title=${form.id ? "Alarm bearbeiten" : "Neuer Alarm"} onClose=${() => setForm(null)} footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${save}>Speichern</button>`}>
       <${Fields} data=${form} onChange=${(p, v) => setForm(f => { const n = set(f, p, v); if (p === "device_id") n.metric = metricsOf(v)[0]?.[0] || ""; return n; })} fields=${[
         ["name", "Name", "text", { placeholder: "z. B. WR zu heiß" }],
@@ -5403,20 +5410,70 @@ function Events() {
     ${ev.map(e => html`<tr><td class="small num" style="white-space:nowrap">${fmtTs(e.ts)}</td><td><i class=${`dot ${LV[e.level] || "off"}`}></i> ${e.title}</td><td class="muted small">${e.message}</td></tr>`)}</tbody></table>`}</div>`;
 }
 
+const LEVEL = { "": "Kein Zugriff", read: "Lesen", write: "Ändern" };
+const permSummary = (m, pages) => {
+  const w = pages.filter(p => m.perms[p.id] === "write").length, l = pages.filter(p => m.perms[p.id] === "read").length;
+  return m.id === "admin" ? "darf alles" : [w && `${w} Menüpunkt${w > 1 ? "e" : ""} ändern`, l && `${l} lesen`].filter(Boolean).join(", ");
+};
+
+// Berechtigungsmodell: je Menüpunkt und Unterpunkt kein Zugriff, lesen oder ändern
+function PermModelDialog({ model, pages, onClose, onSaved }) {
+  const [name, setName] = useState(model.name), [perms, setPerms] = useState(model.perms), [busy, setBusy] = useState(false);
+  const allowed = (p) => p.max === "write" ? ["", "read", "write"] : p.max === "read" ? ["", "read"] : [""];
+  const best = (p, l) => { const a = allowed(p); return a.includes(l) ? l : a[a.length - 1]; };
+  const setAll = (list, l) => setPerms(old => ({ ...old, ...Object.fromEntries(list.map(p => [p.id, best(p, l)])) }));
+  const save = async () => { setBusy(true);
+    const body = { name, perms: Object.fromEntries(Object.entries(perms).filter(([, v]) => v)) };
+    try { await api(model.id ? `/api/perm-models/${model.id}` : "/api/perm-models", { method: model.id ? "PUT" : "POST", body }); toast("Gespeichert"); onSaved(); onClose(); }
+    catch (e) { toast(e.message, true); setBusy(false); } };
+  const pick = (p) => p.max == null ? html`<span class="muted small">nur Administrator</span>` : html`<div class="seg pm-seg" role="group" aria-label=${p.name}>${allowed(p).map(l =>
+    html`<button type="button" class=${(perms[p.id] || "") === l ? "on" : ""} aria-pressed=${(perms[p.id] || "") === l} onClick=${() => setPerms({ ...perms, [p.id]: l })}>${LEVEL[l]}</button>`)}</div>`;
+  return html`<${Dialog} title=${model.id ? `Berechtigungsmodell „${model.name}“` : "Neues Berechtigungsmodell"} onClose=${onClose} footer=${html`<button onClick=${onClose}>Abbrechen</button><button class="primary" disabled=${busy || !name.trim()} onClick=${save}>Speichern</button>`}>
+    <label class="f"><span>Name</span><input value=${name} maxlength="60" placeholder="z. B. Familie, Elektriker" onInput=${e => setName(e.target.value)} /></label>
+    ${model.users > 0 && html`<p class="small muted">Gilt sofort für ${model.users === 1 ? "einen Benutzer" : `${model.users} Benutzer`}.</p>`}
+    <div class="row pm-all"><span class="small muted">Alle Menüpunkte:</span>${["", "read", "write"].map(l => html`<button type="button" class="small" onClick=${() => setAll(pages, l)}>${LEVEL[l]}</button>`)}</div>
+    ${pages.filter(p => !p.parent).map(p => { const subs = pages.filter(x => x.parent === p.id); return html`<div class="pm-group" key=${p.id}>
+      <div class="pm-row"><strong>${p.name}</strong>${pick(p)}</div>
+      ${subs.map(x => html`<div class="pm-row sub" key=${x.id}><span>${x.name}</span>${pick(x)}</div>`)}
+      ${subs.length > 1 && html`<div class="pm-sub"><button type="button" class="ghost small" onClick=${() => setAll(subs, perms[p.id] || "")}>Unterpunkte wie „${p.name}“ setzen</button></div>`}</div>`; })}
+    <p class="small muted">Energie, Verlauf, Ereignisse und die Übersicht der Verbraucher zeigen nur an. Benutzer und Einrichtung ändert nur ein Administrator, ebenso API-Keys und Datensicherung.
+      Die Seiten der Wirtschaftlichkeit greifen auf eine gemeinsame Berechnung zu: Wer eine davon lesen darf, kann über die Schnittstelle auch deren übrige Ergebnisse abrufen.</p><//>`;
+}
+
 function Users({ user }) {
   const [list, reload] = usePoll(() => api("/api/users"), 0);
-  const [form, setForm] = useState(null);
-  const save = async () => { try { if (form.id) await api(`/api/users/${form.id}`, { method: "PUT", body: { role: form.role, password: form.password || null } }); else await api("/api/users", { method: "POST", body: form }); setForm(null); reload(); toast("Gespeichert"); } catch (e) { toast(e.message, true); } };
-  const del = async (u) => { if (!confirm(`Benutzer „${u.username}“ löschen?`)) return; try { await api(`/api/users/${u.id}`, { method: "DELETE" }); reload(); } catch (e) { toast(e.message, true); } };
-  return html`<div class="topbar"><h1 style="margin:0">Benutzer</h1><span class="spacer"></span><button class="primary" onClick=${() => setForm({ username: "", password: "", role: "viewer" })}>+ Benutzer</button></div>
-    <div class="card"><p class="muted small"><strong>Administrator</strong>: alle Einstellungen. <strong>Betrachter</strong>: sieht Übersicht, Energie, Verlauf, Geräte und Ereignisse, kann nichts ändern.</p>
-    ${list && html`<table><thead><tr><th>Benutzer</th><th>Rolle</th><th>Letzte Anmeldung</th><th></th></tr></thead><tbody>${list.map(u => html`<tr><td>${u.username}${u.id === user.id ? " (Sie)" : ""}</td>
-      <td>${u.role === "admin" ? "Administrator" : "Betrachter"}</td><td class="small">${fmtTs(u.last_login)}</td>
-      <td class="r"><button class="ghost" onClick=${() => setForm({ ...u, password: "" })}>Bearbeiten</button>${u.id !== user.id && html`<button class="ghost" onClick=${() => del(u)}>Löschen</button>`}</td></tr>`)}</tbody></table>`}</div>
+  const [pm, reloadPm] = usePoll(() => api("/api/perm-models"), 0);
+  const [form, setForm] = useState(null), [edit, setEdit] = useState(null);
+  const admin = user.role === "admin", models = pm?.models || [], pages = pm?.pages || [];
+  const refresh = () => { reload(); reloadPm(); };
+  const run = async (fn, msg) => { try { await fn(); refresh(); if (msg) toast(msg); return true; } catch (e) { toast(e.message, true); } };
+  const save = async () => {
+    const body = { role: form.role, no_password: !!form.no_password, password: form.no_password ? null : form.password || null, email: form.email || "" };
+    if (await run(() => form.id ? api(`/api/users/${form.id}`, { method: "PUT", body: { ...body, no_password: body.no_password && !form.had_none } }) : api("/api/users", { method: "POST", body: { ...body, username: form.username } }), "Gespeichert")) {
+      setForm(null); if (form.id === user.id) dispatchEvent(new Event("ems-auth")); }
+  };
+  const del = (u) => confirm(`Benutzer „${u.username}“ löschen?`) && run(() => api(`/api/users/${u.id}`, { method: "DELETE" }));
+  const delModel = (m) => confirm(`Berechtigungsmodell „${m.name}“ löschen?`) && run(() => api(`/api/perm-models/${m.id}`, { method: "DELETE" }));
+  const copy = (m) => setEdit({ name: m.builtin ? "" : `${m.name} (Kopie)`, perms: Object.fromEntries(pages.filter(p => p.max && m.perms[p.id]).map(p => [p.id, p.max === "read" ? "read" : m.perms[p.id]])) });
+  const isAdm = form?.role === "admin", none = !!form?.no_password && !isAdm;
+  return html`<div class="topbar"><h1 style="margin:0">Benutzer</h1><span class="spacer"></span><button class="primary" onClick=${() => setForm({ username: "", password: "", email: "", role: "viewer" })}>+ Benutzer</button></div>
+    <div class="card">${list && html`<table><thead><tr><th>Benutzer</th><th>Berechtigung</th><th>Passwort</th><th>Letzte Anmeldung</th><th></th></tr></thead><tbody>${list.map(u => html`<tr key=${u.id}><td><strong>${u.username}</strong>${u.id === user.id ? " (Sie)" : ""}${u.email && html`<div class="muted small">${u.email}</div>`}</td>
+      <td>${u.role_name}</td><td class="small">${u.no_password ? "ohne, nur lesen" : u.recovery ? "ja, mit Wiederherstellungscode" : "ja"}</td><td class="small">${fmtTs(u.last_login)}</td>
+      <td class="r">${admin && html`<button class="ghost" onClick=${() => setForm({ ...u, email: u.email || "", password: "", had_none: u.no_password })}>Bearbeiten</button>${u.id !== user.id && html`<button class="ghost" onClick=${() => del(u)}>Löschen</button>`}`}</td></tr>`)}</tbody></table>`}</div>
+    <div class="card"><div class="as-head"><h2>Berechtigungsmodelle</h2><button class="primary small" onClick=${() => setEdit({ name: "", perms: {} })}>+ Modell</button></div>
+      <p class="muted small">Ein Modell legt für jeden Menüpunkt und Unterpunkt fest, ob man ihn sieht (lesen) oder auch bedienen und ändern darf. Änderungen gelten sofort für alle Benutzer mit diesem Modell.</p>
+      ${pm && html`<table><thead><tr><th>Modell</th><th>Rechte</th><th>Benutzer</th><th></th></tr></thead><tbody>${models.map(m => html`<tr key=${m.id}><td><strong>${m.name}</strong>${m.builtin && html`<div class="muted small">fest eingebaut</div>`}</td>
+        <td class="small">${permSummary(m, pages)}</td><td>${m.users}</td>
+        <td class="r">${admin && html`${!m.builtin && html`<button class="ghost" onClick=${() => setEdit(m)}>Bearbeiten</button>`}<button class="ghost" onClick=${() => copy(m)}>Kopieren</button>${!m.builtin && html`<button class="ghost" onClick=${() => delModel(m)}>Löschen</button>`}`}</td></tr>`)}</tbody></table>`}</div>
+    ${edit && html`<${PermModelDialog} model=${edit} pages=${pages} onClose=${() => setEdit(null)} onSaved=${refresh} />`}
     ${form && html`<${Dialog} title=${form.id ? `${form.username} bearbeiten` : "Neuer Benutzer"} onClose=${() => setForm(null)} footer=${html`<button onClick=${() => setForm(null)}>Abbrechen</button><button class="primary" onClick=${save}>Speichern</button>`}>
       <${Fields} data=${form} onChange=${(p, v) => setForm(f => set(f, p, v))} fields=${[...(form.id ? [] : [["username", "Benutzername", "text"]]),
-        ["password", form.id ? "Neues Passwort (leer = unverändert)" : "Passwort", "pw", { help: "mindestens 8 Zeichen" }],
-        ["role", "Rolle", "sel", { options: [["viewer", "Betrachter (nur lesen)"], ["admin", "Administrator"]] }]]} /></${Dialog}>`}`;
+        ["role", "Berechtigungsmodell", "sel", { options: models.map(m => [m.id, m.name]) }]]} />
+      ${!isAdm && html`<label class="check"><input type="checkbox" checked=${none} onChange=${e => setForm({ ...form, no_password: e.target.checked })} /><span>Ohne Passwort anmelden (darf nur lesen)</span></label>`}
+      ${none ? html`<div class="alert warn small">Jeder, der diese Seite erreicht, kann sich so anmelden und alles sehen, was das Modell zum Lesen freigibt. Rechte zum Ändern gelten hier nicht. Nur verwenden, wenn das EMS nicht aus dem Internet erreichbar ist.</div>`
+        : html`<${Fields} data=${form} onChange=${(p, v) => setForm(f => set(f, p, v))} fields=${[
+          ["password", form.id && !form.had_none ? "Neues Passwort (leer = unverändert)" : "Passwort", "pw", { help: "mindestens 8 Zeichen" }],
+          ["email", "E-Mail (für „Passwort vergessen“)", "text", { help: "freiwillig" }]]} />`}<//>`}`;
 }
 
 // Rückkehr zu einer früheren Version (falls ein Update Probleme macht)
@@ -5571,7 +5628,7 @@ function UpdateCard() {
   const load = useCallback(() => api("/api/system/update").then(s => { setSt(s); setDown(false); return s; }), []);
   useEffect(() => {
     load().then(s => { if (["requested", "running"].includes(s.update.state)) setWatch(Date.now() / 1000 - 5); }).catch(() => {});
-    api("/api/system/update/check", { method: "POST" }).then(setSt).catch(() => {});
+    if (pageWrite) api("/api/system/update/check", { method: "POST" }).then(setSt).catch(() => {});
   }, []);
   useEffect(() => {
     if (!watch) return;
@@ -5600,7 +5657,7 @@ function UpdateCard() {
     ${running && html`<div class="alert warn" style="margin-top:10px">${down ? "EMS startet neu …" : "Update läuft …"} <button class="small" onClick=${() => openUpdatePopup({ ...(readUpdatePopup() || {}), phase: "running", started: watch })}>Fortschritt anzeigen</button></div>`}
     ${!running && u.state === "failed" && html`<div class="alert err" style="margin-top:10px">${u.message}</div>`}
     <div class="row" style="margin-top:12px">
-      <button disabled=${busy || running} onClick=${check}>Nach Updates suchen</button>
+      <button class="rw" disabled=${busy || running} onClick=${check}>Nach Updates suchen</button>
       <button class="primary" disabled=${busy || running || !st.supported || !(rem && rem.available)} onClick=${start}>Jetzt aktualisieren</button></div>
     ${!running && st.supported && html`<${RollbackSection} installed=${inst} busy=${busy} onStart=${async (body) => {
       setBusy(true);
@@ -5635,12 +5692,12 @@ function System({ onDemo }) {
     <div class="grid g2">
       <div class="card"><h2>Status</h2><dl class="kv"><dt>Version</dt><dd>${sys.version}</dd><dt>Laufzeit</dt><dd>${days} Tage, ${hrs} Std.</dd>
         <dt>Geräte aktiv</dt><dd>${sys.devices}</dd><dt>Regelzyklus</dt><dd>${nf1.format(sys.cycle_ms)} ms</dd><dt>Datenbank</dt><dd>${nf1.format(sys.database_size / 1048576)} MB</dd></dl>
-        <p style="margin-top:14px"><a class="btn" href="/api/system/backup" download>Datensicherung herunterladen</a></p>
+        <p class="adm" style="margin-top:14px"><a class="btn" href="/api/system/backup" download>Datensicherung herunterladen</a></p>
         <p class="muted small">Enthält Geräte, Einstellungen, Benutzer und die komplette Statistik – auch Zugangsdaten, daher nicht weitergeben.</p>
-        <h3 style="margin-top:14px">Datenbank für Analyse exportieren</h3>
+        <div class="adm"><h3 style="margin-top:14px">Datenbank für Analyse exportieren</h3>
         <p class="muted small">Zum Weitergeben, etwa zur Fehlersuche: alle Energie-, Preis-, Import-, Gemeinschafts- und Gutschriftsdaten sowie Einstellungen und Geräte – <strong>ohne</strong> Passwörter, Sitzungen, Tokens, API-Schlüssel, Cookies und Zugangs-E-Mails. Benutzernamen werden ersetzt, das Belegarchiv (PDFs) ist nicht enthalten. Gzip-komprimiert.</p>
         <div class="row"><a class="btn" href="/api/system/dbexport" download>Analyse-Export herunterladen</a>
-          <a class="btn ghost" href="/api/system/dbexport?series=false" download title="ohne 5-Minuten-Verläufe – deutlich kleiner; Energie je Stunde bleibt vollständig">ohne Verläufe (kleiner)</a></div></div>
+          <a class="btn ghost" href="/api/system/dbexport?series=false" download title="ohne 5-Minuten-Verläufe – deutlich kleiner; Energie je Stunde bleibt vollständig">ohne Verläufe (kleiner)</a></div></div></div>
       <div class="card"><h2>Demo-Modus</h2><p>${sys.demo ? "Der Demo-Modus ist aktiv: ein eingebauter Simulator stellt eine Beispielanlage mit PV, Speicher, Wallbox, Heizstab und Unterzähler bereit." : "Der Demo-Modus ist aus."}</p>
         <button class=${sys.demo ? "danger" : ""} disabled=${busy} onClick=${() => demo(!sys.demo)}>${sys.demo ? "Demo-Modus beenden" : "Demo-Modus einschalten"}</button></div>
       <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small" style="margin-bottom:0">API-Keys für externe Systeme werden unter <a href="#/api">API</a> verwaltet.</p></div>
@@ -5652,32 +5709,67 @@ function System({ onDemo }) {
 }
 
 // ====================================================================== Rahmen
-function Login({ setup, onDone, siteName }) {
+function Login({ setup, onDone, siteName, guests = [], mail }) {
   const [u, setU] = useState(setup ? "admin" : "");
-  const [p, setP] = useState(""), [p2, setP2] = useState("");
-  const [err, setErr] = useState(null), [busy, setBusy] = useState(false);
-  const submit = async (e) => {
-    e.preventDefault(); setErr(null);
-    if (setup && p !== p2) return setErr("Die Passwörter stimmen nicht überein");
-    setBusy(true);
-    try { await api(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", body: { username: u, password: p, role: "admin" } }); if (setup) location.hash = "#/setup"; onDone(); }
-    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  const [p, setP] = useState(""), [p2, setP2] = useState(""), [code, setCode] = useState("");
+  const [err, setErr] = useState(null), [busy, setBusy] = useState(false), [info, setInfo] = useState(null);
+  const [mode, setMode] = useState("login");             // login, forgot (Code anfordern), reset (Code eingeben)
+  const go = (m, text = null) => { setMode(m); setErr(null); setInfo(text); setP(""); setP2(""); setCode(""); };
+  const run = async (fn) => { setErr(null); setBusy(true); try { await fn(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const post = (path, body) => api(`/api/auth/${path}`, { method: "POST", body });
+  const submit = (e) => {
+    e.preventDefault();
+    if ((setup || mode === "reset") && p !== p2) return setErr("Die Passwörter stimmen nicht überein");
+    if (mode === "forgot") return run(async () => { await post("forgot", { username: u }); go("reset", "Ist für diesen Benutzer eine E-Mail-Adresse hinterlegt, kommt der Code in den nächsten Minuten. Er gilt 15 Minuten."); });
+    if (mode === "reset") return run(async () => { await post("reset", { username: u, code, new_password: p }); go("login", "Das neue Passwort gilt. Bitte anmelden."); });
+    return run(async () => { await post(setup ? "setup" : "login", { username: u, password: p }); if (setup) location.hash = "#/setup"; onDone(); });
   };
+  const link = (text, fn) => html`<button type="button" class="ghost small" onClick=${fn}>${text}</button>`;
+  const user = html`<label class="f"><span>Benutzername</span><input value=${u} onInput=${e => setU(e.target.value)} autocomplete="username" autocapitalize="none" required /></label>`;
+  const alerts = html`${info && html`<div class="alert">${info}</div>`}${err && html`<div class="alert err">${err}</div>`}`;
+  const btn = (text) => html`<button class="primary" disabled=${busy} style="width:100%;justify-content:center">${text}</button>`;
+  const fresh = html`<label class="f"><span>Neues Passwort (mind. 8 Zeichen)</span><input type="password" value=${p} onInput=${e => setP(e.target.value)} autocomplete="new-password" required minLength="8" /></label>
+    <label class="f"><span>Passwort wiederholen</span><input type="password" value=${p2} onInput=${e => setP2(e.target.value)} autocomplete="new-password" required /></label>`;
+  if (mode === "forgot") return html`<div class="center"><form class="card login" onSubmit=${submit}><h1>Passwort vergessen</h1>
+    ${mail ? html`<p class="muted small">Sie bekommen einen Code an die E-Mail-Adresse, die für Ihren Benutzer hinterlegt ist.</p>${user}${alerts}${btn("Code per E-Mail senden")}` : ""}
+    ${mail ? "" : html`<p>Am EMS ist kein Mailserver eingerichtet, deshalb gibt es hier keinen Code per E-Mail.</p>`}
+    <div class="login-links">${link("Ich habe schon einen Code", () => go("reset"))}${link("Zurück zur Anmeldung", () => go("login"))}</div>
+    <p class="muted small">Weder E-Mail noch Wiederherstellungscode? Ein Administrator kann das Passwort unter „Benutzer“ neu setzen, am Gerät selbst geht es mit <code>sudo ems-setup</code>.</p></form></div>`;
+  if (mode === "reset") return html`<div class="center"><form class="card login" onSubmit=${submit}><h1>Neues Passwort</h1>${alerts}${user}
+    <label class="f"><span>Code aus der E-Mail oder Wiederherstellungscode</span><input value=${code} onInput=${e => setCode(e.target.value)} autocomplete="one-time-code" autocapitalize="characters" required /></label>
+    ${fresh}${btn("Passwort setzen")}<div class="login-links">${link("Zurück zur Anmeldung", () => go("login"))}</div></form></div>`;
   return html`<div class="center"><form class="card login" onSubmit=${submit}>
     <h1>${setup ? "Willkommen" : siteName || "EMS"}</h1>
     ${setup && html`<p class="muted">Bitte zuerst ein Administrator-Konto anlegen. Weitere Benutzer (z. B. nur Ansicht) können später hinzugefügt werden.</p>`}
-    <label class="f"><span>Benutzername</span><input value=${u} onInput=${e => setU(e.target.value)} autocomplete="username" required /></label>
+    ${user}
     <label class="f"><span>Passwort</span><input type="password" value=${p} onInput=${e => setP(e.target.value)} autocomplete=${setup ? "new-password" : "current-password"} required minLength=${setup ? 8 : undefined} /></label>
     ${setup && html`<label class="f"><span>Passwort wiederholen</span><input type="password" value=${p2} onInput=${e => setP2(e.target.value)} autocomplete="new-password" required /></label>`}
-    ${err && html`<div class="alert err">${err}</div>`}
-    <button class="primary" disabled=${busy} style="width:100%;justify-content:center">${setup ? "Konto anlegen" : "Anmelden"}</button></form></div>`;
+    ${alerts}${btn(setup ? "Konto anlegen" : "Anmelden")}
+    ${!setup && html`<div class="login-links">${link("Passwort vergessen?", () => go("forgot"))}</div>`}
+    ${!setup && guests.length > 0 && html`<div class="login-guests"><span class="muted small">Ohne Passwort ansehen:</span>${guests.map(g => html`<button type="button" disabled=${busy} onClick=${() => run(async () => { await post("login", { username: g, password: "" }); onDone(); })}>${g}</button>`)}</div>`}</form></div>`;
 }
 
-function PasswordDialog({ onClose }) {
+// Eigenes Konto: Passwort, E-Mail-Adresse und Wiederherstellungscode
+function AccountDialog({ user, mail, onClose, onSaved }) {
   const [d, setD] = useState({ old_password: "", new_password: "" });
-  const save = async () => { try { await api("/api/auth/password", { method: "PUT", body: d }); toast("Passwort geändert – bitte neu anmelden"); setTimeout(() => location.reload(), 1200); } catch (e) { toast(e.message, true); } };
-  return html`<${Dialog} title="Passwort ändern" onClose=${onClose} footer=${html`<button onClick=${onClose}>Abbrechen</button><button class="primary" onClick=${save}>Ändern</button>`}>
-    <${Fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} fields=${[["old_password", "Bisheriges Passwort", "pw"], ["new_password", "Neues Passwort (mind. 8 Zeichen)", "pw"]]} /></${Dialog}>`;
+  const [m, setM] = useState({ email: user.email || "", password: "" }), [rp, setRp] = useState(""), [code, setCode] = useState(null), [busy, setBusy] = useState(false);
+  const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const change = () => run(async () => { await api("/api/auth/password", { method: "PUT", body: d }); toast("Passwort geändert – bitte neu anmelden"); setTimeout(() => location.reload(), 1200); });
+  const saveMail = () => run(async () => { await api("/api/auth/account", { method: "PUT", body: m }); toast("Gespeichert"); setM({ ...m, password: "" }); onSaved(); });
+  const recovery = () => run(async () => { setCode((await api("/api/auth/recovery", { method: "POST", body: { password: rp } })).code); setRp(""); onSaved(); });
+  return html`<${Dialog} title="Mein Konto" onClose=${onClose} footer=${html`<button onClick=${onClose}>Schließen</button>`}>
+    <p class="small muted" style="margin-top:0">Angemeldet als <strong>${user.username}</strong>, Berechtigung: ${user.role_name}</p>
+    <h3>Passwort ändern</h3>
+    <${Fields} data=${d} onChange=${(p, v) => setD(set(d, p, v))} fields=${[["old_password", "Bisheriges Passwort", "pw"], ["new_password", "Neues Passwort (mind. 8 Zeichen)", "pw"]]} />
+    <button class="primary" disabled=${busy || !d.old_password || d.new_password.length < 8} onClick=${change}>Passwort ändern</button>
+    <h3 style="margin-top:20px">Wiederherstellungscode</h3>
+    <p class="small muted">Damit setzen Sie ein vergessenes Passwort auf der Anmeldeseite selbst neu, auch ohne E-Mail. Der Code gilt einmal. ${user.recovery ? "Ein Code ist vorhanden; ein neuer ersetzt ihn." : "Sie haben noch keinen Code."}</p>
+    ${code ? html`<div class="alert" style="display:block"><strong class="rec-code">${code}</strong><div class="small">Jetzt aufschreiben oder im Passwort-Manager speichern. Der Code wird nur dieses eine Mal angezeigt.</div></div>`
+      : html`<div class="row"><input type="password" style="flex:1;min-width:180px" value=${rp} placeholder="Passwort zur Bestätigung" aria-label="Passwort zur Bestätigung" autocomplete="current-password" onInput=${e => setRp(e.target.value)} /><button disabled=${busy || !rp} onClick=${recovery}>${user.recovery ? "Neuen Code erzeugen" : "Code erzeugen"}</button></div>`}
+    <h3 style="margin-top:20px">E-Mail-Adresse</h3>
+    <p class="small muted">Für den Code bei „Passwort vergessen“.${mail ? "" : " Dafür muss unter Alarme ein Mailserver eingetragen sein; derzeit fehlt er."}</p>
+    <${Fields} data=${m} onChange=${(p, v) => setM(set(m, p, v))} fields=${[["email", "E-Mail", "text"], ["password", "Passwort zur Bestätigung", "pw"]]} />
+    <button disabled=${busy || !m.password || (m.email || "") === (user.email || "")} onClick=${saveMail}>E-Mail speichern</button><//>`;
 }
 
 // ====================================================================== Farben (System → Farben)
@@ -5903,7 +5995,7 @@ function Scanner() {
           <td class="r">${form.ranges.length > 1 && html`<button class="ghost small" onClick=${() => upd("ranges", form.ranges.filter((_, j) => j !== i))}>Entfernen</button>`}</td></tr>`)}
       </tbody></table></div>
       <div class="row" style="margin-top:8px;flex-wrap:wrap">
-        <button class="ghost" onClick=${() => upd("ranges", [...form.ranges, { fc: "holding", start: 0, end: 99 }])}>+ Bereich</button>
+        <button class="ghost rw" onClick=${() => upd("ranges", [...form.ranges, { fc: "holding", start: 0, end: 99 }])}>+ Bereich</button>
         <select aria-label="Vorlage für Bereiche" value="" onChange=${e => { const p = SCAN_PRESETS[+e.target.value]; if (p) upd("ranges", p[1]); }}>
           <option value="">Vorlage wählen …</option>${SCAN_PRESETS.map(([n], i) => html`<option value=${i}>${n}</option>`)}</select>
       </div>
@@ -5977,7 +6069,7 @@ function Scanner() {
     <div class="card" id="scan-prof"><h2>3 · Eigenes Geräteprofil</h2>
       ${prof ? html`<${ProfileEditor} prof=${prof} setProf=${setProf} regsAt=${regsAt} hasScan=${rows.length > 0}
           onSaved=${(id) => { reloadCustoms(); setProf(p => ({ ...p, id })); }} onDevice=${(id) => presetDevice(id, { unit_id: prof.unit_id, name: prof.name })} />`
-        : html`<p class="muted">Register oben auswählen und übernehmen, ein vorhandenes Profil als Vorlage verwenden oder <button class="ghost small" onClick=${() => setProf({ ...emptyProfile(), port: st?.params?.port || 502 })}>leer beginnen</button>.</p>`}
+        : html`<p class="muted">Register oben auswählen und übernehmen, ein vorhandenes Profil als Vorlage verwenden oder <button class="ghost small rw" onClick=${() => setProf({ ...emptyProfile(), port: st?.params?.port || 502 })}>leer beginnen</button>.</p>`}
       ${customs?.length > 0 && html`<h3 class="small" style="margin:16px 0 6px">Gespeicherte eigene Profile</h3>
         <div class="scroll"><table class="small"><thead><tr><th>Profil</th><th>Art</th><th class="r">Punkte</th><th>verwendet von</th><th></th></tr></thead><tbody>
           ${customs.map(p => html`<tr><td><strong>${p.name}</strong> <span class="muted">${p.vendor || ""}</span>${p.error && html`<div class="alert small">${p.error}</div>`}</td><td>${KIND[p.kind] || p.kind || ""}</td><td class="r">${p.points ?? ""}</td>
@@ -6311,7 +6403,8 @@ const PAGES = [
 // Neue Ansicht: sechs Hauptpunkte. Verlauf liegt bei Energie, alles Seltene unter „Mehr“
 const MORE = ["alerts", "events", "notices", "users", "api", "modbusserver", "loxone", "system", "system-update", "setup", "colors"];
 const navPages = (pages) => uiDesign !== "neu" ? pages
-  : [...pages.map(p => p[0] === "history" ? [...p.slice(0, 5), "energy"] : MORE.includes(p[0]) ? [...p.slice(0, 5), "more"] : p), ["more", "Mehr", "", null, false]];
+  : [...pages.map(p => p[0] === "history" ? [...p.slice(0, 5), "energy"] : MORE.includes(p[0]) ? [...p.slice(0, 5), "more"] : p).map(p => p[5] === "energy" && !pages.some(x => x[0] === "energy") ? p.slice(0, 5) : p),
+    ...(pages.some(p => MORE.includes(p[0])) ? [["more", "Mehr", "", null, false]] : [])];
 const NAV_ICON = {        // eigene Strichzeichnungen, 24 × 24
   overview: "M2 17.5A10 10 0 0 1 14.2 7.8M21.2 13.6A10 10 0 0 1 22 17.5M16 9.8a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0M2 21h20",
   energy: "M4 20h16M6.5 20v-6M12 20V5M17.5 20v-9",
@@ -6415,14 +6508,21 @@ function App() {
   const N = html`<div>${!online ? html`<div class="netbar" role="status">EMS nicht erreichbar – neuer Versuch läuft …</div>`
     : auth?.ui && loaded && auth.ui !== loaded ? html`<div class="netbar new" role="status">Neue Version verfügbar <button class="small" onClick=${() => location.reload()}>Neu laden</button></div>` : ""}</div>`;
   if (!auth || auth.offline) return html`<div class="center"><p class="muted">${auth ? "Warte auf das EMS …" : ""}</p></div>${N}`;
-  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} onDone=${loadAuth} />${T}${N}`;
-  const user = auth.user, admin = user.role === "admin";
+  if (!auth.user) me = null;
+  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} guests=${auth.guests} mail=${auth.reset_mail} onDone=${loadAuth} />${T}${N}`;
+  const user = me = auth.user, admin = user.role === "admin";
   colorOverrides = auth.colors || {};
   menuOrder = auth.menu_order || []; uiPicture = auth.picture || uiPicture;
   if (auth.design && auth.design !== uiDesign) setDesign(auth.design);
   const neu = uiDesign === "neu";
-  const pages = PAGES.filter(p => admin || !p[4]);
+  // Unterpunkte ohne Recht auf den Hauptpunkt stehen selbst in der ersten Ebene
+  const pages = PAGES.filter(p => mayRead(p[0])).map(p => p[5] && !mayRead(p[5]) ? p.slice(0, 5) : p);
   const page = pages.find(p => p[0] === (MOVED[route] || route)) || pages[0];
+  if (!page) return html`<div class="center"><div class="card login"><h1>${auth.site_name}</h1><p>Für Ihren Benutzer ist kein Menüpunkt freigegeben. Bitte an einen Administrator wenden.</p>
+    <button onClick=${async () => { await api("/api/auth/logout", { method: "POST" }); loadAuth(); }}>Abmelden</button></div></div>${N}`;
+  pageWrite = mayWrite(page[0]);
+  // Die Seiten fragen nur „admin oder nicht“: Hier zählt das Recht auf der gerade offenen Seite
+  const pageUser = { ...user, role: pageWrite ? "admin" : "viewer" };
   const switchDesign = async () => {
     try { await api("/api/auth/design", { method: "PUT", body: { design: neu ? "klassisch" : "neu" } }); setMenu(false); await loadAuth(); toast(neu ? "Klassische Ansicht – zurück über das Menü unten" : "Neue Ansicht"); }
     catch (e) { toast(e.message, true); }
@@ -6435,21 +6535,21 @@ function App() {
         <div class="sep"></div>
         <a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setSorting(true); }}>${!neu && html`<span aria-hidden="true">↕</span>`}Menü sortieren</a>
         <a href="#" onClick=${e => { e.preventDefault(); switchDesign(); }}>${!neu && html`<span aria-hidden="true">◫</span>`}${neu ? "Klassische Ansicht" : "Neue Ansicht"}</a>
-        <a href="#" onClick=${e => { e.preventDefault(); setPw(true); }}>${!neu && html`<span aria-hidden="true">🔑</span>`}Passwort ändern</a>
+        ${!user.guest && html`<a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setPw(true); }}>${!neu && html`<span aria-hidden="true">🔑</span>`}Mein Konto</a>`}
         ${isIOS && !standalone && html`<a href="#" onClick=${e => { e.preventDefault(); setMenu(false); setInstall(true); }}>${!neu && html`<span aria-hidden="true">＋</span>`}Als App installieren</a>`}
         <a href="#" onClick=${e => { e.preventDefault(); logout(); }}>${!neu && html`<span aria-hidden="true">⎋</span>`}Abmelden (${user.username})</a></div>
     </nav>
     ${menu && html`<div class="side-bg" onClick=${() => setMenu(false)}></div>`}
-    <main class="main">
+    <main class=${`main${pageWrite ? "" : " ro"}${admin ? "" : " no-admin"}`}>
       <div class="topbar"><button class="menu-btn" aria-label="Menü" onClick=${() => setMenu(!menu)}>☰</button>
         ${standalone && html`<button class="reload-btn" aria-label="Neu laden" title="Neu laden" onClick=${() => location.reload()}>↻</button>`}
         ${auth.demo && html`<span class="badge"><i class="dot warn"></i>Demo-Modus – simulierte Werte</span>`}
-        ${!admin && html`<span class="badge">Nur Ansicht</span>`}</div>
-      <${page[3]} user=${user} onDemo=${loadAuth} />
+        ${!pageWrite && html`<span class="badge">Nur Ansicht</span>`}</div>
+      <${page[3]} key=${page[0]} user=${pageUser} onDemo=${loadAuth} />
     </main></div>${install && html`<${Dialog} title="Als App installieren" onClose=${() => setInstall(false)}>
       <ol><li>Diese Seite in <strong>Safari</strong> öffnen.</li><li><strong>Teilen</strong> antippen (Quadrat mit Pfeil nach oben, je nach iOS-Version unter „…“).</li>
         <li><strong>Zum Home-Bildschirm</strong> wählen und mit <strong>Hinzufügen</strong> bestätigen. Gibt es dort den Schalter „Als Web-App öffnen“, muss er eingeschaltet sein.</li></ol>
-      <p class="muted small">In der App einmal neu anmelden. Sie erreicht das EMS nur dort, wo auch diese Seite erreichbar ist (Heimnetz oder VPN).</p><//>`}${pw && html`<${PasswordDialog} onClose=${() => setPw(false)} />`}${sorting && html`<${MenuOrderDialog} pages=${navPages(pages)} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${admin && html`<${UpdatePopup} />`}${T}`;
+      <p class="muted small">In der App einmal neu anmelden. Sie erreicht das EMS nur dort, wo auch diese Seite erreichbar ist (Heimnetz oder VPN).</p><//>`}${pw && html`<${AccountDialog} user=${user} mail=${auth.reset_mail} onClose=${() => setPw(false)} onSaved=${loadAuth} />`}${sorting && html`<${MenuOrderDialog} pages=${navPages(pages)} onClose=${() => setSorting(false)} onSaved=${loadAuth} />`}${mayWrite("system-update") && html`<${UpdatePopup} />`}${T}`;
 }
 
 // Schmale Bildschirme: Tabellen mit Eingabefeldern werden je Zeile zur Karte (CSS: table[data-stack]), ebenso Tabellen mit
