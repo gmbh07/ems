@@ -1013,7 +1013,14 @@ function houseScene({ W, H, G, RT, RB, P, nar, sun, has, soc, heat, car, wbOn })
   const panel = [0, 1, 2, 3, 4].map(i => { const u = i / 5 + .012, v = (i + 1) / 5 - .012, X = (t, q) => P.h0 - 12 + (hw + 24) * t + (30 - 60 * t) * q, Y = (q) => RT + (RB - RT) * q;
     return [[.06, .47], [.53, .94]].map(([q, r]) => `<path d="M${X(u, 1 - q)},${Y(q)}L${X(v, 1 - q)},${Y(q)}L${X(v, 1 - r)},${Y(r)}L${X(u, 1 - r)},${Y(r)}Z" fill="url(#hs-pan)" stroke="#8fb4d8" stroke-width=".8"/>`).join(""); }).join("");
   const stars = day < .25 ? Array.from({ length: 46 }, (_, i) => `<circle cx="${(i * 173.7) % W}" cy="${(i * 67.3) % (G - 130)}" r="${.8 + i % 3 * .5}"/>`).join("") : "";
-  const mast = big ? [28, 48, 38, 24, 16] : [18, 34, 28, 16, 12], bw = big ? 60 : 36, bi = big ? 34 : 20, win = big ? 52 : 46, wx = P.h1 + (big ? 23 : 20);
+  const mast = big ? [28, 48, 38, 24, 16] : [18, 34, 28, 16, 12], win = big ? 52 : 46, wx = P.h1 + (big ? 23 : 20);
+  // Speicher als Batterie: Pluspol, Gehäuse und fünf Ladebalken, der oberste füllt sich anteilig
+  const battery = () => {
+    const w = big ? 58 : 36, h = big ? 100 : 78, e = big ? 5 : 3.5, gap = big ? 4 : 3, bw = w - 2 * e - 2 * gap, bh = (h - 2 * e - 6 * gap) / 5, shell = dark("#e9eef1"), edge = dark("#7d8a93");
+    const cell = (i) => { const y = -e - (i + 1) * (bh + gap), f = soc == null ? 0 : Math.max(0, Math.min(1, soc / 20 - i)), r = `x="${-bw / 2}" width="${bw}" rx="2"`;
+      return `<rect ${r} y="${y}" height="${bh}" fill="#fff" opacity=".1"/>${f > .04 ? `<rect ${r} y="${y + bh * (1 - f)}" height="${bh * f}" fill="${color("battery")}"/>` : ""}`; };
+    return `<g transform="translate(${P.battery},${G})"><rect x="${-w * .2}" y="${-h - (big ? 10 : 7)}" width="${w * .4}" height="14" rx="3" fill="${shell}" stroke="${edge}" stroke-width="1.5"/><rect x="${-w / 2}" y="${-h}" width="${w}" height="${h}" rx="${big ? 9 : 6}" fill="${shell}" stroke="${edge}" stroke-width="1.5"/><rect x="${-w / 2 + e}" y="${-h + e}" width="${w - 2 * e}" height="${h - 2 * e}" rx="${big ? 5 : 3}" fill="#2d363d"/>${[0, 1, 2, 3, 4].map(cell).join("")}</g>`;
+  };
   return `<defs>${grad("hs-sky", mix(mix("#101a3a", "#4fb0ee", day), "#7a5fa8", dusk * .5), mix(mix("#2c3f74", "#d3effb", day), "#ffb27a", dusk * .8))}${grad("hs-pan", mix("#16294d", "#3f7cc4", day), mix("#0f1c38", "#1c3f78", day), 1)}${grad("hs-car", dark("#ff7a5a"), dark("#c93a22"))}</defs>
     <rect width="${W}" height="${H}" fill="url(#hs-sky)"/>${stars && `<g fill="#fff" opacity="${((.25 - day) * 3.2).toFixed(2)}">${stars}</g><path d="M${W * .84},52a24,24 0 1 0 26,34a20,20 0 1 1 -26,-34" fill="#fdf3cf" opacity="${1 - day * 4}"/>`}
     ${sun.a > -.02 && sun.a < 1.02 ? `<circle cx="${sx}" cy="${sy}" r="42" fill="#fff3b0" opacity=".35"/><circle cx="${sx}" cy="${sy}" r="29" fill="${mix("#ff9a3d", "#ffd21f", day)}"/>` : ""}
@@ -1029,7 +1036,7 @@ function houseScene({ W, H, G, RT, RB, P, nar, sun, has, soc, heat, car, wbOn })
     ${has.heater ? `<rect x="${P.h0 + hw * .58}" y="${RB + 20}" width="${hw * .36}" height="${G - RB - 20}" fill="${mix("#4a3b46", "#cdb99b", day)}"/><rect x="${tx - hw * .11}" y="${G - 104}" width="${hw * .22}" height="98" rx="${hw * .09}" fill="#eef2f4"/><rect x="${tx - hw * .11}" y="${G - 78}" width="${hw * .22}" height="72" rx="${hw * .09}" fill="${heat || "#c3ccd2"}"/><path d="M${tx - hw * .05},${G - 30}h${hw * .1}m${-hw * .1},-9h${hw * .1}m${-hw * .1},-9h${hw * .1}" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>`
       : `<rect x="${P.h0 + hw * .64}" y="${G - 92}" width="${hw * .2}" height="92" fill="${dark("#a5452f")}" stroke="${wood}" stroke-width="4"/><circle cx="${P.h0 + hw * .8}" cy="${G - 44}" r="3" fill="#fff"/>`}
     <path d="M${P.h0 - 12},${RB}L${P.h0 + 18},${RT}H${P.h1 - 18}L${P.h1 + 12},${RB}Z" fill="${dark("#a5452f")}"/>${has.pv ? panel : ""}<rect x="${P.h0 - 14}" y="${RB - 1}" width="${hw + 28}" height="7" fill="${dark("#6d2c1e")}"/>
-    ${has.battery ? `<g transform="translate(${P.battery},${G})"><rect x="${-bw / 2}" y="-96" width="${bw}" height="96" rx="6" fill="${dark("#f4f6f7")}" stroke="${dark("#9aa6ae")}" stroke-width="2"/><rect x="${-bi / 2}" y="-86" width="${bi}" height="70" rx="3" fill="#2d363d"/>${soc != null ? `<rect x="${-bi / 2}" y="${-16 - .7 * soc}" width="${bi}" height="${.7 * soc}" rx="3" fill="${color("battery")}"/>` : ""}</g>` : ""}`;
+    ${has.battery ? battery() : ""}`;
 }
 
 // Bewegte Ebene über einem Bild: eine Zeichenfläche mit einem Takt. frame(ctx, dt) zeichnet ein Bild; außerhalb des
