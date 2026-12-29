@@ -187,12 +187,12 @@ async def test_user_without_password_reads_only(client):  # noqa: F811
     assert (await add(username="x", role="admin", no_password=True)).status_code == 400
     uid = (await add(username="tablet", role=role, no_password=True)).json()["id"]
     client.cookies.clear()
-    assert (await client.get("/api/auth/state")).json()["guests"] == ["tablet"]
+    assert "tablet" not in (await client.get("/api/auth/state")).text                    # Namen nicht verraten
     assert await login(client, "tablet", "irgendwas") == 401
     assert await login(client, "admin") == 401                                           # nur ohne Passwort angelegte
     assert await login(client, "tablet") == 200
     me = (await client.get("/api/auth/state")).json()
-    assert me["user"]["guest"] and me["user"]["perms"] == {"overview": "read", "control-pv": "read"} and me["guests"] == []
+    assert me["user"]["guest"] and me["user"]["perms"] == {"overview": "read", "control-pv": "read"}
     assert (await client.get("/api/status")).status_code == 200
     s = (await client.get("/api/settings")).json()
     assert (await client.put("/api/settings/pv_control", json=s["pv_control"], headers=H)).status_code == 403

@@ -483,5 +483,4 @@ button.hl:hover, .hl.sel { background: rgba(255, 255, 255, .13); } .hl:disabled 
 .pm-row.sub { padding-left: 16px; } .pm-group { margin-top: 10px; } .pm-sub { text-align: right; } .pm-all { margin: 10px 0 0; }
 .pm-seg button { font-size: .84rem; padding: 6px 10px; }
 .login-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 10px; }
-.login-guests { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--grid); }
 .rec-code { font-family: ui-monospace, monospace; font-size: 1.15rem; letter-spacing: .04em; user-select: all; }

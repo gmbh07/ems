@@ -341,7 +341,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name, "ui": _asset_version(),
                 "demo": ems.cfg.system.demo, "version": __version__,
                 # vor der Anmeldung: Benutzer ohne Passwort zur Auswahl, „Passwort vergessen“ per E-Mail möglich?
-                "guests": [] if user else auth.guests(), "reset_mail": ems.notifier.can_mail,
+                "reset_mail": ems.notifier.can_mail,
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
                 if user and user.get("via") == "cookie" else [],

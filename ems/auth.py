@@ -257,11 +257,6 @@ class Auth:
         return {**u, "guest": bool(u["guest"]), "recovery": bool(u["recovery"]), "role_name": model["name"],
                 "perms": permissions.read_only(model["perms"]) if u["guest"] else dict(model["perms"])}
 
-    def guests(self) -> list[str]:
-        """Benutzer ohne Passwort (Auswahl auf der Anmeldeseite)."""
-        return [r["username"] for r in self.db.query(
-            "SELECT username FROM users WHERE pw_hash=? AND role<>'admin' ORDER BY username", (NO_PASSWORD,))]
-
     # ------------------------------------------------------------------ Passwort vergessen
     def check_password(self, user_id: int, password: str) -> bool:
         r = self.db.one("SELECT pw_hash FROM users WHERE id=?", (user_id,))

@@ -5470,7 +5470,7 @@ function Users({ user }) {
       <${Fields} data=${form} onChange=${(p, v) => setForm(f => set(f, p, v))} fields=${[...(form.id ? [] : [["username", "Benutzername", "text"]]),
         ["role", "Berechtigungsmodell", "sel", { options: models.map(m => [m.id, m.name]) }]]} />
       ${!isAdm && html`<label class="check"><input type="checkbox" checked=${none} onChange=${e => setForm({ ...form, no_password: e.target.checked })} /><span>Ohne Passwort anmelden (darf nur lesen)</span></label>`}
-      ${none ? html`<div class="alert warn small">Jeder, der diese Seite erreicht, kann sich so anmelden und alles sehen, was das Modell zum Lesen freigibt. Rechte zum Ändern gelten hier nicht. Nur verwenden, wenn das EMS nicht aus dem Internet erreichbar ist.</div>`
+      ${none ? html`<div class="alert warn small">Zum Anmelden genügt der Benutzername, das Passwortfeld bleibt leer. Wer den Namen kennt und die Anmeldeseite erreicht, sieht alles, was das Modell zum Lesen freigibt. Rechte zum Ändern gelten hier nicht. Nur verwenden, wenn das EMS nicht aus dem Internet erreichbar ist.</div>`
         : html`<${Fields} data=${form} onChange=${(p, v) => setForm(f => set(f, p, v))} fields=${[
           ["password", form.id && !form.had_none ? "Neues Passwort (leer = unverändert)" : "Passwort", "pw", { help: "mindestens 8 Zeichen" }],
           ["email", "E-Mail (für „Passwort vergessen“)", "text", { help: "freiwillig" }]]} />`}<//>`}`;
@@ -5709,7 +5709,7 @@ function System({ onDemo }) {
 }
 
 // ====================================================================== Rahmen
-function Login({ setup, onDone, siteName, guests = [], mail }) {
+function Login({ setup, onDone, siteName, mail }) {
   const [u, setU] = useState(setup ? "admin" : "");
   const [p, setP] = useState(""), [p2, setP2] = useState(""), [code, setCode] = useState("");
   const [err, setErr] = useState(null), [busy, setBusy] = useState(false), [info, setInfo] = useState(null);
@@ -5742,11 +5742,10 @@ function Login({ setup, onDone, siteName, guests = [], mail }) {
     <h1>${setup ? "Willkommen" : siteName || "EMS"}</h1>
     ${setup && html`<p class="muted">Bitte zuerst ein Administrator-Konto anlegen. Weitere Benutzer (z. B. nur Ansicht) können später hinzugefügt werden.</p>`}
     ${user}
-    <label class="f"><span>Passwort</span><input type="password" value=${p} onInput=${e => setP(e.target.value)} autocomplete=${setup ? "new-password" : "current-password"} required minLength=${setup ? 8 : undefined} /></label>
+    <label class="f"><span>Passwort</span><input type="password" value=${p} onInput=${e => setP(e.target.value)} autocomplete=${setup ? "new-password" : "current-password"} required=${setup} minLength=${setup ? 8 : undefined} /></label>
     ${setup && html`<label class="f"><span>Passwort wiederholen</span><input type="password" value=${p2} onInput=${e => setP2(e.target.value)} autocomplete="new-password" required /></label>`}
     ${alerts}${btn(setup ? "Konto anlegen" : "Anmelden")}
-    ${!setup && html`<div class="login-links">${link("Passwort vergessen?", () => go("forgot"))}</div>`}
-    ${!setup && guests.length > 0 && html`<div class="login-guests"><span class="muted small">Ohne Passwort ansehen:</span>${guests.map(g => html`<button type="button" disabled=${busy} onClick=${() => run(async () => { await post("login", { username: g, password: "" }); onDone(); })}>${g}</button>`)}</div>`}</form></div>`;
+    ${!setup && html`<div class="login-links">${link("Passwort vergessen?", () => go("forgot"))}</div>`}</form></div>`;
 }
 
 // Eigenes Konto: Passwort, E-Mail-Adresse und Wiederherstellungscode
@@ -6509,7 +6508,7 @@ function App() {
     : auth?.ui && loaded && auth.ui !== loaded ? html`<div class="netbar new" role="status">Neue Version verfügbar <button class="small" onClick=${() => location.reload()}>Neu laden</button></div>` : ""}</div>`;
   if (!auth || auth.offline) return html`<div class="center"><p class="muted">${auth ? "Warte auf das EMS …" : ""}</p></div>${N}`;
   if (!auth.user) me = null;
-  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} guests=${auth.guests} mail=${auth.reset_mail} onDone=${loadAuth} />${T}${N}`;
+  if (!auth.user) return html`<${Login} setup=${auth.setup_required} siteName=${auth.site_name} mail=${auth.reset_mail} onDone=${loadAuth} />${T}${N}`;
   const user = me = auth.user, admin = user.role === "admin";
   colorOverrides = auth.colors || {};
   menuOrder = auth.menu_order || []; uiPicture = auth.picture || uiPicture;

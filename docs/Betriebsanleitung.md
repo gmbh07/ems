@@ -129,10 +129,11 @@ Dem Administrator vorbehalten bleiben: Benutzer und Modelle verwalten, Einrichtu
 Die Seiten der Wirtschaftlichkeit nutzen eine gemeinsame Berechnung. Wer eine davon lesen darf, kann über die Schnittstelle auch deren
 übrige Ergebnisse abrufen.
 
-**Ohne Passwort:** Mit dem Haken „Ohne Passwort anmelden“ erscheint der Benutzer als Knopf auf der Anmeldeseite, etwa für ein Tablet an der Wand.
+**Ohne Passwort:** Mit dem Haken „Ohne Passwort anmelden“ genügt zum Anmelden der Benutzername, das Passwortfeld bleibt leer. Das passt etwa für ein Tablet an der Wand.
+Die Anmeldeseite zeigt nicht an, welche Benutzer es gibt.
 Er darf immer nur lesen, auch wenn sein Modell mehr erlaubt.
 
-> **Achtung:** So kann sich jeder anmelden, der die Anmeldeseite erreicht. Nur verwenden, wenn das EMS nicht aus dem Internet erreichbar ist.
+> **Achtung:** So kann sich jeder anmelden, der die Anmeldeseite erreicht und den Benutzernamen kennt oder errät. Nur verwenden, wenn das EMS nicht aus dem Internet erreichbar ist.
 
 ### Passwort vergessen
 
