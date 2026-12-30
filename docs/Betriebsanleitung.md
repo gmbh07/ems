@@ -151,10 +151,25 @@ Sonst setzt ein Administrator das Passwort unter **Benutzer** neu. Ist auch das 
 - **Nicht ins Internet stellen.** Keine Portfreigabe im Router anlegen. Für unterwegs ein VPN verwenden.
 - **Falsches Passwort:** Nach 5 Fehlversuchen steht auf der Anmeldeseite, wie lange zu warten ist (5 Sekunden bis 15 Minuten).
   Andere Geräte und bestehende Anmeldungen sind davon nicht betroffen. In den **Ereignissen** steht dann „Wiederholt falsche Anmeldung“.
+- **HTTPS** unter **System → HTTPS** einschalten (siehe unten), dann geht das Passwort verschlüsselt durchs Heimnetz.
 - **Eigener Internet-Name** (z. B. hinter einem Reverse-Proxy): Darunter klappt nur die Anmeldung mit Passwort. Soll auch die
   Anmeldung ohne Passwort gehen, den Namen in `/etc/ems/config.yaml` unter `api: trusted_hosts` eintragen und das EMS neu starten.
 - **Wechselrichter, Speicher und Wallboxen** möglichst in ein eigenes Netz ohne Gäste legen. Modbus kennt kein Passwort.
 - **Schreiben am Modbus-Server** nur freigeben, wenn es gebraucht wird.
+
+### HTTPS einrichten
+
+1. **System → HTTPS → ✎ Ändern**, „HTTPS einschalten“, **Speichern**. Nach ein paar Sekunden steht dort die neue Adresse.
+2. **Zertifikat herunterladen** und auf jedem Handy und PC einmal installieren. Die Anleitung für iPhone, Android, Windows, Mac
+   und Firefox steht direkt darunter. Ohne diesen Schritt zeigt der Browser eine Warnung, die sich überspringen lässt.
+3. Die neue Adresse `https://…` öffnen und anmelden.
+4. Läuft alles, dort **Oberfläche nur noch über HTTPS** einschalten. Alte Lesezeichen mit `http://` leiten dann von selbst um.
+
+Wallboxen, Loxone, Home Assistant und andere Programme bleiben bei der bisherigen Adresse mit `http://`, dort ist nichts umzustellen.
+
+> **Hinweis:** Am iPhone das Symbol am Home-Bildschirm nach dem Umstellen löschen und über die https-Adresse neu anlegen.
+
+Kommt man nicht mehr auf die Oberfläche: am Gerät `sudo ems-setup` → „HTTPS ein-/ausschalten“.
 
 ### Als App am iPhone oder iPad
 

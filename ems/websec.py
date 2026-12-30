@@ -16,12 +16,14 @@ import json
 import re
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, RedirectResponse
+
+CA_PATH = "/ems-zertifikat.crt"               # Stammzertifikat zum Installieren (öffentlich, ohne Schlüssel)
 
 
 # ---------------------------------------------------------------------- Anmeldung
@@ -117,13 +119,40 @@ def foreign_origin(headers, trusted=()) -> bool:
     return host_of(origin) != host_of(headers.get("host")) or not local_name(headers.get("host"), trusted)
 
 
+# ---------------------------------------------------------------------- nur über HTTPS
+def plain(scope) -> bool:
+    """Unverschlüsselt? Hinter einem Reverse-Proxy mit HTTPS ist nur das letzte Stück unverschlüsselt."""
+    return scope.get("scheme") in ("http", "ws") and Headers(scope=scope).get("x-forwarded-proto", "").lower() != "https"
+
+
+class HttpsOnly:
+    """Oberfläche und Anmeldung nur über HTTPS, wenn so eingestellt. Geräte und Programme (Wallboxen, Loxone, API-Keys,
+    Metriken) kommen weiter über HTTP; angemeldete Benutzer erkennt api.py über HTTP dann nicht an."""
+
+    def __init__(self, app, https):
+        self.app, self.https = app, https
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not self.https.only or not plain(scope):
+            return await self.app(scope, receive, send)
+        path, host = scope["path"], host_of(Headers(scope=scope).get("host")) or "localhost"
+        base = f"https://{f'[{host}]' if ':' in host else host}" + ("" if self.https.port == 443 else f":{self.https.port}")
+        if path.startswith("/api/auth/") and path != "/api/auth/state":
+            return await JSONResponse({"detail": f"Anmelden geht nur verschlüsselt: {base}/"}, 403)(scope, receive, send)
+        if scope["method"] in ("GET", "HEAD") and not path.startswith("/api/") and path not in ("/metrics", CA_PATH):
+            query = scope.get("query_string", b"").decode("latin-1")
+            url = base + quote(path) + (f"?{query}" if query else "")
+            return await RedirectResponse(url, 307, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
 # ---------------------------------------------------------------------- Größe der Anfragen
 MB = 1024 * 1024
 UPLOADS = {"/api/history/import/preview": 201 * MB, "/api/documents": 21 * MB, "/api/smart1/config/upload": 21 * MB}
 
 
 class BodyLimit:
-    """ASGI-Zwischenschicht. known(headers) → angemeldet? Wird nur bei größeren Anfragen gefragt."""
+    """ASGI-Zwischenschicht. known(scope) → angemeldet? Wird nur bei größeren Anfragen gefragt."""
     ANON, SIGNED_IN = 64 * 1024, 10 * MB
 
     def __init__(self, app, known):
@@ -139,7 +168,7 @@ class BodyLimit:
             if size <= self.ANON:
                 return True
             if limit is None:
-                ok = await asyncio.to_thread(self.known, headers)
+                ok = await asyncio.to_thread(self.known, scope)
                 limit = UPLOADS.get(scope["path"], self.SIGNED_IN) if ok else self.ANON
             return size <= limit
 

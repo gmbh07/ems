@@ -586,6 +586,19 @@ class NotifyConfig(BaseModel):
     offline_after_s: float = 300.0
 
 
+class WebConfig(BaseModel):
+    """HTTPS für die Weboberfläche (https.py). HTTP bleibt für Geräte und Programme immer in Betrieb."""
+    https: bool = False
+    https_port: int = Field(443, ge=1, le=65535)
+    redirect: bool = False               # Oberfläche und Anmeldung nur über HTTPS
+
+    @model_validator(mode="after")
+    def _only_with_https(self):
+        if not self.https:
+            self.redirect = False
+        return self
+
+
 class SystemConfig(BaseModel):
     history_days: int = 730              # Aufbewahrung der 5-Minuten-Verläufe (Energiewerte unbegrenzt)
     public_metrics: bool = False         # /metrics ohne Anmeldung erreichbar
@@ -992,6 +1005,7 @@ class Config(BaseModel):
     mqtt: MqttConfig = Field(default_factory=MqttConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
     prices: PriceConfig = Field(default_factory=PriceConfig)
     economy: EconomyConfig = Field(default_factory=EconomyConfig)
     forecast: ForecastConfig = Field(default_factory=ForecastConfig)
@@ -1017,7 +1031,7 @@ class Config(BaseModel):
 # Abschnitte, die in der Datenbank gespeichert und über die Oberfläche geändert werden
 SETTINGS_SECTIONS = {
     "site": SiteConfig, "pv_control": PvControlConfig, "battery_control": BatteryControlConfig, "peak": PeakConfig,
-    "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig,
+    "external": ExternalConfig, "mqtt": MqttConfig, "notify": NotifyConfig, "system": SystemConfig, "web": WebConfig,
     "prices": PriceConfig, "economy": EconomyConfig, "forecast": ForecastConfig, "grid_fees": GridFeeConfig,
     "grid_operator": GridOperatorConfig, "nak": NakConfig,
     "envelope": EnvelopeConfig, "operator": OperatorConfig,

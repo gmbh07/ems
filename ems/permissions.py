@@ -139,6 +139,7 @@ _TABLE = [
     ("PUT DELETE", "/api/alerts/{aid}", "alerts"),
     ("POST", "/api/notify/test", "alerts"),
     ("GET", "/api/integrations /api/docs /api/openapi.json", "api"),
+    ("GET POST", "/api/https", "system"),
     ("POST", "/api/integrations/smart1/connect /api/integrations/smart1/sync", "api"),
     ("PUT", "/api/integrations/smart1", "api assign"),
     ("DELETE", "/api/integrations/smart1 /api/integrations/smart1/imported", "api"),
@@ -166,7 +167,7 @@ SECTIONS: dict[str, tuple | dict[str, tuple]] = {
     "site": ("control",), "external": ("control",), "pv_control": ("control-pv",), "battery_control": ("control-battery",),
     "peak": ("control-peak",), "forecast": ("control-forecast",), "grid_operator": ("control-gridop",),
     "nak": ("control-nak",), "envelope": ("control-nak",), "operator": ("control-nak",),
-    "prices": ("economy-tariffs",), "grid_fees": ("economy-gridfees",), "mqtt": ("system",),
+    "prices": ("economy-tariffs",), "grid_fees": ("economy-gridfees",), "mqtt": ("system",), "web": ("system",),
     # Mailserver nur der Administrator: Über ihn laufen die Codes für „Passwort vergessen“
     "notify": {**dict.fromkeys(("ntfy_enabled", "ntfy_url", "ntfy_topic", "ntfy_token", "telegram_enabled", "telegram_token",
                                 "telegram_chat_id", "email_enabled", "email_to", "webhook_enabled", "webhook_url",

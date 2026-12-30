@@ -3,6 +3,7 @@
   ems [-c /etc/ems/config.yaml]           Dienst starten
   ems create-admin USER                  Administrator anlegen bzw. Passwort zurücksetzen
   ems demo on|off|status                 Demo-Modus (wirkt nach Neustart des Dienstes)
+  ems https on|off|status                HTTPS (wirkt nach Neustart des Dienstes)
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from .control.controller import Controller
 from .device import Device
 from .dbguard import repair
 from .drivers import create_driver
+from .https import LIMITS
 from .modbus import ConnectionPool
 from .watchdog import Watchdog
 
@@ -57,9 +59,7 @@ async def amain(config_path: str) -> None:
     async def web() -> None:
         """Weboberfläche. Ist der Port belegt, läuft die Regelung weiter und es wird erneut versucht."""
         while not stop.is_set():
-            server = uvicorn.Server(uvicorn.Config(app, host=boot.api.host, port=boot.api.port, log_level="warning",
-                                                   lifespan="off", timeout_graceful_shutdown=5,
-                                                   ws_max_size=1024 * 1024, limit_concurrency=300, server_header=False))
+            server = uvicorn.Server(uvicorn.Config(app, host=boot.api.host, port=boot.api.port, **LIMITS))
             server.install_signal_handlers = lambda: None  # Signale selbst behandeln
             servers[:] = [server]
             try:
@@ -76,6 +76,7 @@ async def amain(config_path: str) -> None:
                 except asyncio.TimeoutError:
                     pass
     api_task = asyncio.create_task(web(), name="api")
+    https_task = asyncio.create_task(ems.https.run(app, stop), name="https")
     log.info("EMS läuft – Oberfläche: http://%s:%s/", boot.api.host, boot.api.port)
     if ems.db.count_users() == 0:
         log.warning("Noch kein Benutzer angelegt – beim ersten Aufruf der Oberfläche wird ein Administrator erstellt")
@@ -85,7 +86,7 @@ async def amain(config_path: str) -> None:
     for server in servers:
         server.should_exit = True
     await ems.stop()          # Vorgaben freigeben -> Geräte zurück in Eigenregelung
-    await asyncio.gather(api_task, return_exceptions=True)
+    await asyncio.gather(api_task, https_task, return_exceptions=True)
 
 
 def _cli(args) -> int:
@@ -107,6 +108,13 @@ def _cli(args) -> int:
         except ValueError as exc:
             print(f"Fehler: {exc}", file=sys.stderr)
             return 1
+    elif args.cmd == "https":
+        web = db.get_settings().get("web", {})
+        if args.state != "status":
+            web = {**web, "https": args.state == "on", "redirect": False}
+            db.set_setting("web", web)
+        text = f"ein (Port {web.get('https_port', 443)}{', Oberfläche nur über HTTPS' if web.get('redirect') else ''})"
+        print(text if web.get("https") else "aus")
     elif args.cmd == "demo" and args.state == "status":
         print("ein" if db.get_settings().get("system", {}).get("demo") else "aus")
     elif args.cmd == "demo":
@@ -129,6 +137,8 @@ def main() -> None:
     ca.add_argument("--password", help="ohne Angabe wird nachgefragt")
     dm = sub.add_parser("demo", help="Demo-Modus ein-/ausschalten")
     dm.add_argument("state", choices=["on", "off", "status"])
+    hs = sub.add_parser("https", help="HTTPS ein-/ausschalten, z. B. wenn die Oberfläche nicht mehr erreichbar ist")
+    hs.add_argument("state", choices=["on", "off", "status"])
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")

@@ -32,6 +32,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import Field, ValidationError
 from starlette.background import BackgroundTask
+from starlette.datastructures import Headers
 from starlette.requests import cookie_parser
 
 from . import __version__, permissions
@@ -45,10 +46,12 @@ from .drivers.loxone import number
 from .notify import SITE_METRICS
 from .ocpp import SERVER as OCPP
 from .recorder import energy_report, history
-from .websec import BodyLimit, LoginGuard, SecurityHeaders, docs_page, foreign_origin, local_name, peer
+from .websec import (CA_PATH, BodyLimit, HttpsOnly, LoginGuard, SecurityHeaders, docs_page, foreign_origin, local_name,
+                     peer, plain)
 
 STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "ems_session"
+COOKIE_TLS = "__Host-ems_session"             # über HTTPS: eigener Name, geht nie unverschlüsselt über die Leitung
 
 
 log = logging.getLogger(__name__)
@@ -236,6 +239,16 @@ def create_app(ems: EmsApp) -> FastAPI:
             return {"username": "config.yaml", "role": "api", "via": "key"}
         return None
 
+    def session_token(scope) -> str | None:
+        """Sitzung des Browsers. Über HTTPS zählt nur das sichere Cookie; ist HTTPS Pflicht, gilt über HTTP keines."""
+        if ems.https.only and plain(scope):
+            return None
+        return cookie_parser(Headers(scope=scope).get("cookie", "")).get(COOKIE_TLS if scope["scheme"] == "https" else COOKIE)
+
+    def known(scope) -> bool:
+        key = Headers(scope=scope).get("x-api-key")
+        return bool(key_principal(key) if key else auth.user_for_token(session_token(scope)))
+
     def principal(request: Request) -> dict | None:
         key = request.headers.get("x-api-key")
         if key:
@@ -243,7 +256,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             if p:
                 return p
             raise HTTPException(401, "Ungültiger API-Key")
-        user = auth.user_for_token(request.cookies.get(COOKIE))
+        user = auth.user_for_token(session_token(request.scope))
         if user:
             user = {**user, "via": "cookie"}
             if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "ems":
@@ -297,8 +310,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         return p
 
     def set_cookie(resp: Response, token: str, request: Request) -> None:
-        resp.set_cookie(COOKIE, token, max_age=30 * 86400, httponly=True, samesite="lax",
-                        secure=request.url.scheme == "https")
+        tls = request.url.scheme == "https"
+        resp.set_cookie(COOKIE_TLS if tls else COOKIE, token, max_age=30 * 86400, httponly=True, samesite="lax", secure=tls)
 
     # ------------------------------------------------------------------ Oberfläche
     def _asset_version() -> str:
@@ -338,8 +351,8 @@ def create_app(ems: EmsApp) -> FastAPI:
                         media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
     app.add_middleware(CompressText)
-    app.add_middleware(BodyLimit, known=lambda h: bool(key_principal(h["x-api-key"])) if h.get("x-api-key") else
-                       bool(auth.user_for_token(cookie_parser(h.get("cookie", "")).get(COOKIE))))
+    app.add_middleware(BodyLimit, known=known)
+    app.add_middleware(HttpsOnly, https=ems.https)
     app.add_middleware(SecurityHeaders)
     app.mount("/static", PackedStatic(directory=STATIC), name="static")
 
@@ -354,6 +367,7 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "demo": ems.cfg.system.demo, "version": __version__ if user else None,
                 # vor der Anmeldung: „Passwort vergessen“ per E-Mail möglich?
                 "reset_mail": ems.notifier.can_mail,
+                "https": {"port": ems.https.port, "only": ems.https.only, "http_port": ems.boot.api.port} if ems.https.port else None,
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
                 if user and user.get("via") == "cookie" else [],
@@ -410,10 +424,11 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response):
-        tok = request.cookies.get(COOKIE)
+        tok = session_token(request.scope)
         if tok:
             auth.logout(tok)
-        response.delete_cookie(COOKIE)
+        tls = request.url.scheme == "https"
+        response.delete_cookie(COOKIE_TLS if tls else COOKIE, secure=tls, httponly=True, samesite="lax")
         return {"ok": True}
 
     @app.post("/api/auth/forgot")
@@ -1439,7 +1454,10 @@ def create_app(ems: EmsApp) -> FastAPI:
         return permissions.settings_for(user, ems.settings())
 
     @app.put("/api/settings/{section}")
-    async def put_settings(section: str, body: dict, user: dict = Depends(admin)):
+    async def put_settings(section: str, body: dict, request: Request, user: dict = Depends(admin)):
+        if section == "web" and body.get("redirect") and not ems.cfg.web.redirect and request.url.scheme != "https":
+            raise HTTPException(400, "Bitte zuerst die Oberfläche über https:// öffnen und dort einschalten. "
+                                     "So ist sicher, dass die verschlüsselte Verbindung funktioniert.")
         try:
             cur = getattr(ems.cfg, section).model_dump() if section in SETTINGS_SECTIONS else {}
             new = await ems.set_settings(section, permissions.merge_settings(user, section, cur, body))
@@ -2852,6 +2870,31 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "database": ems.boot.database, "database_size": size, "demo": ems.cfg.system.demo,
                 "devices": len(ems.devices),
                 "cycle_ms": round(ems.ctrl.last_cycle_ms, 1), "mqtt": ems.mqtt.info()}
+
+    # ------------------------------------------------------------------ HTTPS
+    @app.get(CA_PATH, include_in_schema=False)
+    def ca_file():
+        """Stammzertifikat zum Installieren am Handy oder PC. Es ist öffentlich, der Schlüssel dazu bleibt im EMS.
+        Ohne Content-Disposition: sonst legt das iPhone es als Datei ab, statt es zum Installieren anzubieten."""
+        if not ems.cfg.web.https or not ems.https.certs.ca.exists():
+            raise HTTPException(404, "HTTPS ist nicht eingeschaltet")
+        return Response(ems.https.certs.ca.read_bytes(), media_type="application/x-x509-ca-cert",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/https", dependencies=[Depends(admin)])
+    def https_status(request: Request):
+        return {**ems.https.status(), "secure": request.url.scheme == "https"}
+
+    @app.post("/api/https", dependencies=[Depends(admin)])
+    async def https_new():
+        """Neues Stammzertifikat, z. B. für einen neuen Namen. Es muss danach auf allen Geräten neu installiert werden."""
+        if not ems.cfg.web.https:
+            raise HTTPException(400, "HTTPS ist nicht eingeschaltet")
+        try:
+            await ems.https.new_ca()
+        except RuntimeError as exc:
+            raise HTTPException(500, str(exc))
+        return ems.https.status()
 
     @app.get("/api/system/update", dependencies=[Depends(admin)])
     def update_status():

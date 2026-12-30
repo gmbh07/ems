@@ -48,6 +48,13 @@ const api = async (path, opts = {}) => {
   return data;
 };
 
+// HTTPS des EMS (aus /api/auth/state): { port, only, http_port } oder null
+let webTls = null;
+const tlsUrl = () => `https://${location.hostname}${webTls && webTls.port !== 443 ? `:${webTls.port}` : ""}/`;
+// Adresse für Geräte und Programme: Sie bleiben bei HTTP, auch wenn diese Seite über HTTPS offen ist
+const plainHost = () => location.protocol === "https:" && webTls && Number(location.port || 443) === webTls.port ? `${location.hostname}:${webTls.http_port}` : null;
+const deviceBase = () => plainHost() ? `http://${plainHost()}` : location.origin;
+
 let toastSet = null;
 const toast = (msg, err = false) => toastSet && toastSet({ msg, err, id: Date.now() });
 
@@ -2234,7 +2241,7 @@ const StorageEff = ({ e }) => {
       Die Verluste enthalten Lade-/Entladeverluste, Eigenverbrauch des Speichers (BMS, Standby) und Messabweichungen. Bei Hybrid-Wechselrichtern
       wird die Speicherleistung meist auf der DC-Seite gemessen – die Wandlungsverluste des Wechselrichters sind dann nicht enthalten.</div></details>`;
 };
-const ocppUrl = (id) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ocpp/${encodeURIComponent((id || "").trim()) || "<Ladepunkt-ID>"}`;
+const ocppUrl = (id) => `${location.protocol === "https:" && !plainHost() ? "wss" : "ws"}://${plainHost() || location.host}/ocpp/${encodeURIComponent((id || "").trim()) || "<Ladepunkt-ID>"}`;
 const protoText = (c) => c.protocol === "ocpp" ? "OCPP 1.6J / 2.0.1" : c.protocol_label ? `${c.protocol_label}${c.port ? `, Port ${c.port}` : ""}` : c.protocol === "http" ? "HTTP" : `Modbus, Port ${c.port}`;
 // Andere Verbindungsarten für dasselbe Gerät (aus dem Katalog)
 const variants = (entry, catalog) => entry ? [entry, ...(entry.alternatives || []).map(id => catalog.find(c => c.id === id)).filter(Boolean)] : [];
@@ -3003,7 +3010,7 @@ function Loxone() {
   const [saved, setSaved] = useState(null);
   useEffect(() => setSaved(null), [polled]);
   const d = saved || polled;
-  const [base, setBase] = useState(location.origin), [key, setKey] = useState(""), [busy, setBusy] = useState(false);
+  const [base, setBase] = useState(deviceBase()), [key, setKey] = useState(""), [busy, setBusy] = useState(false);
   const [ms, setMs] = useState(null), [q, setQ] = useState(""), [vq, setVq] = useState("");
   if (!d) return html`<h1>Loxone</h1><p class="muted">Lade …</p>`;
   const st = d.status, c = d.config, setD = (x) => { setSaved(x); load(); };
@@ -3136,7 +3143,7 @@ function ApiKeysCard({ onChange }) {
 function Integrations() {
   const [d, reload] = usePoll(() => api("/api/integrations"), 0);
   if (!d) return html`<h1>API & Schnittstellen</h1><p class="muted">Lade …</p>`;
-  const base = location.origin;
+  const base = deviceBase();
   const st = (x) => x?.connected ? (x.ok === false ? html`<span class="badge"><i class="dot warn"></i>Fehler</span>` : html`<span class="badge"><i class="dot good"></i>verbunden</span>`) : html`<span class="badge">nicht verbunden</span>`;
   return html`<h1>API & Schnittstellen</h1>
     <div class="card"><h2>Übersicht</h2><table><tbody>
@@ -5691,6 +5698,68 @@ function SystemUpdate() {
   return html`<h1>Update</h1><${SysTabs} active="system-update" /><${UpdateCard} />`;
 }
 
+// HTTPS: einschalten, Zertifikat am Gerät installieren, dann die Oberfläche fest auf HTTPS umstellen
+const HTTPS_HELP = [
+  ["iPhone, iPad", ["Diese Seite in Safari öffnen, Zertifikat laden und „Zulassen“ wählen.", "Einstellungen → „Profil geladen“ → Installieren.",
+    "Einstellungen → Allgemein → Info → Zertifikatsvertrauenseinstellungen: den Schalter beim EMS-Zertifikat einschalten.",
+    "Ist das EMS schon als App am Home-Bildschirm, das Symbol löschen und über die https-Adresse neu anlegen."]],
+  ["Android", ["Zertifikat laden.", "Einstellungen → Sicherheit → Verschlüsselung und Anmeldedaten → Zertifikat installieren → CA-Zertifikat, dann die Datei wählen. Der Weg heißt je nach Hersteller etwas anders.",
+    "Android warnt dabei vor einer möglichen Überwachung. Dieses Zertifikat gilt nur für Adressen im Heimnetz."]],
+  ["Windows", ["Zertifikat laden und doppelt anklicken → Zertifikat installieren → Aktueller Benutzer.",
+    "„Alle Zertifikate in folgendem Speicher speichern“ → Vertrauenswürdige Stammzertifizierungsstellen.", "Browser neu starten."]],
+  ["Mac", ["Zertifikat laden und doppelt anklicken, es kommt in die Schlüsselbundverwaltung.",
+    "Dort das EMS-Zertifikat öffnen → Vertrauen → „Immer vertrauen“."]],
+  ["Firefox", ["Einstellungen → Datenschutz & Sicherheit → Zertifikate anzeigen → Zertifizierungsstellen → Importieren.",
+    "Haken bei „Dieser CA vertrauen, um Websites zu identifizieren“."]],
+];
+function HttpsCard({ web, reload }) {
+  const [st, load] = usePoll(() => api("/api/https"), 5000);
+  const [d, setD] = useState(web), [locked, setLocked] = useLock(), [busy, setBusy] = useState(false);
+  useEffect(() => setD(web), [web]);
+  const dirty = JSON.stringify(d) !== JSON.stringify(web);
+  const secure = location.protocol === "https:";
+  const url = `https://${location.hostname}${st && st.port !== 443 ? `:${st.port}` : ""}/`;
+  const save = async () => {
+    if (web.https && !d.https && secure && !confirm("HTTPS ausschalten? Die Oberfläche ist danach nur noch unverschlüsselt über http:// erreichbar.")) return;
+    setBusy(true);
+    try {
+      const n = await api("/api/settings/web", { method: "PUT", body: d });
+      toast("Gespeichert"); setLocked(true); reload(); setTimeout(load, 1500);
+      if (secure && plainHost() && !n.https) location.replace(`http://${plainHost()}/#/system`);
+      else if (secure && plainHost() && n.https_port !== web.https_port) setTimeout(() => location.replace(`https://${location.hostname}:${n.https_port}/#/system`), 3000);
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const fresh = async () => {
+    if (!confirm("Neues Zertifikat erstellen? Es muss danach auf jedem Handy und PC neu installiert werden.")) return;
+    setBusy(true);
+    try { await api("/api/https", { method: "POST" }); toast("Neues Zertifikat erstellt"); load(); } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  return html`<div class=${`card${locked ? " is-locked" : ""}`}><${BlockHead} title="HTTPS" locked=${locked} setLocked=${setLocked} dirty=${dirty} busy=${busy} onSave=${save} onDiscard=${() => { setD(web); setLocked(true); }} />
+    <p>${!web.https ? "HTTPS ist aus. Passwörter gehen unverschlüsselt durchs Heimnetz." : !st ? "Lade …" : st.running ? html`<i class="dot good"></i> läuft: <a href=${url + "#/system"}>${url}</a>` : st.error ? html`<i class="dot bad"></i> läuft nicht: ${st.error}. Die Oberfläche bleibt über HTTP erreichbar.` : "Zertifikat wird erstellt …"}</p>
+    <${LockBox} locked=${locked}>
+      <${Fields} fields=${[
+        ["https", "HTTPS einschalten", "bool", { help: "HTTP läuft daneben weiter: Wallboxen, Loxone, Home Assistant und andere Programme brauchen keine Umstellung." }],
+        ["https_port", "Port", "num", { nullable: false, show: x => x.https, help: "Mit 443 steht in der Adresse kein Port" }],
+        ...(web.https && (secure || web.redirect) ? [["redirect", "Oberfläche nur noch über HTTPS", "bool", { show: x => x.https, help: "http:// leitet auf https:// um, Anmelden geht nur verschlüsselt. Läuft HTTPS nicht, ist die Oberfläche wieder über HTTP erreichbar." }]] : []),
+      ]} data=${d} onChange=${(p, v) => setD(set(d, p, v))} />
+    </${LockBox}>
+    ${web.https && st?.running && html`<div class="https-steps">
+      <h3>Einrichten je Handy oder PC</h3>
+      <ol class="small"><li>Zertifikat laden und installieren (Anleitung unten). Ohne diesen Schritt warnt der Browser, verschlüsselt ist trotzdem.</li>
+        <li>${secure ? "Diese Seite ist schon über HTTPS offen. ✓" : html`<a href=${url + "#/system"}>${url}</a> öffnen und anmelden.`}</li>
+        <li>${web.redirect ? "Die Oberfläche gibt es nur noch über HTTPS. ✓" : secure ? "Läuft alles, oben „Oberfläche nur noch über HTTPS“ einschalten." : "Dort auf dieser Seite „Oberfläche nur noch über HTTPS“ einschalten."}</li></ol>
+      <p><a class="btn" href="/ems-zertifikat.crt">Zertifikat herunterladen</a></p>
+      ${HTTPS_HELP.map(([n, l]) => html`<details><summary>${n}</summary><ol class="small">${l.map(x => html`<li>${x}</li>`)}</ol></details>`)}
+      <details><summary>Angaben zum Zertifikat</summary><dl class="kv small"><dt>Gilt für</dt><dd>${st.names.join(", ")}</dd>
+        <dt>Gültig bis</dt><dd>${st.not_after ? new Date(st.not_after * 1000).toLocaleDateString("de-DE") : "—"}, wird vorher automatisch erneuert</dd>
+        <dt>Fingerabdruck (SHA-256)</dt><dd style="overflow-wrap:anywhere"><code>${st.fingerprint}</code></dd></dl>
+        <p class="muted small">Das Zertifikat hat das EMS selbst erstellt. Es gilt nur für Adressen und Namen im Heimnetz.</p>
+        ${pageWrite && html`<button class="small" disabled=${busy} onClick=${fresh}>Neues Zertifikat erstellen</button>`}</details>
+      ${st.missing.length > 0 && html`<div class="alert warn small">Für ${st.missing.join(", ")} gilt das installierte Zertifikat nicht. Dafür ein neues Zertifikat erstellen und neu installieren.</div>`}
+    </div>`}
+  </div>`;
+}
+
 function System({ onDemo }) {
   const [sys, reloadSys] = usePoll(() => api("/api/system"), 5000);
   const [s, reload] = usePoll(() => api("/api/settings"), 0);
@@ -5715,6 +5784,7 @@ function System({ onDemo }) {
       <div class="card"><h2>Demo-Modus</h2><p>${sys.demo ? "Der Demo-Modus ist aktiv: ein eingebauter Simulator stellt eine Beispielanlage mit PV, Speicher, Wallbox, Heizstab und Unterzähler bereit." : "Der Demo-Modus ist aus."}</p>
         <button class=${sys.demo ? "danger" : ""} disabled=${busy} onClick=${() => demo(!sys.demo)}>${sys.demo ? "Demo-Modus beenden" : "Demo-Modus einschalten"}</button></div>
       <div class="card"><h2>Schnittstelle für externe Systeme</h2><p class="muted small" style="margin-bottom:0">API-Keys für externe Systeme werden unter <a href="#/api">API</a> verwaltet.</p></div>
+      ${s.web && html`<${HttpsCard} web=${s.web} reload=${reload} />`}
       <${SettingsCard} section="system" data=${s.system} onSaved=${reload} />
       <${SettingsCard} section="mqtt" data=${s.mqtt} onSaved=${() => { reload(); setTimeout(reloadSys, 1500); }}>
         <span class="muted small">${!sys.mqtt.enabled ? "" : sys.mqtt.connected ? `✓ verbunden${s.mqtt.ha_discovery ? ` · ${sys.mqtt.ha_entities} Entitäten in Home Assistant` : ""}` : `✗ nicht verbunden${sys.mqtt.error ? ": " + sys.mqtt.error : ""}`}</span>
@@ -5759,7 +5829,8 @@ function Login({ setup, onDone, siteName, mail }) {
     <label class="f"><span>Passwort</span><input type="password" value=${p} onInput=${e => setP(e.target.value)} autocomplete=${setup ? "new-password" : "current-password"} required=${setup} minLength=${setup ? 8 : undefined} /></label>
     ${setup && html`<label class="f"><span>Passwort wiederholen</span><input type="password" value=${p2} onInput=${e => setP2(e.target.value)} autocomplete="new-password" required /></label>`}
     ${alerts}${btn(setup ? "Konto anlegen" : "Anmelden")}
-    ${!setup && html`<div class="login-links">${link("Passwort vergessen?", () => go("forgot"))}</div>`}</form></div>`;
+    ${!setup && html`<div class="login-links">${link("Passwort vergessen?", () => go("forgot"))}</div>`}
+    ${webTls && location.protocol === "http:" && html`<p class="muted small">Diese Verbindung ist nicht verschlüsselt. <a href=${tlsUrl()}>Verschlüsselt öffnen</a></p>`}</form></div>`;
 }
 
 // Eigenes Konto: Passwort, E-Mail-Adresse und Wiederherstellungscode
@@ -6502,7 +6573,11 @@ function App() {
   const [pw, setPw] = useState(false);
   const [sorting, setSorting] = useState(false);
   toastSet = setToast;
-  const loadAuth = () => api("/api/auth/state").then(setAuth).catch(() => setAuth(a => a || { offline: true }));   // Aussetzer: nicht abmelden
+  const loadAuth = () => api("/api/auth/state").then(a => {
+    webTls = a.https || null;
+    if (webTls?.only && location.protocol === "http:") location.replace(tlsUrl() + location.hash);     // Oberfläche nur noch über HTTPS
+    setAuth(a);
+  }).catch(() => setAuth(a => a || { offline: true }));   // Aussetzer: nicht abmelden
   const [online, setOnline] = useState(true);
   const [install, setInstall] = useState(false);
   useEffect(() => {

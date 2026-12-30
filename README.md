@@ -365,6 +365,27 @@ Das EMS ist für das Heimnetz gedacht. **Nicht per Portfreigabe ins Internet ste
 | Betrieb | Der Dienst läuft als Benutzer `ems` ohne Root-Rechte und kann das eigene Programm nicht ändern (es gehört root). |
 | Update | „Zurückkehren“ nimmt nur Versionen an, die wirklich zum Zweig dieses Projekts gehören. Das Update-Skript prüft das zusätzlich selbst. |
 
+### HTTPS (System → HTTPS)
+
+Einschalten genügt, das EMS erstellt sein Zertifikat selbst und erneuert es automatisch, auch wenn sich seine IP-Adresse ändert.
+
+1. **HTTPS einschalten** und speichern. Die Oberfläche läuft dann zusätzlich unter `https://<IP-Adresse>/` (Port 443, änderbar).
+2. **Zertifikat herunterladen** und einmal auf jedem Handy und PC installieren. Eine Anleitung je Gerät steht auf der Seite.
+   Ohne diesen Schritt warnt der Browser, verschlüsselt ist die Verbindung trotzdem.
+3. Über `https://` öffnen, anmelden und dort **Oberfläche nur noch über HTTPS** einschalten. Der Schalter erscheint nur auf
+   einer HTTPS-Seite, damit sich niemand aussperrt.
+
+- **HTTP bleibt für Geräte und Programme in Betrieb:** Wallboxen (OCPP), Loxone, Home Assistant, API-Keys und Metriken brauchen
+  keine Umstellung. OCPP geht auch über `wss://`.
+- **Das Stammzertifikat gilt nur im Heimnetz** (private IP-Adressen, `.local`, `.lan`, `.fritz.box` usw. und die Namen aus
+  `trusted_hosts`). Für andere Webseiten nehmen Browser es nicht an, auch wenn jemand den Schlüssel stiehlt. Es liegt in
+  `/var/lib/ems/tls` und ist nicht in der Datensicherung.
+- **Läuft HTTPS nicht** (z. B. Port belegt), ist die Oberfläche wieder über HTTP erreichbar und es gibt eine Meldung in den
+  Ereignissen.
+- **Notausstieg am Gerät:** `sudo ems-setup` → „HTTPS ein-/ausschalten“.
+
+### Eigener Name und Reverse-Proxy
+
 Eigener Name hinter einem Reverse-Proxy, in `/etc/ems/config.yaml`:
 
 ```yaml
@@ -372,12 +393,12 @@ api:
   trusted_hosts: [ems.example.org]
 ```
 
-**Was das EMS nicht verhindern kann**
+### Was das EMS nicht verhindern kann
 
 - Modbus kennt kein Passwort. Wer im selben Netz ist, kann Geräte direkt ansprechen, auch am EMS vorbei. Wechselrichter,
   Speicher und Wallboxen gehören deshalb in ein eigenes Netz (VLAN) ohne Gäste und ohne Internet. Schreiben über den
   Modbus-Server des EMS nur freigeben, wenn es gebraucht wird.
-- Die Oberfläche läuft über HTTP, das Passwort geht unverschlüsselt durchs Heimnetz. Für HTTPS einen Reverse-Proxy davorsetzen.
+- Ohne HTTPS geht das Passwort unverschlüsselt durchs Heimnetz. Geräte und Programme sprechen auch danach über HTTP mit dem EMS.
 - Updates kommen aus diesem GitHub-Projekt. Das Konto dort braucht ein starkes Passwort und eine Zwei-Faktor-Anmeldung.
 - OCPP-Wallboxen ohne Passwort kann ein Gerät im selben Netz nachahmen. In den Geräteeinstellungen ein Passwort setzen,
   wenn die Wallbox das unterstützt.
@@ -1133,7 +1154,7 @@ Die Oberfläche lässt sich ohne App Store als App ablegen: in Safari öffnen, *
 (Anleitung auch im Menü unter „Als App installieren“). Sie startet im Vollbild mit eigenem Symbol; der Name unter dem
 Symbol ist der Anlagenname (bis 14 Zeichen, sonst „EMS“). In der App einmal neu anmelden. Der Knopf ↻ lädt neu, nach einem
 Update erscheint „Neue Version verfügbar“. Ist das EMS nicht erreichbar, zeigt die geöffnete App das an und versucht es
-laufend neu. Ohne HTTPS gibt es weder Push-Mitteilungen noch einen Start ohne Verbindung.
+laufend neu. Push-Mitteilungen und einen Start ohne Verbindung gibt es nicht. Nach dem Umstellen auf HTTPS das Symbol löschen und neu anlegen.
 
 ### Seitenmenü
 

@@ -105,7 +105,7 @@ install_packages() {
   msg_info "Installiere Systempakete"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq python3 python3-venv python3-pip git rsync curl whiptail ca-certificates >/dev/null
+  apt-get install -y -qq python3 python3-venv python3-pip git rsync curl whiptail ca-certificates openssl >/dev/null
   # Texterkennung für eingescannte Unterlagen (NAK) – ohne sie läuft das EMS trotzdem
   apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-deu poppler-utils >/dev/null 2>&1 \
     || echo "Hinweis: Texterkennung (tesseract-ocr, poppler-utils) konnte nicht installiert werden"
@@ -283,12 +283,13 @@ do_uninstall() {
 }
 
 status_text() {
-  local svc="nicht installiert" sim="aus" ip port
+  local svc="nicht installiert" sim="aus" tls="aus" ip port
   if is_installed; then
     svc="installiert"
     has_systemd && svc="$(systemctl is-active ems.service 2>/dev/null || true)"
   fi
   demo_active && sim="ein"
+  is_installed && [[ -f "$CONF" ]] && tls="$(ems_cli https status 2>/dev/null || true)"
   ip="$(my_ip)"; port="$(current_port)"
   cat <<EOF
 Dienst ems:     $svc
@@ -296,6 +297,7 @@ Demo-Modus:     $sim
 Konfiguration:  $CONF
 Datenbank:      $DATA_DIR/ems.db
 Oberfläche:     http://${ip:-<IP>}:${port:-$PORT}/
+HTTPS:          ${tls:-aus}
 API-Doku:       http://${ip:-<IP>}:${port:-$PORT}/api/docs
 Log:            journalctl -u ems -f
 EOF
@@ -319,7 +321,7 @@ menu() {
     if demo_active; then demo_lbl="Demo-Modus ausschalten"; else demo_lbl="Demo-Modus (Simulator) einschalten"; fi
     if is_installed; then
       choice=$(whiptail --backtitle "EMS – Energie-Management-System" --title "EMS Setup" \
-        --menu "\nWas möchtest du tun?" 21 70 10 \
+        --menu "\nWas möchtest du tun?" 22 70 11 \
         "1" "EMS aktualisieren" \
         "2" "$demo_lbl" \
         "3" "Port ändern (aktuell $(current_port))" \
@@ -328,6 +330,7 @@ menu() {
         "6" "Status anzeigen" \
         "7" "Log anzeigen (letzte 40 Zeilen)" \
         "8" "Proxmox-Konsole (xterm.js) einrichten" \
+        "h" "HTTPS ein-/ausschalten" \
         "9" "EMS deinstallieren" \
         "0" "Beenden" 3>&1 1>&2 2>&3) || exit 0
     else
@@ -355,9 +358,11 @@ menu() {
          pw=$(whiptail --title "Administrator" --passwordbox "Neues Passwort (mind. 8 Zeichen):" 9 60 3>&1 1>&2 2>&3) || continue
          if ems_cli create-admin "$u" --password "$pw"; then pause; else whiptail --msgbox "Passwort konnte nicht gesetzt werden (mind. 8 Zeichen?)" 8 60; fi ;;
       5) has_systemd && systemctl restart ems.service && msg_ok "Dienst neu gestartet"; pause ;;
-      6) whiptail --title "Status" --msgbox "$(status_text)" 14 76 ;;
+      6) whiptail --title "Status" --msgbox "$(status_text)" 15 76 ;;
       7) journalctl -u ems -n 40 --no-pager 2>/dev/null || echo "kein journal"; pause ;;
       8) setup_serial_console; pause ;;
+      h) if [[ "$(ems_cli https status 2>/dev/null)" == aus ]]; then ems_cli https on; else ems_cli https off; fi
+         has_systemd && systemctl restart ems.service && msg_ok "Dienst neu gestartet"; pause ;;
       9) if whiptail --yesno "EMS wirklich deinstallieren?" 8 50; then
            whiptail --yesno "Auch die Konfiguration ($CONF_DIR) löschen?" --defaultno 8 60 && PURGE=1
            do_uninstall; pause; exit 0

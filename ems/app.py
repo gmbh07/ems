@@ -105,6 +105,8 @@ class EmsApp:
         from .forecast import ForecastService
         self.forecast = ForecastService(self.db, lambda: self.cfg.forecast, lambda: self.cfg.site.timezone)
         self.ctrl.forecast = self.forecast
+        from .https import HttpsServer
+        self.https = HttpsServer(Path(boot.database).resolve().parent / "tls", lambda: self.cfg.web, boot.api, self.alerts.event)
         from .updater import Updater
         self.updater = Updater()
         self.started_at = time.time()
@@ -278,6 +280,8 @@ class EmsApp:
             self.notifier.site_name = model.name
         if section == "system":
             self.recorder.history_days = model.history_days
+        if section == "web":
+            self.https.changed.set()
         if section == "mqtt":
             self._restart_mqtt()
         if section == "economy" and (old.import_tariffs != model.import_tariffs or
