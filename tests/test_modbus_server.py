@@ -65,6 +65,13 @@ async def test_relay_auto_tcp_and_exports(ems):
         port = free_port()
         src = (await c.get("/api/modbus-server/sources", headers=H)).json()
         assert {"sys:heartbeat", "site:grid_power", "site_energy:pv", "site:battery_soc"} <= {s["source"] for s in src}
+        # abgeleitete, nur lesbare Netzleistungen (getrennt Bezug/Einspeisung) für Verbraucher wie den Fronius smart1
+        srcmap = {s["source"]: s for s in src}
+        assert {"site:grid_import_w", "site:grid_export_w"} <= set(srcmap)
+        gimp = srcmap["site:grid_import_w"]
+        assert (gimp["group"], gimp["label"], gimp["unit"], gimp["type"], gimp["scale"]) == \
+            ("Anlage", "Netzbezug-Leistung", "W", "int32", 1)
+        assert srcmap["site:grid_export_w"]["label"] == "Netzeinspeise-Leistung"
         # automatisch vergeben und Server einschalten
         r = await c.post("/api/modbus-server/auto", json={"mode": "rebuild", "config": {"enabled": True, "port": port}},
                          headers=H)
@@ -82,6 +89,16 @@ async def test_relay_auto_tcp_and_exports(ems):
         pdu = await _read(port, a, 2)
         assert pdu[0] == 3 and struct.unpack(">i", pdu[2:6])[0] == -2345
         assert await _read(port, a, 2, fc=4) == bytes([4]) + pdu[1:]
+        # abgeleitet aus grid_power = −2345,4 (Einspeisung): Bezug 0 W, Einspeisung 2345 W, beide nicht-negativ
+        imp_a, exp_a = regs["site:grid_import_w"]["addr"], regs["site:grid_export_w"]["addr"]
+        assert struct.unpack(">i", (await _read(port, imp_a, 2))[2:6])[0] == 0
+        assert struct.unpack(">i", (await _read(port, exp_a, 2))[2:6])[0] == 2345
+        ems.ctrl.site["grid_power"] = 1800.0                 # Bezug
+        ems.modbus_server.update()
+        assert struct.unpack(">i", (await _read(port, imp_a, 2))[2:6])[0] == 1800
+        assert struct.unpack(">i", (await _read(port, exp_a, 2))[2:6])[0] == 0
+        ems.ctrl.site["grid_power"] = -2345.4                # Ausgangswert wiederherstellen
+        ems.modbus_server.update()
         assert (await _read(port, 0, 1, unit=99))[0] == 3            # jede Unit-ID wird beantwortet
         # Schreiben abgewiesen, Bereich überschritten
         r_, w_ = await asyncio.open_connection("127.0.0.1", port)
@@ -165,10 +182,17 @@ async def test_relay_device_blocks(ems):
             a1 = by[f"dev:{sids[1]}:online"]["addr"]
             assert a0 == 1000 and a1 == 1100
             assert f"dev:{sids[0]}:grid_power" in by and f"dev:{sids[0]}:energy:import" in by
+            # Netzzähler: getrennte, nicht-negative Bezug-/Einspeise-Leistung je Gerät (für den EVU-Fronius-Zähler)
+            gi, ge = f"dev:{sids[0]}:grid_import_w", f"dev:{sids[0]}:grid_export_w"
+            assert gi in by and ge in by
+            assert by[gi]["unit"] == "W" and by[gi]["type"] == "int32"
             assert all(1000 <= by[s]["addr"] < 1100 for s in by if s.startswith(f"dev:{sids[0]}:"))
             ems.modbus_server.update()
             t = {x["source"]: x for x in ems.modbus_server.table()}
             assert t[f"dev:{sids[0]}:online"]["value"] == 1 and t[f"dev:{sids[0]}:online"]["raw"] == [1]
+            gp = t[f"dev:{sids[0]}:grid_power"]["value"]
+            assert t[gi]["value"] == max(gp, 0.0) and t[ge]["value"] == max(-gp, 0.0)
+            assert t[gi]["value"] >= 0 and t[ge]["value"] >= 0 and min(t[gi]["value"], t[ge]["value"]) == 0
             # Bezeichnungen folgen den Geräteeinstellungen, eigene Namen bleiben
             mbs, d0 = ems.modbus_server, ems.devices[0]
             src, on = f"dev:{sids[0]}:grid_power", f"dev:{sids[0]}:online"
@@ -177,6 +201,7 @@ async def test_relay_device_blocks(ems):
             other = next(x["source"].split(":")[2] for x in mbs.table() if x["source"].startswith(f"dev:{sids[0]}:")
                          and x["source"].count(":") == 2 and x["source"] not in (src, on))
             assert old.startswith("Zähler – ") and label(on) == "Zähler – online"
+            assert label(gi) == "Zähler – Netzbezug-Leistung" and label(ge) == "Zähler – Netzeinspeise-Leistung"
             ems.db.set_meta(META_KEY, json.dumps({**json.loads(ems.db.get_meta(META_KEY)), "registers": [      # ältere Fassung ohne Kennzeichen
                 {k: v for k, v in r.items() if k != "own"} for r in json.loads(ems.db.get_meta(META_KEY))["registers"]]}))
             cfg = d0.cfg.model_dump()
