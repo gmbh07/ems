@@ -26,7 +26,11 @@ points:
   bat_temp: {addr: 13024, type: i16, fc: input, scale: 0.1}
   bat_e_dis: {addr: 13026, type: u32, fc: input, scale: 100, optional: true}
   bat_e_chg: {addr: 13040, type: u32, fc: input, scale: 100, optional: true}
+  q_var: {addr: 5032, type: i32, fc: input, word_order: little, optional: true}
+  cos_phi: {addr: 5034, type: i16, fc: input, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   rated_power: "rated_raw * 100"
   pv_power: total_dc_power
   ac_power: total_active_power

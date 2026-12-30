@@ -20,7 +20,13 @@ points:
   p:   {addr: 65, type: f32, fc: input}
   e_import: {addr: 801, type: f64, fc: input}
   e_export: {addr: 809, type: f64, fc: input}
+  q_var: {addr: 67, type: f32, fc: input, optional: true}
+  cos_phi: {addr: 69, type: f32, fc: input, optional: true}
+  freq: {addr: 55, type: f32, fc: input, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
+  frequency: freq
   power: p
   grid_power: p
   voltage_l1: u1

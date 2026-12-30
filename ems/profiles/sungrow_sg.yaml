@@ -12,7 +12,11 @@ points:
   rated_raw:       {addr: 4999, type: u16, fc: input}
   total_dc_power:  {addr: 5016, type: u32, fc: input}
   active_power:    {addr: 5030, type: u32, fc: input}
+  q_var: {addr: 5032, type: i32, fc: input, word_order: little, optional: true}
+  cos_phi: {addr: 5034, type: i16, fc: input, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   rated_power: "rated_raw * 100"
   pv_power: total_dc_power
   ac_power: active_power

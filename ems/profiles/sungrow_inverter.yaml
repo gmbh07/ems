@@ -11,7 +11,11 @@ points:
   i5098_u32s: {addr: 5098, type: u32, fc: input, word_order: little, nan_check: false}
   i5030_u32s: {addr: 5030, type: u32, fc: input, word_order: little, nan_check: false}
   i5143_u32s: {addr: 5143, type: u32, fc: input, word_order: little, nan_check: false}
+  q_var: {addr: 5032, type: i32, fc: input, word_order: little, optional: true}
+  cos_phi: {addr: 5034, type: i16, fc: input, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   grid_power: i5082_i32s
   energy_import_wh: ((i5098_u32s) * 0.1) * 1000
   pv_power: i5030_u32s

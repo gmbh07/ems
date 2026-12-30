@@ -13,6 +13,10 @@ defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
 points:
   h32080_i32n: {addr: 32080, type: i32, nan_check: true}
   h32106_u32n: {addr: 32106, type: u32, nan_check: true}
+  q_var: {addr: 32082, type: i32, optional: true}
+  cos_phi: {addr: 32084, type: i16, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   pv_power: h32080_i32n
   energy_total_wh: ((h32106_u32n) * 0.01) * 1000

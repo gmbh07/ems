@@ -24,7 +24,9 @@ points:
   bat_e_dis_t: {addr: 35209, type: u32, scale: 100, optional: true}
   bms_temp: {addr: 37003, type: u16, scale: 0.1, optional: true}
   bms_soh: {addr: 37008, type: u16, optional: true}
+  q_var: {addr: 35142, type: i16, optional: true}
 values:
+  reactive_power: q_var
   pv_power: "nz(ppv1) + nz(ppv2) + nz(ppv3) + nz(ppv4)"
   ac_power: inverter_power
   grid_power: "-grid_active"

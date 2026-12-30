@@ -20,7 +20,9 @@ points:
   p3: {addr: 0x8022, type: f32}
   e_exp: {addr: 0x8100, type: f32}
   e_imp: {addr: 0x8106, type: f32}
+  q_var: {addr: 0x8018, type: f32, optional: true}
 values:
+  reactive_power: q_var
   power: p
   power_l1: p1
   power_l2: p2

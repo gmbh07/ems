@@ -13,7 +13,11 @@ points:
   f:  {addr: 15, type: u16, fc: input, scale: 0.1}
   e_imp: {addr: 16, type: i32, fc: input, scale: 100}
   e_exp: {addr: 32, type: i32, fc: input, scale: 100}
+  q_var: {addr: 8, type: i32, fc: input, scale: 0.1, optional: true}
+  cos_phi: {addr: 14, type: i16, fc: input, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   power: p
   current_l1: i
   voltage_l1: u

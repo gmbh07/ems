@@ -9,6 +9,8 @@ defaults: {unit_id: 3, port: 502, word_order: big, request_delay_ms: 20}
 points:
   i30775_i32n: {addr: 30775, type: i32, fc: input, nan_check: true}
   h30513_u64n: {addr: 30513, type: u64, nan_check: true}
+  q_var: {addr: 30805, type: i32, optional: true}
 values:
+  reactive_power: q_var
   pv_power: i30775_i32n
   energy_total_wh: ((h30513_u64n) * 0.001) * 1000

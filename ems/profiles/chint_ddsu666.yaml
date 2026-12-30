@@ -12,7 +12,11 @@ points:
   p:  {addr: 0x2004, type: f32, scale: 1000}
   f:  {addr: 0x200E, type: f32}
   e_imp: {addr: 0x4000, type: f32, scale: 1000}
+  q_var: {addr: 0x2006, type: f32, scale: 1000, optional: true}
+  cos_phi: {addr: 0x200A, type: f32, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   power: p
   current_l1: i
   voltage_l1: u

@@ -170,6 +170,7 @@ und dort werden Werte angezeigt. Rolle *Netzanschlusspunkt* wählen.
 | 32.7.0 / 52.7.0 / 72.7.0 | Spannung L1–L3 |
 | 31.7.0 / 51.7.0 / 71.7.0 | Strom L1–L3 |
 | 13.7.0 | Leistungsfaktor |
+| 3.7.0 / 4.7.0 | Blindleistung Bezug / Lieferung (var) |
 
 Alternativ über **Modbus TCP** (Eintrag *SHRDZM · Smartmeter-Modul (Modbus TCP)*, Port 502, Unit-ID 1; Modbus im
 Webinterface des Moduls aktivieren). Holding-Register ab 0: 0 Gültigkeit, 1/3 Bezug/Einspeisung W, 5 Summe W
@@ -178,6 +179,20 @@ jeweils 32 Bit, niederwertiges Wort zuerst. Meldet Register 0 „ungültig“, b
 
 Welche Kennzahlen vorkommen, hängt vom Zähler ab; fehlende bleiben leer. Smart Meter liefern nur alle paar Sekunden
 neue Werte, die Regelung ist damit entsprechend träger als mit einem eigenen Modbus-Zähler.
+
+### Blindleistung und Leistungsfaktor (cos φ)
+
+Beide Werte stehen beim Gerät und als Quelle für Modbus-Server, Loxone und MQTT bereit; aufgezeichnet werden sie, wenn das
+beim Gerät unter Sensoren eingeschaltet ist. Das EMS liest sie nur und verstellt am cos φ der Wechselrichter nichts.
+
+* **Vom Gerät gelesen:** SunSpec-Wechselrichter und -Zähler (Fronius u. a.), Siemens PAC2200, Janitza, Eastron, CHINT, Carlo
+  Gavazzi, Hager, Phoenix Contact, KDK, TQ/B-control, SHRDZM, smart1, Huawei, SMA, Sungrow, GoodWe ET, Sofar G3, Solis Hybrid,
+  Sigenergy. Kennt ein Gerät die Register nicht, bleiben die Felder leer, alles andere läuft weiter.
+* **Nur Leistungsfaktor, aus Wirk- und Scheinleistung berechnet:** Solinteg, Shelly 3EM und Zähler, die Spannung, Strom und
+  Leistung je Phase liefern. Die Richtung (induktiv/kapazitiv) ist daraus nicht erkennbar.
+* Der Leistungsfaktor ist immer 0…1; die Richtung zeigt das Vorzeichen der Blindleistung, wie es das Gerät meldet. Bei
+  sehr kleiner Leistung ist er wenig aussagekräftig.
+* Misst der **Netzzähler** Blindleistung, rechnet die Einspeisegrenze in kVA damit statt mit dem angenommenen cos φ.
 
 ### smart1 local (Energiemanager, Modbus TCP)
 

@@ -18,7 +18,11 @@ points:
   i13022_i16: {addr: 13022, type: i16, fc: input, nan_check: false}
   i13026_u32s: {addr: 13026, type: u32, fc: input, word_order: little, nan_check: false}
   i13040_u32s: {addr: 13040, type: u32, fc: input, word_order: little, nan_check: false}
+  q_var: {addr: 5032, type: i32, fc: input, word_order: little, optional: true}
+  cos_phi: {addr: 5034, type: i16, fc: input, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   grid_power: (i13009_i32s) * -1
   energy_import_wh: ((i13036_u32s) * 0.1) * 1000
   energy_export_wh: ((i13045_u32s) * 0.1) * 1000

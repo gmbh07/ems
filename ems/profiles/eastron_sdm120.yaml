@@ -13,7 +13,11 @@ points:
   f:  {addr: 70, type: f32, fc: input}
   e_imp: {addr: 72, type: f32, fc: input, scale: 1000}
   e_exp: {addr: 74, type: f32, fc: input, scale: 1000}
+  q_var: {addr: 24, type: f32, fc: input, optional: true}
+  cos_phi: {addr: 30, type: f32, fc: input, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   power: p
   current_l1: i
   voltage_l1: u

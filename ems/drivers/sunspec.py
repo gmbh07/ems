@@ -130,6 +130,8 @@ class SunSpecDriver(Driver):
                 for i, ph in enumerate(("l1", "l2", "l3")):
                     out[f"current_{ph}"] = _scaled(regs, 1 + i, 4, "u16")
                     out[f"voltage_{ph}"] = _scaled(regs, 8 + i, 11, "u16")
+                out["reactive_power"] = _scaled(regs, 18, 19)
+                out["power_factor"] = _scaled(regs, 20, 21)
                 out["status"] = None if len(regs) <= 36 or regs[36] == 0xFFFF else regs[36]
             else:
                 out["ac_power"] = decode(regs[20:22], "f32")
@@ -140,6 +142,8 @@ class SunSpecDriver(Driver):
                 for i, ph in enumerate(("l1", "l2", "l3")):
                     out[f"current_{ph}"] = decode(regs[2 + 2 * i:4 + 2 * i], "f32")
                     out[f"voltage_{ph}"] = decode(regs[14 + 2 * i:16 + 2 * i], "f32")
+                out["reactive_power"] = decode(regs[26:28], "f32")
+                out["power_factor"] = decode(regs[28:30], "f32")
                 out["status"] = None if len(regs) <= 46 or regs[46] == 0xFFFF else regs[46]
 
         if 120 in self.models:
@@ -176,6 +180,7 @@ class SunSpecDriver(Driver):
             if meter in METER_INT:
                 w = _scaled(regs, 16, 20)
                 out["frequency"] = _scaled(regs, 14, 15)
+                q, pf = _scaled(regs, 26, 30), _scaled(regs, 31, 35)
                 for i, ph in enumerate(("l1", "l2", "l3")):
                     out[f"current_{ph}"] = _scaled(regs, 1 + i, 4)
                     out[f"voltage_{ph}"] = _scaled(regs, 6 + i, 13)
@@ -188,6 +193,7 @@ class SunSpecDriver(Driver):
                 # ... TotWhExp(58) ... TotWhImp(66), jeweils float32
                 w = decode(regs[26:28], "f32")
                 out["frequency"] = decode(regs[24:26], "f32")
+                q, pf = decode(regs[42:44], "f32"), decode(regs[50:52], "f32")
                 for i, ph in enumerate(("l1", "l2", "l3")):
                     out[f"current_{ph}"] = decode(regs[2 + 2 * i:4 + 2 * i], "f32")
                     out[f"voltage_{ph}"] = decode(regs[10 + 2 * i:12 + 2 * i], "f32")
@@ -195,6 +201,8 @@ class SunSpecDriver(Driver):
                 if len(regs) >= 68:
                     out["energy_export_wh"] = decode(regs[58:60], "f32")
                     out["energy_import_wh"] = decode(regs[66:68], "f32")
+            if not inv:                              # Wechselrichter mit eigenem Zähler: dessen Werte gehen vor
+                out["reactive_power"], out["power_factor"] = q, pf
             # SunSpec-Zähler: + = Bezug (Zähler am Einspeisepunkt). Sonst Vorzeichen umkehren.
             out["power"] = w
             out["grid_power"] = w

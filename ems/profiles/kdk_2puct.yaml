@@ -20,7 +20,11 @@ points:
   p3: {addr: 0x5018, type: f32, scale: 1000}
   e_imp: {addr: 0x600C, type: f32, scale: 1000}
   e_exp: {addr: 0x6018, type: f32, scale: 1000}
+  q_var: {addr: 0x501A, type: f32, scale: 1000, optional: true}
+  cos_phi: {addr: 0x502A, type: f32, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   power: p
   power_l1: p1
   power_l2: p2

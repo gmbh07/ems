@@ -80,7 +80,7 @@ const METRIC = {
   battery_soc: "Ladezustand", rated_power: "Nennleistung", temperature: "Temperatur", energy_total_wh: "Zählerstand",
   energy_import_wh: "Zählerstand Bezug", energy_export_wh: "Zählerstand Einspeisung", current_l1: "Strom L1", current_l2: "Strom L2",
   current_l3: "Strom L3", voltage_l1: "Spannung L1", voltage_l2: "Spannung L2", voltage_l3: "Spannung L3", power_l1: "Leistung L1",
-  power_l2: "Leistung L2", power_l3: "Leistung L3", current_max: "Strom höchste Phase", power_factor: "Leistungsfaktor", reactive_power: "Blindleistung", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
+  power_l2: "Leistung L2", power_l3: "Leistung L3", current_max: "Strom höchste Phase", power_factor: "Leistungsfaktor (cos φ)", reactive_power: "Blindleistung", frequency: "Frequenz", status: "Status", enabled: "Freigegeben", phases: "Phasen",
   max_current: "Ladestrom", session_energy_wh: "Ladung (Sitzung)", max_charge_w: "max. Ladeleistung", max_discharge_w: "max. Entladeleistung",
   battery_voltage: "Speicher Spannung", battery_current: "Speicher Strom", battery_temperature: "Speicher Temperatur", battery_soh: "Speicher Gesundheit (SOH)",
   battery_capacity_wh: "Speicher Kapazität", battery_charge_wh: "Speicher geladen gesamt", battery_discharge_wh: "Speicher entladen gesamt",
@@ -97,6 +97,7 @@ const fmtMetric = (k, v, unit, kind) => {
   if (typeof v !== "number") return String(v);
   if (k === "status" && kind === "wallbox") return WB_STATUS[v] ?? String(v);
   if (k === "enabled") return v ? "ja" : "nein";
+  if (k === "power_factor") return v.toLocaleString("de-AT", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
   const u = unit ?? UNIT[k] ?? (k.startsWith("current") ? "A" : k.startsWith("voltage") ? "V" : k.includes("wh") ? "Wh" : k.includes("power") || k === "power" ? "W" : "");
   if (u === "Wh") return kWh(v);
   if (u === "W") return W(v);
@@ -5885,10 +5886,10 @@ function findStrings(rows) {
 }
 
 const VALUE_KEYS = {
-  inverter: ["pv_power", "ac_power", "energy_total_wh", "temperature", "rated_power", "frequency"],
+  inverter: ["pv_power", "ac_power", "energy_total_wh", "temperature", "rated_power", "frequency", "reactive_power", "power_factor"],
   hybrid: ["pv_power", "ac_power", "battery_power", "battery_soc", "grid_power", "energy_total_wh", "temperature", "battery_voltage", "battery_temperature"],
   ems: ["pv_power", "ac_power", "grid_power", "battery_power", "battery_soc"],
-  meter: ["power", "energy_import_wh", "energy_export_wh", "voltage_l1", "voltage_l2", "voltage_l3", "current_l1", "current_l2", "current_l3", "power_l1", "power_l2", "power_l3", "frequency"],
+  meter: ["power", "energy_import_wh", "energy_export_wh", "voltage_l1", "voltage_l2", "voltage_l3", "current_l1", "current_l2", "current_l3", "power_l1", "power_l2", "power_l3", "frequency", "reactive_power", "power_factor"],
   wallbox: ["power", "status", "enabled", "phases", "max_current", "session_energy_wh", "energy_total_wh"],
   heater: ["power", "temperature", "energy_total_wh"],
   switch: ["power", "enabled"],
@@ -5900,7 +5901,7 @@ const ALL_VALUE_KEYS = ["pv_power", "ac_power", "grid_power", "power", "battery_
   "battery_voltage", "battery_current", "battery_temperature", "battery_soh", "battery_capacity_wh", "battery_charge_wh", "battery_discharge_wh", "battery_cell_v_min", "battery_cell_v_max"];
 const VALUE_HINT = { pv_power: "W, ≥ 0", ac_power: "W, + = Abgabe ins Hausnetz", grid_power: "W, + = Bezug, − = Einspeisung", power: "W (Zähler: + = Bezug)",
   battery_power: "W, + = Laden, − = Entladen", battery_soc: "%", energy_total_wh: "Wh", energy_import_wh: "Wh", energy_export_wh: "Wh", session_energy_wh: "Wh",
-  status: "0 kein Fahrzeug, 1 verbunden, 2 lädt, 3 Fehler", temperature: "°C", frequency: "Hz", max_current: "A" };
+  status: "0 kein Fahrzeug, 1 verbunden, 2 lädt, 3 Fehler", temperature: "°C", frequency: "Hz", max_current: "A", reactive_power: "var", power_factor: "0…1" };
 const UNIT_GUESS = { power: "W", energy: "Wh", voltage: "V", current: "A", frequency: "Hz", temperature: "°C", soc: "%" };
 const emptyProfile = () => ({ id: null, name: "", vendor: "", kind: "meter", unit_id: 1, port: 502, word_order: "big", points: [], values: {} });
 

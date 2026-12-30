@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -71,6 +72,30 @@ class _Setpoint:
         if self.params is None:
             return None
         return next((self.params[k] for k in ("watts", "amps", "on") if k in self.params), None)
+
+
+def power_factor(kind: str, v: dict) -> float | None:
+    """Leistungsfaktor 0…1 (die Richtung zeigt das Vorzeichen der Blindleistung). Aus Wirk- und Blindleistung; sonst
+    der Wert des Geräts (manche melden Prozent); bei Zählern zuletzt aus Spannung und Strom je Phase."""
+    p = next((v[k] for k in {"meter": ("power",), "ems": ("grid_power",)}.get(kind, ("ac_power", "power"))
+              if v.get(k) is not None), None)
+    if p is None and kind == "inverter":
+        p = v.get("pv_power")
+    q, pf = v.get("reactive_power"), v.get("power_factor")
+    if p is not None and q is not None:
+        s = math.hypot(p, q)
+        return abs(p) / s if s >= 1 else None
+    if pf is not None:
+        pf = abs(pf)
+        pf = pf / 100 if pf > 1.01 else min(1.0, pf)
+        return pf if pf <= 1 else None
+    if kind == "meter" and p is not None:
+        ph = [(v.get(f"voltage_l{i}"), v.get(f"current_l{i}"), v.get(f"power_l{i}")) for i in (1, 2, 3)]
+        ph = [x for x in ph if x[0] is not None and x[1] is not None]
+        s = sum(abs(u * i) for u, i, _ in ph)
+        if s >= 50 and (len(ph) == 1 or all(x[2] is not None for x in ph)):
+            return min(1.0, (sum(abs(x[2]) for x in ph) if len(ph) > 1 else abs(p)) / s)
+    return None
 
 
 @dataclass
@@ -295,6 +320,11 @@ class Device:
                 if self.kind == "meter":
                     vals["energy_import_wh"], vals["energy_export_wh"] = (
                         vals.get("energy_export_wh"), vals.get("energy_import_wh"))
+                if self.kind in ("meter", "ems") and vals.get("reactive_power") is not None:
+                    vals["reactive_power"] = -vals["reactive_power"]
+            pf = power_factor(self.kind, vals)
+            if pf is not None or "power_factor" in vals:
+                vals = {**vals, "power_factor": pf}
             self._check_plausible(vals)
             self.state.values = vals
             if not self.state.online:

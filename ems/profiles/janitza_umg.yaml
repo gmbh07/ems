@@ -21,7 +21,9 @@ points:
   f:  {addr: 19050, type: f32}
   e_import: {addr: 19068, type: f32}
   e_export: {addr: 19076, type: f32}
+  q_var: {addr: 19042, type: f32, optional: true}
 values:
+  reactive_power: q_var
   power: p
   grid_power: p
   voltage_l1: u1

@@ -23,6 +23,7 @@ def gen24_banks():
     put(hr, m113 + 0, f32(14.5) + f32(4.8) + f32(4.9) + f32(4.8))        # A, AphA-C
     put(hr, m113 + 14, f32(231.0) + f32(230.5) + f32(232.1))              # PhVphA-C
     put(hr, m113 + 20, f32(3350.0) + f32(50.01))                          # W, Hz
+    put(hr, m113 + 26, f32(-1100.0) + f32(95.0))                          # VAr, PF (Prozent)
     put(hr, m113 + 30, f32(1_234_567.0))                                  # WH
     put(hr, m113 + 36, f32(5200.0) + f32(float("nan")))                   # DCW, TmpCab (Gen24: NaN)
     put(hr, m113 + 46, [4])                                               # St = MPPT
@@ -60,6 +61,8 @@ def gen24_banks():
     put(hr, m213 + 2, f32(-3.1) + f32(-2.9) + f32(-3.0))                  # AphA-C
     put(hr, m213 + 10, f32(230.0) + f32(231.0) + f32(229.0))              # PhVphA-C
     put(hr, m213 + 24, f32(50.0) + f32(-2100.0) + f32(-700.0) + f32(-650.0) + f32(-750.0))  # Hz, W, WphA-C
+    put(hr, m213 + 42, f32(700.0))                                        # VAR
+    put(hr, m213 + 50, f32(-0.95))                                        # PF
     put(hr, m213 + 58, f32(5_000_000.0))                                  # TotWhExp
     put(hr, m213 + 66, f32(3_000_000.0))                                  # TotWhImp
     put(hr, a, [0xFFFF, 0])
@@ -101,6 +104,7 @@ async def test_gen24_float_inverter_and_meter(gen24):
         assert v["energy_total_wh"] == pytest.approx(1_234_567)
         assert v["frequency"] == pytest.approx(50.01, abs=1e-3)
         assert v["voltage_l2"] == pytest.approx(230.5) and v["current_l1"] == pytest.approx(4.8)
+        assert v["reactive_power"] == pytest.approx(-1100) and v["power_factor"] == pytest.approx(95)
         assert v["temperature"] is None                          # NaN wird ignoriert
 
         await d.control("pv_limit", {"watts": 6000, "rated": 10000})
@@ -117,6 +121,7 @@ async def test_gen24_float_inverter_and_meter(gen24):
         assert m.kind == "meter"
         mv = await m.read()
         assert mv["power"] == pytest.approx(-2100)               # Einspeisung
+        assert mv["reactive_power"] == pytest.approx(700) and mv["power_factor"] == pytest.approx(-0.95)
         assert mv["power_l3"] == pytest.approx(-750) and mv["voltage_l1"] == pytest.approx(230)
         assert mv["energy_import_wh"] == pytest.approx(3_000_000)
         assert mv["energy_export_wh"] == pytest.approx(5_000_000)

@@ -36,7 +36,11 @@ points:
   bat_v: {addr: 37763, type: u16, scale: 0.1, optional: true}
   bat_i: {addr: 37764, type: i16, scale: 0.1, optional: true}
   bat_temp: {addr: 37022, type: i16, scale: 0.1, optional: true}
+  q_var: {addr: 32082, type: i32, optional: true}
+  cos_phi: {addr: 32084, type: i16, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   grid_power: (h37113_i32n) * -1
   energy_import_wh: ((h37121_i32n) * 0.01) * 1000
   energy_export_wh: ((h37119_i32n) * 0.01) * 1000

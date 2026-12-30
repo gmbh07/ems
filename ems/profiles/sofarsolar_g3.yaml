@@ -23,7 +23,11 @@ points:
   h1670_u32: {addr: 1670, type: u32, nan_check: false}
   h1542_i16: {addr: 1542, type: i16, nan_check: false}
   h1544_u16: {addr: 1544, type: u16, nan_check: false}
+  p_ac_w: {addr: 1157, type: i16, scale: 10, optional: true}
+  q_var: {addr: 1158, type: i16, scale: 10, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: "abs(p_ac_w) / (p_ac_w ** 2 + q_var ** 2) ** 0.5 if p_ac_w != 0 else None"
   grid_power: (h1160_i16) * -10
   energy_import_wh: ((h1678_u32) * 0.1) * 1000
   current_l1: (h1170_u16) * 0.01

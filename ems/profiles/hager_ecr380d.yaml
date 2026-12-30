@@ -20,7 +20,9 @@ points:
   p3: {addr: 0xB01D, type: i32, scale: 10}
   e_imp: {addr: 0xB060, type: u32, scale: 1000}
   e_exp: {addr: 0xB064, type: u32, scale: 1000}
+  q_var: {addr: 0xB013, type: i32, scale: 10, optional: true}
 values:
+  reactive_power: q_var
   power: p
   power_l1: p1
   power_l2: p2

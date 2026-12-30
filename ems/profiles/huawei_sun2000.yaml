@@ -28,7 +28,11 @@ points:
   bat_temp: {addr: 37022, type: i16, scale: 0.1, optional: true}
   bat_e_chg: {addr: 37780, type: u32, scale: 10, optional: true}
   bat_e_dis: {addr: 37782, type: u32, scale: 10, optional: true}
+  q_var: {addr: 32082, type: i32, optional: true}
+  cos_phi: {addr: 32084, type: i16, scale: 0.001, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   rated_power: pmax
   pv_power: input_power
   ac_power: active_power

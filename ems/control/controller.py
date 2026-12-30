@@ -449,7 +449,8 @@ class Controller:
         meters = [d for d in online if d.cfg.grid_meter and d.meter_power is not None]
         configured_meters = [d for d in self.flow_devices if d.cfg.grid_meter]
         grid = sum(d.meter_power for d in meters) if meters and len(meters) == len(configured_meters) else None
-        qs = [d.v("reactive_power") for d in meters]
+        # Hybridwechselrichter als Netzzähler: dort ist es die Blindleistung des Geräts, nicht die am Netzanschluss
+        qs = [d.v("reactive_power") if d.kind in ("meter", "ems") else None for d in meters]
         grid_q = sum(qs) if grid is not None and qs and all(q is not None for q in qs) else None
         gens = [d for d in online if d.kind in ("inverter", "hybrid", "ems") and d.flow_pv]   # ems: Fremd-EMS
         # Werte ohne passendes Gerät bleiben None (keine Nullreihen in Anzeige und Aufzeichnung)

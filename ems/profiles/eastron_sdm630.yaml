@@ -12,5 +12,9 @@ points:
   total_power:  {addr: 52, type: f32, fc: input}    # W, + = Bezug
   import_kwh:   {addr: 72, type: f32, fc: input}
   export_kwh:   {addr: 74, type: f32, fc: input}
+  q_var: {addr: 60, type: f32, fc: input, optional: true}
+  cos_phi: {addr: 62, type: f32, fc: input, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: cos_phi
   grid_power: total_power

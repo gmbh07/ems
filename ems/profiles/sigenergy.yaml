@@ -47,7 +47,9 @@ points:
   cell_v_min:    {addr: 30623, type: u16, fc: input, scale: 0.001, unit: 1, optional: true}
   grid_freq:     {addr: 31002, type: u16, fc: input, scale: 0.01, unit: 1, optional: true}
   pcs_temp:      {addr: 31003, type: i16, fc: input, scale: 0.1, unit: 1, optional: true}
+  q_var: {addr: 30033, type: i32, fc: input, optional: true}
 values:
+  reactive_power: q_var
   rated_power: max_active
   pv_power: pv_p
   ac_power: plant_p

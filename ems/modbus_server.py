@@ -294,7 +294,8 @@ class ModbusRelay:
                 meta = (getattr(d.driver, "point_meta", {}) or {}).get(k, {})
                 label = self._value_label(d, k)[0]
                 unit = (sc.unit if sc and sc.unit else None) or (base[1] if base else None) or meta.get("unit") or ""
-                add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", unit or "")
+                fine = ("int16", 1000) if k == "power_factor" else (None, None)      # 0…1: drei Nachkommastellen
+                add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", unit or "", *fine)
             if d.kind in ("inverter", "hybrid", "ems", "meter", "wallbox", "heater", "switch", "heatpump"):
                 for k, label in DEVICE_ENERGY.items():
                     if (k in ("charge", "discharge") and "battery_power" not in d.state.values) or \

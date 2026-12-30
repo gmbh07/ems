@@ -24,7 +24,9 @@ points:
   bat_i: {addr: 30843, type: i32, scale: -0.001, optional: true}
   bat_temp: {addr: 30849, type: i32, scale: 0.1, optional: true}
   bat_v: {addr: 30851, type: u32, scale: 0.01, optional: true}
+  q_var: {addr: 30805, type: i32, optional: true}
 values:
+  reactive_power: q_var
   rated_power: wmax
   pv_power: "nz(dc_power_a) + nz(dc_power_b)"
   ac_power: ac_power

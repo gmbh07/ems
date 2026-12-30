@@ -34,7 +34,11 @@ points:
   bat_e_dis_t: {addr: 35209, type: u32, scale: 100, optional: true}
   bms_temp: {addr: 37003, type: u16, scale: 0.1, optional: true}
   bms_soh: {addr: 37008, type: u16, optional: true}
+  q_var: {addr: 35142, type: i16, optional: true}
+  p_ac_w: {addr: 35138, type: i16, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: "abs(p_ac_w) / (p_ac_w ** 2 + q_var ** 2) ** 0.5 if p_ac_w != 0 else None"
   grid_power: (h36025_i32) * -1
   energy_import_wh: ((h36017_f32) * 0.001) * 1000
   current_l1: (h36055_u16n) * 0.1

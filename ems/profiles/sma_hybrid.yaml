@@ -28,7 +28,11 @@ points:
   h30845_u32n: {addr: 30845, type: u32, nan_check: true}
   # Speicherdetails (optional: fehlen sie am Gerät, bleibt das Gerät trotzdem online)
   bat_temp: {addr: 30849, type: i32, scale: 0.1, optional: true}
+  p_ac_w: {addr: 30775, type: i32, optional: true}
+  q_var: {addr: 30805, type: i32, optional: true}
 values:
+  reactive_power: q_var
+  power_factor: "abs(p_ac_w) / (p_ac_w ** 2 + q_var ** 2) ** 0.5 if p_ac_w != 0 else None"
   grid_power: (i30865_i32n + (i30867_i32n) * -1)
   energy_import_wh: ((h30581_i32n) * 0.001) * 1000
   current_l1: (i31435_i32n) * 0.001

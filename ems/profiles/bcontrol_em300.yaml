@@ -24,7 +24,10 @@ points:
   u3:     {addr: 142, type: u32, scale: 0.001}
   e_imp:  {addr: 512, type: u64, scale: 0.1}
   e_exp:  {addr: 516, type: u64, scale: 0.1}
+  q_pos: {addr: 4, type: u32, scale: 0.1, optional: true}
+  q_neg: {addr: 6, type: u32, scale: 0.1, optional: true}
 values:
+  reactive_power: "q_pos - q_neg"
   power: "p_pos - p_neg"
   power_l1: "p1_pos - p1_neg"
   power_l2: "p2_pos - p2_neg"

@@ -210,6 +210,10 @@ Monitoring“. Sonst zählt die Erzeugung doppelt. Das EMS weist auf eine mögli
 | Lastgrenze Leistung / Strom je Phase | leer | Lastmanagement: Verbraucher dahinter werden gedrosselt |
 | Hysterese | 300 W | Abstand, bevor wieder mehr erlaubt wird |
 
+**Blindleistung und Leistungsfaktor (cos φ)** zeigt das EMS bei jedem Zähler und Wechselrichter, der sie liefert. Bei
+Solinteg und Shelly 3EM wird der Leistungsfaktor aus Spannung, Strom und Leistung berechnet, eine Blindleistung gibt es dort
+nicht. Misst der Netzzähler Blindleistung, verwendet die Einspeisegrenze in kVA diesen Wert.
+
 **Wallbox**
 
 | Einstellung | Standard | Wirkung |

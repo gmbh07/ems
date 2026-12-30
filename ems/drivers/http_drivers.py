@@ -129,7 +129,7 @@ class ShellySwitch(ShellyBase):
             d = await self.get("/rpc/Switch.GetStatus", id=self.channel)
             out = {"enabled": 1 if d.get("output") else 0, "power": d.get("apower"),
                    "energy_total_wh": (d.get("aenergy") or {}).get("total"),
-                   "temperature": (d.get("temperature") or {}).get("tC")}
+                   "temperature": (d.get("temperature") or {}).get("tC"), "power_factor": d.get("pf")}
         else:
             d = await self.get("/status")
             relay = (d.get("relays") or [{}])[self.channel]
@@ -209,6 +209,9 @@ class ShellyEM(ShellyBase):
                 out[f"power_{ph}"] = d.get(f"{key}_act_power")
                 out[f"current_{ph}"] = d.get(f"{key}_current")
                 out[f"voltage_{ph}"] = d.get(f"{key}_voltage")
+            p, s = out["power"], d.get("total_aprt_power")
+            if p is not None and s:
+                out["power_factor"] = min(1.0, abs(p) / s)
             try:
                 e = await self.get("/rpc/EMData.GetStatus", id=0)
                 out["energy_import_wh"] = e.get("total_act")
@@ -457,6 +460,9 @@ class ShrdzmMeter(HttpDriver):
         pf = obis_float(d, "13.7.0")
         if pf is not None:
             out["power_factor"] = pf / 100.0 if pf > 1.0 else pf
+        q_imp, q_exp = obis_float(d, "3.7.0"), obis_float(d, "4.7.0")
+        if q_imp is not None or q_exp is not None:
+            out["reactive_power"] = (q_imp or 0.0) - (q_exp or 0.0)
         self.last = dict(out)
         return out
 
