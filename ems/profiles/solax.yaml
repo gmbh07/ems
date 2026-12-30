@@ -38,11 +38,11 @@ points:
   f_netz: {addr: 200, type: u16, fc: input, scale: 0.01, optional: true}
 values:
   # Netzwerte (Blindleistung, cos φ in %) erst ab G4, erkennbar an der Netzfrequenz in Register 200; ab Protokoll 100 32 Bit. Sonst berechnet
-  reactive_power: "(q_neu if proto >= 100 else q_alt) if f_netz > 45 and f_netz < 65 else None"
+  reactive_power: "(q_neu if proto >= 100 else q_alt) if nz(f_netz) > 45 and nz(f_netz) < 65 else None"
   power_factor: >-
-    cos_netz if f_netz > 45 and f_netz < 65 and nz(cos_netz) != 0
+    cos_netz if nz(f_netz) > 45 and nz(f_netz) < 65 and nz(cos_netz) != 0
     else (min(1, abs(p_ac1 + p_ac2 + p_ac3) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)))
-    if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and (p_ac1 + p_ac2 + p_ac3) != 0 else None) if u_ac2 > 100 and u_ac3 > 100
+    if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and (p_ac1 + p_ac2 + p_ac3) != 0 else None) if nz(u_ac2) > 100 and nz(u_ac3) > 100
     else min(1, abs(p_ac_w) / abs(u_ac * i_ac)) if abs(u_ac * i_ac) > 200 and p_ac_w != 0 else None
   grid_power: (i70_i32s) * -1
   current_l1: (i206_i16) * 0.1

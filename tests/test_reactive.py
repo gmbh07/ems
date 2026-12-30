@@ -126,12 +126,15 @@ async def test_solax_generations():
     g3 = regs16(r106=2300, r110=2300, r114=2300, r107=50, r111=50, r115=50, r108=1035, r112=1035, r116=1035, r192=777, r196=55)
     v = await read("solax", g3)                                                    # G3: Register 192 ff. haben andere Bedeutung
     assert v["reactive_power"] is None and v["power_factor"] == pytest.approx(0.9)
+    v = await read("solax", g3, missing=(130, *range(192, 212)))                    # G3 lehnt den Bereich ganz ab
+    assert v["reactive_power"] is None and v["power_factor"] == pytest.approx(0.9)
     v = await read("solax", {**g3, 200: 5001, 130: 26, 192: 0x10000 - 640, 196: 95})
     assert v["reactive_power"] == -640 and power_factor("hybrid", v) == pytest.approx(0.95)
     v = await read("solax", {**g3, 200: 5001, 130: 101, **i32(210, 70000, little=True), 196: 95})
     assert v["reactive_power"] == 70000
-    v = await read("solax", regs16(r0=2300, r1=100, r2=2070))                      # X1 einphasig
-    assert v["power_factor"] == pytest.approx(0.9)
+    x1 = regs16(r0=2300, r1=100, r2=2070)                                          # X1 einphasig
+    for gone in ((), range(106, 118)):
+        assert (await read("solax", x1, missing=gone))["power_factor"] == pytest.approx(0.9)
 
 
 def test_grid_reactive_power_only_from_meters():
