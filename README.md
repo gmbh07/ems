@@ -187,9 +187,11 @@ beim Gerät unter Sensoren eingeschaltet ist. Das EMS liest sie nur und verstell
 
 * **Vom Gerät gelesen:** SunSpec-Wechselrichter und -Zähler (Fronius u. a.), Siemens PAC2200, Janitza, Eastron, CHINT, Carlo
   Gavazzi, Hager, Phoenix Contact, KDK, TQ/B-control, SHRDZM, smart1, Huawei, SMA, Sungrow, GoodWe ET, Sofar G3, Solis Hybrid,
-  Sigenergy. Kennt ein Gerät die Register nicht, bleiben die Felder leer, alles andere läuft weiter.
-* **Nur Leistungsfaktor, aus Wirk- und Scheinleistung berechnet:** Solinteg, Shelly 3EM und Zähler, die Spannung, Strom und
-  Leistung je Phase liefern. Die Richtung (induktiv/kapazitiv) ist daraus nicht erkennbar.
+  Sigenergy, Fox ESS H3 Smart/Pro und Avocado, Growatt TL-X(H), Deye String, SolaX Hybrid ab G4. Kennt ein Gerät die
+  Register nicht, bleiben die Felder leer, alles andere läuft weiter.
+* **Nur Leistungsfaktor, aus Wirk- und Scheinleistung berechnet:** Solinteg, Fox ESS H1/H3, Growatt Hybrid (SPH),
+  Deye Hybrid, Speicher- und Mikrowechselrichter, SolaX G3, X3-MIC G2 und Hybrid G2, Shelly 3EM und
+  Zähler, die Spannung, Strom und Leistung je Phase liefern. Die Richtung (induktiv/kapazitiv) ist daraus nicht erkennbar.
 * Der Leistungsfaktor ist immer 0…1; die Richtung zeigt das Vorzeichen der Blindleistung, wie es das Gerät meldet. Bei
   sehr kleiner Leistung ist er wenig aussagekräftig.
 * Misst der **Netzzähler** Blindleistung, rechnet die Einspeisegrenze in kVA damit statt mit dem angenommenen cos φ.

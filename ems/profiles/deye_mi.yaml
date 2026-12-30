@@ -9,7 +9,11 @@ defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
 points:
   h86_u32s: {addr: 86, type: u32, word_order: little, nan_check: false}
   h63_u32s: {addr: 63, type: u32, word_order: little, nan_check: false}
+  u_ac1: {addr: 73, type: u16, scale: 0.1, optional: true}
+  i_ac1: {addr: 76, type: i16, scale: 0.1, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, h86_u32s * 0.1 / (abs(u_ac1 * i_ac1))) if (abs(u_ac1 * i_ac1)) > 200 and h86_u32s != 0 else None"
   pv_power: (h86_u32s) * 0.1
   energy_total_wh: ((h63_u32s) * 0.1) * 1000
 also:

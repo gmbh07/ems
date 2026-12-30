@@ -23,7 +23,15 @@ points:
   bat_i: {addr: 591, type: i16, scale: -0.01}
   bat_e_chg: {addr: 516, type: u32, word_order: little, scale: 100, optional: true}
   bat_e_dis: {addr: 518, type: u32, word_order: little, scale: 100, optional: true}
+  u_ac1: {addr: 627, type: u16, scale: 0.1, optional: true}
+  u_ac2: {addr: 628, type: u16, scale: 0.1, optional: true}
+  u_ac3: {addr: 629, type: u16, scale: 0.1, optional: true}
+  i_ac1: {addr: 630, type: i16, scale: 0.01, optional: true}
+  i_ac2: {addr: 631, type: i16, scale: 0.01, optional: true}
+  i_ac3: {addr: 632, type: i16, scale: 0.01, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs(inv_total) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3))) if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and inv_total != 0 else None"
   pv_power: "pv1 + pv2 + nz(pv3) + nz(pv4)"
   ac_power: inv_total
   grid_power: grid_total

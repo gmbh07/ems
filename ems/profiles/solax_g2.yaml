@@ -11,7 +11,15 @@ points:
   i1087_u32s: {addr: 1087, type: u32, fc: input, word_order: little, nan_check: false}
   i1038_u16: {addr: 1038, type: u16, fc: input, nan_check: false}
   i1059_u32s: {addr: 1059, type: u32, fc: input, word_order: little, nan_check: false}
+  u_ac1: {addr: 0x404, type: u16, fc: input, scale: 0.1, optional: true}
+  u_ac2: {addr: 1029, type: u16, fc: input, scale: 0.1, optional: true}
+  u_ac3: {addr: 1030, type: u16, fc: input, scale: 0.1, optional: true}
+  i_ac1: {addr: 1034, type: u16, fc: input, scale: 0.1, optional: true}
+  i_ac2: {addr: 1035, type: u16, fc: input, scale: 0.1, optional: true}
+  i_ac3: {addr: 1036, type: u16, fc: input, scale: 0.1, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs(i1038_u16) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3))) if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and i1038_u16 != 0 else None"
   grid_power: (i1083_i32s) * -1
   energy_import_wh: ((i1087_u32s) * 0.01) * 1000
   pv_power: i1038_u16

@@ -16,7 +16,16 @@ points:
   i148_u32s: {addr: 148, type: u32, fc: input, word_order: little, nan_check: false}
   i22_i16: {addr: 22, type: i16, fc: input, nan_check: false}
   i28_u16: {addr: 28, type: u16, fc: input, nan_check: false}
+  u_ac1: {addr: 106, type: u16, fc: input, scale: 0.1, optional: true}
+  u_ac2: {addr: 110, type: u16, fc: input, scale: 0.1, optional: true}
+  u_ac3: {addr: 114, type: u16, fc: input, scale: 0.1, optional: true}
+  i_ac1: {addr: 107, type: i16, fc: input, scale: 0.1, optional: true}
+  i_ac2: {addr: 111, type: i16, fc: input, scale: 0.1, optional: true}
+  i_ac3: {addr: 115, type: i16, fc: input, scale: 0.1, optional: true}
+  p_ac_w: {addr: 2, type: i16, fc: input, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs(p_ac_w) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3))) if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and p_ac_w != 0 else None"
   grid_power: (i192_i32s) * -1
   power_l1: (i130_i32s) * -1
   power_l2: (i132_i32s) * -1

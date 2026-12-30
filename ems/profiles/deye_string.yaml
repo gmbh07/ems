@@ -9,7 +9,9 @@ defaults: {unit_id: 1, port: 502, word_order: big, request_delay_ms: 20}
 points:
   h86_u32s: {addr: 86, type: u32, word_order: little, nan_check: false}
   h63_u32s: {addr: 63, type: u32, word_order: little, nan_check: false}
+  q_var: {addr: 88, type: i32, word_order: little, scale: 0.1, optional: true}
 values:
+  reactive_power: "q_var"
   pv_power: (h86_u32s) * 0.1
   energy_total_wh: ((h63_u32s) * 0.1) * 1000
 also:

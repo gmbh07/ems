@@ -19,7 +19,15 @@ points:
   i3180_u32: {addr: 3180, type: u32, fc: input, nan_check: false}
   i3171_u16: {addr: 3171, type: u16, fc: input, nan_check: false}
   i3127_u32: {addr: 3127, type: u32, fc: input, nan_check: false}
+  q_raw: {addr: 3021, type: i32, fc: input, scale: 0.1, optional: true}
+  p_ac_w: {addr: 3023, type: i32, fc: input, scale: 0.1, optional: true}
+  s_ac1: {addr: 3028, type: u32, fc: input, scale: 0.1, optional: true}
+  s_ac2: {addr: 3032, type: u32, fc: input, scale: 0.1, optional: true}
+  s_ac3: {addr: 3036, type: u32, fc: input, scale: 0.1, optional: true}
 values:
+  # Genau 0 var heißt: das Gerät füllt das Register nicht; dann zählt nur die Scheinleistung
+  reactive_power: "(q_raw if q_raw != 0 else None)"
+  power_factor: "(abs(p_ac_w) / (p_ac_w ** 2 + q_raw ** 2) ** 0.5 if q_raw != 0 else min(1, abs(p_ac_w) / (s_ac1 + s_ac2 + s_ac3))) if (s_ac1 + s_ac2 + s_ac3) > 200 and p_ac_w != 0 else None"
   grid_power: ((i3041_u32) * 0.1 + (i3043_u32) * -0.1)
   energy_import_wh: ((i3069_u32) * 0.1) * 1000
   pv_power: ((i3005_u32) * 0.1 + (i3009_u32) * 0.1 + (i3013_u32) * 0.1 + (i3017_u32) * 0.1)

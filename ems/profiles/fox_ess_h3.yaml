@@ -15,7 +15,18 @@ points:
   h31005_i16: {addr: 31005, type: i16, nan_check: false}
   h31036_i16: {addr: 31036, type: i16, nan_check: false}
   h31038_i16: {addr: 31038, type: i16, nan_check: false}
+  u_ac1: {addr: 31006, type: u16, scale: 0.1, optional: true}
+  u_ac2: {addr: 31007, type: u16, scale: 0.1, optional: true}
+  u_ac3: {addr: 31008, type: u16, scale: 0.1, optional: true}
+  i_ac1: {addr: 31009, type: i16, scale: 0.1, optional: true}
+  i_ac2: {addr: 31010, type: i16, scale: 0.1, optional: true}
+  i_ac3: {addr: 31011, type: i16, scale: 0.1, optional: true}
+  p_ac1: {addr: 31012, type: i16, optional: true}
+  p_ac2: {addr: 31013, type: i16, optional: true}
+  p_ac3: {addr: 31014, type: i16, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs((p_ac1 + p_ac2 + p_ac3)) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3))) if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and (p_ac1 + p_ac2 + p_ac3) != 0 else None"
   grid_power: ((h31026_i16) * -1 + (h31027_i16) * -1 + (h31028_i16) * -1)
   energy_import_wh: ((h32012_u32) * 0.1) * 1000
   pv_power: (h31002_i16 + h31005_i16)

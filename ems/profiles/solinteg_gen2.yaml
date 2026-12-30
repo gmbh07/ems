@@ -27,7 +27,16 @@ points:
   bms_temp: {addr: 43003, type: u16, scale: 0.1, optional: true}
   cell_v_max: {addr: 43013, type: u16, scale: 0.001, optional: true}
   cell_v_min: {addr: 43015, type: u16, scale: 0.001, optional: true}
+  u_ac1: {addr: 11009, type: u16, scale: 0.1, optional: true}
+  u_ac2: {addr: 11011, type: u16, scale: 0.1, optional: true}
+  u_ac3: {addr: 11013, type: u16, scale: 0.1, optional: true}
+  i_ac1: {addr: 11010, type: u16, scale: 0.1, optional: true}
+  i_ac2: {addr: 11012, type: u16, scale: 0.1, optional: true}
+  i_ac3: {addr: 11014, type: u16, scale: 0.1, optional: true}
+  p_ac_w: {addr: 11016, type: i32, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs(p_ac_w) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3))) if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and p_ac_w != 0 else None"
   grid_power: (h11000_i32) * -1
   energy_import_wh: ((h41104_u32) * 0.1) * 1000
   energy_export_wh: ((h41102_u32) * 0.1) * 1000

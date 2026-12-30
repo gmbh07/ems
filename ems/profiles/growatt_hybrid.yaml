@@ -23,7 +23,13 @@ points:
   i1011_u32: {addr: 1011, type: u32, fc: input, nan_check: false}
   i1014_u16: {addr: 1014, type: u16, fc: input, nan_check: false}
   i1054_u32: {addr: 1054, type: u32, fc: input, nan_check: false}
+  p_ac_w: {addr: 35, type: i32, fc: input, scale: 0.1, optional: true}
+  s_ac1: {addr: 40, type: u32, fc: input, scale: 0.1, optional: true}
+  s_ac2: {addr: 44, type: u32, fc: input, scale: 0.1, optional: true}
+  s_ac3: {addr: 48, type: u32, fc: input, scale: 0.1, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs(p_ac_w) / (s_ac1 + s_ac2 + s_ac3)) if (s_ac1 + s_ac2 + s_ac3) > 200 and p_ac_w != 0 else None"
   grid_power: ((i1021_u32) * 0.1 + (i1029_u32) * -0.1)
   energy_import_wh: ((i1046_u32) * 0.1) * 1000
   pv_power: (i1_u32) * 0.1

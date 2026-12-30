@@ -19,7 +19,11 @@ points:
   h39289_i32: {addr: 39289, type: i32, nan_check: false}
   h39237_i32: {addr: 39237, type: i32, nan_check: false}
   h37612_i16: {addr: 37612, type: i16, nan_check: false}
+  p_ac_w: {addr: 39134, type: i32, optional: true}
+  q_var: {addr: 39136, type: i32, optional: true}
 values:
+  reactive_power: "q_var"
+  power_factor: "abs(p_ac_w) / (p_ac_w ** 2 + q_var ** 2) ** 0.5 if p_ac_w != 0 else None"
   grid_power: ((h38816_i32) * -0.1 + (h38818_i32) * -0.1 + (h38820_i32) * -0.1)
   energy_import_wh: ((h39617_u32) * 0.01) * 1000
   pv_power: (h39279_i32 + h39281_i32 + h39283_i32 + h39285_i32 + h39287_i32 + h39289_i32)

@@ -20,7 +20,14 @@ points:
   h184_u16: {addr: 184, type: u16, nan_check: false}
   h74_u32s: {addr: 74, type: u32, word_order: little, nan_check: false}
   h72_u32s: {addr: 72, type: u32, word_order: little, nan_check: false}
+  u_ac1: {addr: 154, type: u16, scale: 0.1, optional: true}
+  u_ac2: {addr: 155, type: u16, scale: 0.1, optional: true}
+  i_ac1: {addr: 164, type: i16, scale: 0.01, optional: true}
+  i_ac2: {addr: 165, type: i16, scale: 0.01, optional: true}
+  p_ac_w: {addr: 175, type: i16, optional: true}
 values:
+  # Leistungsfaktor aus Wirk- und Scheinleistung; Blindleistung misst das Gerät nicht über Modbus
+  power_factor: "min(1, abs(p_ac_w) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2))) if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2)) > 200 and p_ac_w != 0 else None"
   grid_power: h169_i16
   energy_import_wh: (((h78_u16) * 0.1 + (h80_u16) * 6553.6)) * 1000
   energy_export_wh: ((h81_u32s) * 0.1) * 1000

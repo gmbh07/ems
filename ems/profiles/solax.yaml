@@ -19,7 +19,31 @@ points:
   i148_u32s: {addr: 148, type: u32, fc: input, word_order: little, nan_check: false}
   i22_i16: {addr: 22, type: i16, fc: input, nan_check: false}
   i28_u16: {addr: 28, type: u16, fc: input, nan_check: false}
+  u_ac1: {addr: 106, type: u16, fc: input, scale: 0.1, optional: true}
+  u_ac2: {addr: 110, type: u16, fc: input, scale: 0.1, optional: true}
+  u_ac3: {addr: 114, type: u16, fc: input, scale: 0.1, optional: true}
+  i_ac1: {addr: 107, type: i16, fc: input, scale: 0.1, optional: true}
+  i_ac2: {addr: 111, type: i16, fc: input, scale: 0.1, optional: true}
+  i_ac3: {addr: 115, type: i16, fc: input, scale: 0.1, optional: true}
+  p_ac1: {addr: 108, type: i16, fc: input, optional: true}
+  p_ac2: {addr: 112, type: i16, fc: input, optional: true}
+  p_ac3: {addr: 116, type: i16, fc: input, optional: true}
+  u_ac: {addr: 0, type: u16, fc: input, scale: 0.1, optional: true}
+  i_ac: {addr: 1, type: i16, fc: input, scale: 0.1, optional: true}
+  p_ac_w: {addr: 2, type: i16, fc: input, optional: true}
+  proto: {addr: 130, type: u16, optional: true}
+  q_alt: {addr: 192, type: i16, fc: input, optional: true}
+  q_neu: {addr: 210, type: i32, fc: input, word_order: little, optional: true}
+  cos_netz: {addr: 196, type: i16, fc: input, optional: true}
+  f_netz: {addr: 200, type: u16, fc: input, scale: 0.01, optional: true}
 values:
+  # Netzwerte (Blindleistung, cos φ in %) erst ab G4, erkennbar an der Netzfrequenz in Register 200; ab Protokoll 100 32 Bit. Sonst berechnet
+  reactive_power: "(q_neu if proto >= 100 else q_alt) if f_netz > 45 and f_netz < 65 else None"
+  power_factor: >-
+    cos_netz if f_netz > 45 and f_netz < 65 and nz(cos_netz) != 0
+    else (min(1, abs(p_ac1 + p_ac2 + p_ac3) / (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)))
+    if (abs(u_ac1 * i_ac1) + abs(u_ac2 * i_ac2) + abs(u_ac3 * i_ac3)) > 200 and (p_ac1 + p_ac2 + p_ac3) != 0 else None) if u_ac2 > 100 and u_ac3 > 100
+    else min(1, abs(p_ac_w) / abs(u_ac * i_ac)) if abs(u_ac * i_ac) > 200 and p_ac_w != 0 else None
   grid_power: (i70_i32s) * -1
   current_l1: (i206_i16) * 0.1
   current_l2: (i207_i16) * 0.1
