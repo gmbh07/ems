@@ -731,6 +731,13 @@ class Controller:
         return out
 
     # ------------------------------------------------------------------ Batterie
+    def battery_idle(self) -> list[str]:
+        """Freigegebene Speicher, denen das EMS nichts vorgibt, weil die Speicher-Regelung auf „Aus“ steht."""
+        if self.cfg.battery_control.mode != "off":
+            return []
+        return [d.name for d in self.flow_devices if (d.can_control_battery or d.battery_mode_only)
+                and d.state.online and d.cfg.control.active and d.cfg.control.battery and not d.island]
+
     def _battery_mode_targets(self, block_discharge: bool = False) -> dict[str, int | None]:
         """Betriebsart für Speicher, die nur Modi kennen (1 Normal, 2 Entladen sperren,
         3 Laden aus dem Netz, 5 Entladen). None = Freigabe (Normalbetrieb des Geräts).
@@ -1192,6 +1199,7 @@ class Controller:
             "peak": self.peak_status(),
             "flow_warnings": self.flow_warnings(),
             "battery_note": self.battery_note,
+            "battery_idle": self.battery_idle(),
             "island": self.island_names if self.island else None,
             "island_shed": self.island and self.cfg.site.island_shed_loads,
             "meter_loss": {"since_s": round(time.monotonic() - self.meter_loss["since"]), "pv": self.meter_loss["pv"],

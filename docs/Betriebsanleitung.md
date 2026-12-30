@@ -71,6 +71,8 @@ Ganz oben wählt jeder Benutzer sein Bild. Die Wahl wird gespeichert und gilt au
 - Die Betriebsart von Wallbox, Heizstab, Wärmepumpe und Schalter steht direkt beim Bild zum Umschalten.
 - Mehrere gleiche Geräte fasst das Haus zusammen. Der Energiestrom zeigt bis zu sechs regelbare Geräte einzeln, darüber Gruppen.
 - Ein Klick auf einen Bereich zeigt die Geräte dahinter und ihre Messwerte.
+- **Steht das Bild still**, sind auf diesem Gerät die Animationen ausgeschaltet (unter Windows: „Animationseffekte“, oft auch bei
+  Remotedesktop). Die Werte laufen trotzdem weiter. Über dem Bild steht dann der Knopf **Animation einschalten**. Er gilt nur für diesen Browser.
 - Die Balken darunter zeigen, wie nah die Anlage an ihren Grenzen ist. Rot heißt: Grenze überschritten.
 - Im Tagesbild steht über der Linie die Erzeugung (gelb, blass die Prognose), darunter der Verbrauch (blau), beide im selben Maßstab.
   Mit Maus oder Finger lassen sich die Werte zu jeder Uhrzeit ablesen.
@@ -329,6 +331,9 @@ Min+PV, Ein) kommen immer zuerst. Wallboxen mit gleicher Priorität teilen sich 
 | **Einspeisebegrenzung** | hält die Einspeisegrenze am Netzanschluss ein, Eigenverbrauch bleibt möglich |
 | **Feste Grenze** | Gesamtgrenze für alle steuerbaren Wechselrichter |
 | **Externe Vorgabe** | Wert kommt über REST, MQTT oder Modbus |
+
+Es braucht beides: die Freigabe beim Gerät **und** eine Betriebsart. Ist ein Speicher freigegeben, die Betriebsart aber „Aus“, warnen
+die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerät den Haken „EMS darf den Speicher steuern“ entfernen.
 
 | Einstellung | Standard | Wirkung |
 |---|---|---|

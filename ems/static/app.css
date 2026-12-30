@@ -473,6 +473,7 @@ button.hl:hover, .hl.sel { background: rgba(255, 255, 255, .13); } .hl:disabled 
 .sb { position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 4px 16px; border: 0; background: var(--surface-2); color: var(--text-2); text-align: left; line-height: 1.2; overflow: hidden; transition: height .8s, top .8s; opacity: 1 !important; }
 .sb span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sb b { font-weight: 600; font-size: 1.1rem; white-space: nowrap; } .sb.on b { font-size: 1.4rem; font-variant-numeric: tabular-nums; } .sb small { font-size: .9rem; font-weight: 500; }
 .sb.sel { outline: 3px solid var(--text); outline-offset: -3px; }
+.motion-off { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 10px; font-size: .95rem; }
 .pic-note { display: flex; flex-wrap: wrap; gap: 0 22px; margin: 8px 0 0; font-size: .92rem; color: var(--text-2); }
 @media (max-width: 640px) { .hl span { font-size: .86rem; } .hl b { font-size: .97rem; } .hl small { font-size: .8rem; } .hl.top b { font-size: 1.6rem; } .hl.top span { font-size: .95rem; } .sb { padding: 4px 9px; } .sb span { font-size: .9rem; line-height: 1.12; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; flex: none; } .sb b, .sb.on b { font-size: 1.12rem; } }
 @media (prefers-reduced-motion: reduce) { .sb { transition: none; } }

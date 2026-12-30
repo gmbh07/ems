@@ -500,7 +500,7 @@ function Flow({ site, devices = [] }) {
     <svg class="flow-dots" viewBox=${`55 ${-T} 530 ${H + T}`} aria-hidden="true">${nodes.map((n, i) => { const { x1, y1, x2, y2, speed, color } = lines[i]; return html`<${FlowDots} key=${n.id} ...${{ x1, y1, x2, y2, speed, color, still: reduced && !forced }} />`; })}</svg></div>
     <div class="flow-key muted small"><span><i style="background:var(--flow-green)"></i>Erzeugung, Einspeisung, Laden</span><span><i style="background:var(--flow-orange)"></i>Verbrauch, Netzbezug, Entladen</span></div>
     ${reduced && html`<div class="flow-key muted small" style="align-items:center;margin-top:6px"><span>${forced ? "Animation läuft, obwohl sie auf diesem Gerät ausgeschaltet ist." : "Animationen sind in den Einstellungen dieses Geräts ausgeschaltet."}</span>
-      <button class="ghost small" onClick=${() => force(!forced)}>${forced ? "Animation anhalten" : "Animation trotzdem zeigen"}</button></div>`}`}
+      <button class="ghost small" onClick=${() => force(!forced)}>${forced ? "Animation anhalten" : "Animation einschalten"}</button></div>`}`}
     ${many && html`<div class="flow-list">${nodes.map(n => html`<button key=${n.id} class=${`flow-row${sel?.id === n.id ? " sel" : ""}`} disabled=${!can(n)} onClick=${() => open(n)}>
       <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${icon(n.icon, 12, 12, 24, n.offline ? "var(--text-2)" : "var(--text)")}</svg>
       <span class="fn">${n.name}${n.note ? html`<span class="muted small"> ${n.note}</span>` : ""}<span class="bar"><i style=${`width:${100 * Math.abs(n.v || 0) / max}%;background:${ring(n)}`}></i></span></span>
@@ -1233,7 +1233,10 @@ function Busbar({ st, devs, loads, admin, view }) {
     return can ? html`<button type="button" class=${`bh${open === n.id ? " sel" : ""}`} aria-expanded=${open === n.id} title="Messwerte anzeigen" onClick=${() => pick(n.id)}>${inner}</button>` : html`<div class="bh">${inner}</div>`;
   };
   const cols = (n) => `grid-template-columns:repeat(${n},minmax(0,1fr))`;
+  const motion = reduced && html`<p class="motion-off"><span>${forced ? "Dieses Gerät meldet „Animationen aus“, die Bewegung läuft trotzdem." : "Das Bild steht still, weil auf diesem Gerät Animationen ausgeschaltet sind. Die Werte sind aktuell."}</span>
+      <button class=${forced ? "ghost small" : "small"} onClick=${() => { setForced(!forced); lsSet(FLOW_MOTION_KEY, !forced); }}>${forced ? "Animation anhalten" : "Animation einschalten"}</button></p>`;
   return html`<section class="bus" ref=${box} aria-label="Energiefluss">
+    ${motion}
     ${!rail && w > 0 && html`${view === "haus" ? html`<${HousePicture} nodes=${all} w=${w} still=${still} open=${open} pick=${pick} />` : html`<${StreamPicture} top=${top} low=${low} w=${w} still=${still} open=${open} pick=${pick} />`}
       ${notes.length > 0 && html`<p class="pic-note">${notes.map(x => html`<span>${x}</span>`)}</p>`}`}
     ${rail && html`<div class="bus-row top" style=${cols(top.length || 1)}>${top.map(n => html`<div key=${n.id}>${head(n, true)}</div>`)}</div>
@@ -1247,9 +1250,7 @@ function Busbar({ st, devs, loads, admin, view }) {
       ${items.length > 1 && html`<div class="flow-list">${items.map(x => html`<button key=${x.id} class=${`flow-row${cur?.id === x.id ? " sel" : ""}`} disabled=${!x.dev} onClick=${() => setDev(dev === x.id ? null : x.id)}><span class="fn">${x.name}${x.note ? html`<span class="muted small"> ${x.note}</span>` : ""}</span>
         ${x.soc != null && html`<span class="muted">${pct(x.soc)}</span>`}<b>${x.offline ? "offline" : PW(x.v == null ? null : Math.abs(x.v))}</b></button>`)}</div>`}
       ${cur?.dev && html`<${FlowDevice} sel=${cur} />`}</div>`}
-    ${!under && loads.length > 0 && html`<div class="bus-ctl">${loads.map(d => html`<div key=${d.id}><div class="row"><strong style="flex:1">${d.name}</strong>${single ? "" : html`<b>${d.online ? PW(d.load_power ?? d.values.power ?? 0) : "offline"}</b>`}</div><${LoadControl} d=${d} admin=${admin} /></div>`)}</div>`}
-    ${reduced && html`<p class="small muted">${forced ? "" : "Animationen sind in den Einstellungen dieses Geräts ausgeschaltet."}
-      <button class="ghost small" onClick=${() => { setForced(!forced); lsSet(FLOW_MOTION_KEY, !forced); }}>${forced ? "Animation anhalten" : "Animation trotzdem zeigen"}</button></p>`}</section>`;
+    ${!under && loads.length > 0 && html`<div class="bus-ctl">${loads.map(d => html`<div key=${d.id}><div class="row"><strong style="flex:1">${d.name}</strong>${single ? "" : html`<b>${d.online ? PW(d.load_power ?? d.values.power ?? 0) : "offline"}</b>`}</div><${LoadControl} d=${d} admin=${admin} /></div>`)}</div>`}</section>`;
 }
 
 // Der Tag als Bild: über der Linie die PV-Erzeugung mit der Prognose dahinter, darunter der Verbrauch im selben Maßstab
@@ -1309,6 +1310,11 @@ function BusOverview({ st, devs, loads, limits, sensors, admin, hist, fc, today,
     <details class="arc-more" onToggle=${e => setLines(e.target.open)}><summary>Alle Leistungen als Linien, auch Netz und Speicher</summary>${lines && html`<${LineChart} series=${series} height=${250} range=${[+startOf(new Date(), "day"), +addUnit(startOf(new Date(), "day"), "day", 1)]} />`}</details>`;
 }
 
+// Speicher freigegeben, die Speicher-Regelung steht aber auf „Aus“: das EMS gibt nichts vor
+const BatteryIdle = ({ names, here }) => names?.length > 0 && html`<div class="alert warn">⚠ <strong>Speicher-Regelung ist aus.</strong> ${names.join(" und ")} ${names.length > 1 ? "sind" : "ist"} für die Regelung freigegeben, ${names.length > 1 ? "bekommen" : "bekommt"} vom EMS aber keine Lade- oder Entladeleistung.${" "}
+  ${here ? "Zum Einschalten unten die Betriebsart „Eigenverbrauch optimieren“ wählen. " : html`Einschalten: ${mayRead("control-battery") ? html`<a href="#/control-battery">Regelung → Speicher</a>` : "Regelung → Speicher"}, Betriebsart „Eigenverbrauch optimieren“. `}
+  Soll der Speicher sich selbst regeln, beim Gerät unter Bearbeiten den Haken „EMS darf den Speicher steuern“ entfernen.</div>`;
+
 // ====================================================================== Seiten
 function Overview({ user }) {
   const [st] = usePoll(() => api("/api/status"), 2000);
@@ -1330,6 +1336,7 @@ function Overview({ user }) {
   const sensors = devs.flatMap(d => Object.entries(d.sensors || {}).filter(([, c]) => c.dashboard).map(([m, c]) => ({ d, m, c })));
   const alerts = html`
     ${(st.flow_warnings || []).map(w => html`<div class="alert warn">⚠ ${w} <a href="#/devices">Geräte</a></div>`)}
+    <${BatteryIdle} names=${st.battery_idle} />
     ${st.alerts_active?.length > 0 && html`<div class="alert err">⚠ ${st.alerts_active.length} aktive Alarme: ${st.alerts_active.map(a => a.name || a.metric).join(", ")}</div>`}
     ${devs.length > 0 && devs.every(d => d.function === "monitor") && html`<div class="alert">Alle Geräte sind auf „Nur Monitoring“ – die Übersicht bleibt leer, bis geprüfte Geräte in den Energiefluss aufgenommen werden. <a href="#/devices">Geräte</a></div>`}
     ${!s.devices_online && html`<div class="alert">${devs.length ? "Kein Gerät liefert derzeit Werte" : "Noch keine Geräte eingerichtet"} – die Aufzeichnung beginnt, sobald ein Gerät oder die API Werte liefert.${admin && !devs.length ? html` <a href="#/devices">Gerät hinzufügen</a>` : ""}</div>`}
@@ -3508,9 +3515,11 @@ function NetPointField({ d, setD, cp }) {
 function ControlBattery() {
   const [s, reload] = useSettings();
   const [devs] = usePoll(() => api("/api/devices"), 0);
+  const [st] = usePoll(() => api("/api/status"), 3000);
   const backup = (devs || []).filter(d => d.kind === "hybrid" && d.config.battery?.backup);
   const cp = Math.max(0, s?.site?.control_point_w ?? 20);
   return html`<h1>Speicher</h1><${ControlTabs} active="control-battery" />
+    <${BatteryIdle} names=${st?.battery_idle} here />
     ${!s ? html`<p class="muted">Lade …</p>` : html`<div class="grid g2"><${SettingsCard} section="battery_control" data=${s.battery_control} onSaved=${reload}
       extra=${(d, setD) => d.mode === "self_consumption" && html`<div class="fields"><${NetPointField} d=${d} setD=${setD} cp=${cp} /></div>`} />
       <div class="card"><h2>Notstrom</h2>${!devs ? html`<p class="muted">Lade …</p>` : !backup.length ? html`<p class="muted small">Kein Wechselrichter ist als notstromfähig markiert. Unter <a href="#/devices">Geräte</a> → Bearbeiten den Haken „Notstromfähig“ setzen, dann schont das EMS diesen Speicher.</p>`
