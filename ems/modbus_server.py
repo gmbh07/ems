@@ -69,6 +69,12 @@ EXT_SOURCES = {
 }
 BLOCK_EXT = 400
 
+# Abgeleitete, nur lesbare Quellen: aus dem vorzeichenbehafteten grid_power (positiv = Netzbezug,
+# negativ = Einspeisung) die getrennte, nicht-negative Bezug- bzw. Einspeise-Leistung. Verbraucher, die
+# eine Leistung selbst zu Energie integrieren (z. B. ein Fronius-smart1 mit getrennten Zählern für Bezug
+# und Einspeisung), brauchen zwei getrennte W-Werte statt des einen vorzeichenbehafteten grid_power.
+GRID_SPLIT = {"grid_import_w": "Netzbezug-Leistung", "grid_export_w": "Netzeinspeise-Leistung"}
+
 # Blöcke der automatischen Vergabe
 BLOCK_SYS, BLOCK_SITE, BLOCK_SITE_ENERGY, BLOCK_DEV0, BLOCK_DEV = 0, 100, 200, 1000, 100
 BLOCK_LOGIC = 300
@@ -99,6 +105,13 @@ def encode(value, typ: str, scale: float, word_order: str = "big", unavailable: 
         raw = struct.pack(_FMT[typ], max(lo, min(hi, int(round(float(value) * scale)))))
     words = [int.from_bytes(raw[i:i + 2], "big") for i in range(0, 2 * n, 2)]
     return words[::-1] if word_order == "little" and n == 2 else words
+
+
+def _grid_split(value) -> tuple[float | None, float | None]:
+    """Vorzeichenbehaftete Netzleistung → (Bezug, Einspeisung), beide nicht-negativ; None bleibt None."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None, None
+    return max(float(value), 0.0), max(-float(value), 0.0)
 
 
 def decode(words: list[int], typ: str, scale: float, word_order: str = "big") -> float:
@@ -138,6 +151,7 @@ class ModbusRelay:
         from .mqtt import SITE_ENERGY, SITE_VALUES
         out = {src: (v[0], set()) for src, v in {**SYS_SOURCES, **EXT_SOURCES}.items()}
         out |= {f"site:{k}": (v, set()) for k, v in SITE_VALUES.items()} | {"site:battery_soc": ("Ladezustand Speicher", set())}
+        out |= {f"site:{k}": (lbl, set()) for k, lbl in GRID_SPLIT.items()}
         out |= {f"site_energy:{k}": (v, set()) for k, v in SITE_ENERGY.items()}
         logic = getattr(self.app, "logic", None)
         out |= {f"logic:{b['id']}": (b["name"], set()) for b in (logic.blocks if logic is not None else [])}
@@ -152,6 +166,8 @@ class ModbusRelay:
         if k.startswith("energy:"):
             v = DEVICE_ENERGY.get(k[7:], k)
             return v, {v}
+        if k in GRID_SPLIT:
+            return GRID_SPLIT[k], {GRID_SPLIT[k]}
         sc, base = d.cfg.sensors.get(k), METRICS.get(k)
         meta = (getattr(d.driver, "point_meta", {}) or {}).get(k, {}).get("label")
         known = [x for x in (sc.label if sc else None, base[0] if base else None, meta, k) if x]
@@ -276,6 +292,8 @@ class ModbusRelay:
         for k, label in SITE_VALUES.items():
             add(f"site:{k}", "Anlage", label, "W")
         add("site:battery_soc", "Anlage", "Ladezustand Speicher", "%")
+        for k, label in GRID_SPLIT.items():
+            add(f"site:{k}", "Anlage", label, "W")
         for k, label in SITE_ENERGY.items():
             add(f"site_energy:{k}", "Anlage – Energie", label, "kWh")
         for src, (label, unit, typ, scale, _lo, _hi) in EXT_SOURCES.items():
@@ -288,7 +306,8 @@ class ModbusRelay:
             sid, grp = d.series_id, d.name
             add(f"dev:{sid}:online", grp, f"{d.name} – online", "", "uint16", 1)
             keys = [k for k in d.state.values if k in METRICS or isinstance(d.state.values.get(k), (int, float))]
-            for k in [*keys, *[s for s in d.cfg.sensors if s not in keys]]:
+            dev_keys = [*keys, *[s for s in d.cfg.sensors if s not in keys]]
+            for k in dev_keys:
                 base = METRICS.get(k)
                 sc = d.cfg.sensors.get(k)
                 meta = (getattr(d.driver, "point_meta", {}) or {}).get(k, {})
@@ -296,6 +315,9 @@ class ModbusRelay:
                 unit = (sc.unit if sc and sc.unit else None) or (base[1] if base else None) or meta.get("unit") or ""
                 fine = ("int16", 1000) if k == "power_factor" else (None, None)      # 0…1: drei Nachkommastellen
                 add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", unit or "", *fine)
+            if "grid_power" in dev_keys:                 # Netzzähler/EMS: Bezug und Einspeisung getrennt ableiten
+                for k, label in GRID_SPLIT.items():
+                    add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", "W")
             if d.kind in ("inverter", "hybrid", "ems", "meter", "wallbox", "heater", "switch", "heatpump"):
                 for k, label in DEVICE_ENERGY.items():
                     if (k in ("charge", "discharge") and "battery_power" not in d.state.values) or \
@@ -330,6 +352,13 @@ class ModbusRelay:
                     vals[p + k] = v
             for k, v in ds["energy"].items():
                 vals[p + "energy:" + k] = v
+        # abgeleitet: getrennte, nicht-negative Netzleistung (Bezug/Einspeisung) aus dem vorzeichenbehafteten
+        # grid_power – site-weit und je Gerät mit eigenem Netzzähler
+        for base in [k for k in list(vals) if k.endswith(":grid_power")]:
+            imp, exp = _grid_split(vals.get(base))
+            prefix = base[:-len("grid_power")]
+            vals[prefix + "grid_import_w"] = imp
+            vals[prefix + "grid_export_w"] = exp
         ctrl = getattr(self.app, "ctrl", None)
         if ctrl is not None:
             for k, e in ctrl.external.to_dict(self.app.cfg.external.timeout_s).items():
