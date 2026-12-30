@@ -29,11 +29,28 @@ def test_discharge_share_and_fallback():
     assert allocate_battery(-2000, only) == {"b": pytest.approx(-2000)}
 
 
-def test_charge_below_reserve_first():
+def test_charge_backup_first():
     assert allocate_battery(3000, units(soc_b=30)) == {"a": 0, "b": pytest.approx(3000)}
     assert allocate_battery(7000, units(soc_b=30)) == {"a": pytest.approx(2000), "b": pytest.approx(5000)}
-    r = allocate_battery(3000, units(soc_b=60))
-    assert r["a"] > 0 and r["b"] > 0 and sum(r.values()) == pytest.approx(3000)
+    assert allocate_battery(3000, units(soc_b=100)) == {"a": pytest.approx(3000), "b": 0}          # voll: die anderen
+
+
+def test_charge_above_reserve_with_share_until_soc():
+    ab = lambda a, b: {"a": pytest.approx(a), "b": pytest.approx(b)}                   # noqa: E731
+    for soc in (40, 60, 89.9):                                                         # Reserve erreicht: 70 % von 5 kW zuerst
+        assert allocate_battery(3000, units(soc_b=soc)) == ab(0, 3000)
+        assert allocate_battery(6000, units(soc_b=soc)) == ab(2500, 3500)
+    assert allocate_battery(9500, units()) == ab(5000, 4500)                           # andere an der Grenze: auch mehr
+    assert allocate_battery(6000, units(soc_a=100)) == ab(0, 5000)                     # andere voll
+    r = allocate_battery(3000, units(soc_b=90))                                        # ab 90 % dynamisch: der leerere bekommt mehr
+    assert r["a"] > r["b"] > 0 and sum(r.values()) == pytest.approx(3000)
+    assert allocate_battery(6000, units(), charge_share=.5) == ab(3500, 2500)
+    assert allocate_battery(3000, units(soc_b=80), charge_soc=80)["a"] > 0
+    assert allocate_battery(6000, units(reserve=95, soc_b=92)) == ab(1000, 5000)       # Reserve über 90 % geht vor
+    weak = units()
+    weak[1].max_charge, weak[1].rated_charge = 4000, 5000                              # nimmt gerade weniger: Anteil vom Nennwert
+    assert allocate_battery(6000, weak) == ab(2500, 3500)
+    assert allocate_battery(0, units()) == {"a": 0, "b": 0}
 
 
 def test_backup_reserve():

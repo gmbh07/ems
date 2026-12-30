@@ -89,6 +89,10 @@ def _kw(w: float) -> str:
     return f"{w / 1000:.1f}".replace(".", ",") + " kW"
 
 
+BATT_LAG_S = 30.0       # so lange darf ein Speicher hinter seiner Vorgabe bleiben, bis das EMS mit dem Istwert rechnet
+BATT_RETRY_S = 600.0    # danach bekommt ein Speicher, der gar nicht reagiert, wieder die volle Vorgabe
+
+
 class Controller:
     def __init__(self, cfg: Config, devices: list[Device]):
         self.cfg = cfg
@@ -100,6 +104,7 @@ class Controller:
         self.last_cycle_ms = 0.0
         self._last_pv_total: float | None = None
         self._last_batt_total: float | None = None
+        self._batt_lag: dict[str, dict] = {}    # Speicher, die ihre Vorgabe nicht erreichen
         self._last_mode_total: float | None = None
         self._batt_charge_reserve = 0.0   # freie Ladeleistung der Speicher (für die PV-Regelung)
         self._stop = asyncio.Event()
@@ -985,13 +990,21 @@ class Controller:
             if over > 0:
                 total += over if not any(d.can_limit_pv for d in self.flow_devices) else min(over, max(0.0, -total))
 
+        self._battery_follow(ctrl)
         units = [BatteryUnit(d.id, d.v("battery_soc"), self._min_soc(d), d.cfg.battery.max_soc,
-                             d.max_charge, d.max_discharge, d.cfg.battery.backup) for d in ctrl]
-        alloc = allocate_battery(total, units, bc.balance_soc, bc.backup_share_pct / 100)
+                             self._battery_cap(d, 1), self._battery_cap(d, -1), d.cfg.battery.backup, d.max_charge) for d in ctrl]
+        alloc = allocate_battery(total, units, bc.balance_soc, bc.backup_share_pct / 100,
+                                 bc.backup_charge_pct / 100, bc.backup_charge_soc)
         held = [d for d in ctrl if d.backup_reserve is not None
                 and d.v("battery_soc") is not None and d.v("battery_soc") <= self._min_soc(d)]
         if total < 0 and held and self.battery_note is None:
             self.battery_note = f"Notstromreserve {self._min_soc(held[0]):g} % in {held[0].name} wird gehalten"
+        for d in ctrl:
+            lag = self._batt_lag.get(d.id)
+            if self.battery_note is None and lag and lag["cap"] is not None and lag["dir"] * alloc[d.id] > 100 \
+                    and lag["act"] < 0.2 * lag["want"]:
+                self.battery_note = (f"{d.name} {'lädt' if lag['dir'] > 0 else 'entlädt'} nur mit {max(0.0, lag['act']):.0f} W statt "
+                                     f"{lag['want']:.0f} W" + (" – der Rest geht an die anderen Speicher" if len(ctrl) > 1 else ""))
         alloc_total = sum(alloc.values())
         if bc.mode == "self_consumption":
             chargeable = sum(u.max_charge for u in units if (u.soc if u.soc is not None else 50) < u.max_soc)
@@ -1005,6 +1018,42 @@ class Controller:
         self._dc_delta_w = sum(alloc[d.id] - (d.v("battery_power") or 0) for d in ctrl if d.driver.limit_is_ac)
         targets: dict[str, float | None] = {**release, **alloc}
         return targets, alloc_total - actual
+
+    def _battery_follow(self, ctrl: list[Device]) -> None:
+        """Merkt sich Speicher, die ihre Vorgabe dauerhaft nicht erreichen (eigene Grenze, fast voll, kalt, gesperrt).
+
+        Sie werden mit dem gerechnet, was sie wirklich leisten, damit der Rest an die anderen Speicher geht statt ins Netz.
+        Etwas Spielraum bleibt: nimmt der Speicher wieder mehr, wächst die Grenze mit. Wer gar nichts leistet, bekommt nach
+        BATT_RETRY_S einen neuen Versuch mit voller Vorgabe.
+        """
+        now = time.monotonic()
+        self._batt_lag = {d.id: self._batt_lag[d.id] for d in ctrl if d.id in self._batt_lag}
+        for d in ctrl:
+            sp, power = d.batt_sp.value, d.v("battery_power")
+            if not sp or power is None:
+                continue
+            sign, want = (1 if sp > 0 else -1), abs(sp)
+            lag = self._batt_lag.get(d.id)
+            if lag is None or lag["dir"] != sign:
+                lag = self._batt_lag[d.id] = {"dir": sign, "since": None, "cap": None, "want": 0.0, "act": 0.0, "at": now}
+            act = lag["act"] = power * sign
+            reach = max(0.0, act) + max(150.0, 0.05 * act)
+            if want - act > max(200.0, 0.08 * want):
+                lag["since"] = now if lag["since"] is None else lag["since"]
+                if now - lag["since"] >= BATT_LAG_S:
+                    lag.update(cap=reach, want=want, at=now)
+                    continue
+            else:
+                lag["since"] = None
+                if lag["cap"] is not None:
+                    lag["cap"] = max(lag["cap"], reach)
+            if lag["cap"] is not None and act < 150 and now - lag["at"] >= BATT_RETRY_S:
+                lag.update(cap=None, since=None)
+
+    def _battery_cap(self, d: Device, sign: int) -> float:
+        """Lade- (1) bzw. Entladeleistung (-1), mit der das EMS bei diesem Speicher gerade rechnen kann."""
+        rated, lag = (d.max_charge if sign > 0 else d.max_discharge), self._batt_lag.get(d.id)
+        return min(rated, lag["cap"]) if lag and lag["dir"] == sign and lag["cap"] is not None else rated
 
     def _battery_without_meter(self) -> float:
         """Speicherleistung im Eigenverbrauch, wenn der Netzzähler ausgefallen ist."""

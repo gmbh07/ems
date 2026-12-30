@@ -360,6 +360,8 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 | Netzregelpunkt | −20 W | negativ = kleine Einspeisung |
 | Bei Ausfall des Netzzählers | Ersatzwert 0 W | oder letzten Wert halten, dazu eine Wartezeit |
 | Ladezustände mehrerer Speicher angleichen | ein | |
+| Notstromspeicher zuerst laden mit | 70 % | Anteil seiner Ladeleistung, sobald die Reserve erreicht ist; darunter volle Leistung. Der Rest geht in die anderen Speicher |
+| … bis zum Ladestand | 90 % | danach verteilt das EMS dynamisch auf alle Speicher |
 | Anteil Notstromspeicher beim Entladen | 20 % | 80 % kommen aus den anderen Speichern. 0 = die anderen zuerst ganz entladen |
 | Reglerverstärkung / Totband / Auffrischen | 0,7 / 50 W / 30 s | |
 | Netzdienliches Laden: nicht laden vor | leer | Uhrzeit, z. B. 11:00. Davor geht der Überschuss an Verbraucher und ins Netz |
@@ -369,6 +371,10 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 | Aus dem Netz laden in den günstigsten | 0 h | Anzahl der billigsten Stunden der nächsten 24 h |
 | … oder wenn Preis höchstens | leer | in ct/kWh |
 | Netzladen bis SOC / Ladeleistung | 50 % / 3.000 W | |
+
+**Speicher nimmt weniger als vorgegeben** (eigene Leistungsgrenze, fast voll, kalt, gesperrt): Nach 30 s rechnet das EMS mit der
+wirklichen Leistung und gibt den Rest an die anderen Speicher. Reagiert ein Speicher gar nicht, steht das unter dem Bild der Übersicht, und
+er bekommt alle 10 Minuten einen neuen Versuch.
 
 **Notstrom-Empfehlung:** Das EMS rechnet aus, welcher Ladestand das Haus ab dem ungünstigsten Zeitpunkt 24 Stunden versorgt.
 Grundlage sind der gemessene Verbrauch der Jahreszeit plus 10 % und die PV an einem eher trüben Tag. Mit der Automatik hebt es die

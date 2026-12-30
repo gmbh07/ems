@@ -47,15 +47,19 @@ class Plant:
                                   dev("m", "meter", self.m, grid_meter=True)])
         self.meter_ok = True
 
+    def does(self, i, by):
+        """Was der Speicher aus der Vorgabe macht (überschreibbar: Grenze, keine Reaktion)."""
+        return by[i].batt_sp.value or 0.0
+
     def step(self, sun_s, sun_h):
         by = {d.id: d for d in self.ctl.devices}
         lim = lambda i, r: r if by[i].pv_sp.value is None else min(r, by[i].pv_sp.value)     # noqa: E731
         s, h, a = self.s.values, self.h.values, self.a.values
         s["ac_power"] = min(sun_s, lim("s", 6000))
-        b = min(by["h"].batt_sp.value or 0.0, sun_h)
+        b = min(self.does("h", by), sun_h)
         h["pv_power"] = min(sun_h, max(0.0, lim("h", 10000) + b))
         h["battery_power"], h["ac_power"] = b, h["pv_power"] - b
-        a["battery_power"] = by["a"].batt_sp.value or 0.0
+        a["battery_power"] = self.does("a", by)
         a["ac_power"] = -a["battery_power"]
         self.grid = self.load - s["ac_power"] - h["ac_power"] - a["ac_power"] - self.other
         self.m.values["power"] = self.grid if self.meter_ok else None

@@ -1,7 +1,7 @@
 """Herstellerunabhängige Aufteilung einer Gesamtvorgabe auf mehrere Geräte."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 def waterfill(total: float, weights: dict[str, float], caps: dict[str, float]) -> dict[str, float]:
@@ -72,25 +72,33 @@ class BatteryUnit:
     max_charge: float
     max_discharge: float
     backup: bool = False          # Notstromspeicher: min_soc enthält die Notstromreserve
+    rated_charge: float | None = None     # Nennwert, falls max_charge gerade kleiner ist (Speicher nimmt weniger)
 
 
-def allocate_battery(total: float, units: list[BatteryUnit], balance_soc: bool = True,
-                     backup_share: float = 0.2) -> dict[str, float]:
+def allocate_battery(total: float, units: list[BatteryUnit], balance_soc: bool = True, backup_share: float = 0.2,
+                     charge_share: float = 0.7, charge_soc: float = 90.0) -> dict[str, float]:
     """Teilt eine Gesamt-Batterieleistung auf (+ laden / - entladen); Notstromspeicher werden geschont.
 
     Entladen: Notstromspeicher liefern nur backup_share, die übrigen den Rest. Was eine Gruppe nicht schafft (leer oder
-    Leistungsgrenze), übernimmt die andere. Laden: Notstromspeicher unter ihrer Reserve zuerst.
+    Leistungsgrenze), übernimmt die andere. Laden: Notstromspeicher unter ihrer Reserve zuerst mit voller Leistung, darüber
+    bis charge_soc zuerst mit charge_share ihrer Ladeleistung; der Rest geht in die anderen. Ab charge_soc laden alle gemeinsam.
     """
-    if total < 0:
-        first = [u for u in units if not u.backup]
-        second = [u for u in units if u.backup]
-    else:
-        first = [u for u in units if u.backup and u.soc is not None and u.soc < u.min_soc]
-        second = [u for u in units if u not in first]
+    if total >= 0:
+        caps = {}
+        for u in units:
+            if u.backup and u.soc is not None and u.soc < max(u.min_soc, min(charge_soc, u.max_soc)):
+                full = u.soc < u.min_soc
+                caps[u.id] = u.max_charge if full else min(u.max_charge, charge_share * (u.rated_charge or u.max_charge))
+        a = _allocate(total, [replace(u, max_charge=caps[u.id]) for u in units if u.id in caps], balance_soc)
+        out = {u.id: a.get(u.id, 0.0) for u in units}
+        for group in ([u for u in units if u.id not in caps], [u for u in units if u.id in caps]):   # zuletzt über den Anteil hinaus
+            rest = _allocate(total - sum(out.values()), [replace(u, max_charge=u.max_charge - out[u.id]) for u in group], balance_soc)
+            out = {k: v + rest.get(k, 0.0) for k, v in out.items()}
+        return out
+    first, second = [u for u in units if not u.backup], [u for u in units if u.backup]
     if not first or not second:
         return _allocate(total, units, balance_soc)
-    part = total * (1.0 - backup_share) if total < 0 else total
-    a = _allocate(part, first, balance_soc)
+    a = _allocate(total * (1.0 - backup_share), first, balance_soc)
     b = _allocate(total - sum(a.values()), second, balance_soc)
     a = _allocate(total - sum(b.values()), first, balance_soc)      # Rest, den die zweite Gruppe nicht schafft
     return {u.id: {**a, **b}[u.id] for u in units}

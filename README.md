@@ -736,13 +736,18 @@ zuerst gedrosselt: Wallbox bis zum Mindeststrom, dann aus; Heizstab herunter; ab
 | Feste Leistung | + laden / − entladen |
 | Externe Vorgabe | per REST/MQTT/Modbus TCP (`battery_power_w`) |
 
+**Speicher, die ihre Vorgabe nicht erreichen** (eigene Leistungsgrenze, fast voll, kalt, gesperrt): Bleibt ein Speicher 30 s
+deutlich hinter der Vorgabe, rechnet das EMS mit seiner wirklichen Leistung und gibt den Rest an die anderen Speicher. Nimmt er
+wieder mehr, wächst die Vorgabe mit. Reagiert er gar nicht, steht das in der Übersicht, und er bekommt alle 10 Minuten einen neuen Versuch.
+
 **Notstromfähiger Speicher:** Versorgt ein Hybrid-Wechselrichter das Haus bei Stromausfall, unter Geräte → Bearbeiten
 „Notstromfähig“ ankreuzen. Das EMS schont dann diesen Speicher:
 
 - **Entladen:** Er liefert nur den „Anteil Notstromspeicher beim Entladen“ (Regelung → Speicher, Standard 20 %; 0 = andere
   zuerst ganz entladen). Sind die anderen Speicher leer oder an ihrer Leistungsgrenze, übernimmt er den Rest.
-- **Notstromreserve (Ladestand):** Darunter entlädt ihn das EMS bei vorhandenem Netz nicht. Liegt er darunter, wird er bei
-  PV-Überschuss zuerst geladen. Ist die Reserve schon im Wechselrichter eingestellt, im EMS denselben Wert eintragen.
+- **Laden:** Unter der Reserve wird er zuerst mit voller Leistung geladen. Darüber bekommt er bis 90 % Ladestand zuerst 70 % seiner
+  Ladeleistung, der Rest geht in die anderen Speicher. Ab 90 % verteilt das EMS dynamisch auf alle. Beide Werte sind einstellbar.
+- **Notstromreserve (Ladestand):** Darunter entlädt ihn das EMS bei vorhandenem Netz nicht. Ist die Reserve schon im Wechselrichter eingestellt, im EMS denselben Wert eintragen.
 - **Empfehlung:** Energie, mit der das Haus ab dem ungünstigsten Zeitpunkt 24 Stunden auskommt – aus dem gemessenen Verbrauch
   der Jahreszeit (ohne Wallboxen und Heizstäbe, wenn sie im Inselbetrieb abgeschaltet werden, plus 10 %) und der PV dieses
   Wechselrichters an einem eher trüben Tag. Ohne genug Messwerte wird aus Sonnenstand, Dachflächen und Leistung
