@@ -14,7 +14,7 @@ import yaml
 from ems.api import create_app
 from ems.app import EmsApp
 from ems.config import Config
-from ems.modbus_server import META_KEY, decode, encode
+from ems.modbus_server import META_KEY, _power_split, decode, encode
 
 H = {"X-Requested-With": "ems"}
 
@@ -35,6 +35,12 @@ def test_encode_decode():
     assert encode(None, "int16", 1) == [0] and encode(None, "int16", 1, unavailable="nan") == [0x8000]
     assert encode(99999, "int16", 1) == [0x7FFF]                  # begrenzt statt Überlauf
     assert encode(True, "uint16", 1) == [1]
+
+
+def test_power_split():
+    assert _power_split(1800) == (1800.0, 0.0) and _power_split(-2345.4) == (0.0, 2345.4)
+    assert [str(x) for x in _power_split(0)] == ["0.0", "0.0"]     # keine −0 in der Oberfläche
+    assert _power_split(None) == (None, None) and _power_split(True) == (None, None)
 
 
 @pytest.fixture
@@ -72,6 +78,10 @@ async def test_relay_auto_tcp_and_exports(ems):
         assert (gimp["group"], gimp["label"], gimp["unit"], gimp["type"], gimp["scale"]) == \
             ("Anlage", "Netzbezug-Leistung", "W", "int32", 1)
         assert srcmap["site:grid_export_w"]["label"] == "Netzeinspeise-Leistung"
+        # ebenso die Speicherleistung (getrennt Laden/Entladen)
+        for s_, lbl in (("site:battery_charge_w", "Speicher-Ladeleistung"), ("site:battery_discharge_w", "Speicher-Entladeleistung")):
+            x = srcmap[s_]
+            assert (x["group"], x["label"], x["unit"], x["type"], x["scale"]) == ("Anlage", lbl, "W", "int32", 1)
         # automatisch vergeben und Server einschalten
         r = await c.post("/api/modbus-server/auto", json={"mode": "rebuild", "config": {"enabled": True, "port": port}},
                          headers=H)
@@ -97,6 +107,16 @@ async def test_relay_auto_tcp_and_exports(ems):
         ems.modbus_server.update()
         assert struct.unpack(">i", (await _read(port, imp_a, 2))[2:6])[0] == 1800
         assert struct.unpack(">i", (await _read(port, exp_a, 2))[2:6])[0] == 0
+        # Speicher: + = Laden, − = Entladen; höchstens einer der beiden Werte ist größer 0, das Original bleibt
+        bat_a, chg_a, dis_a = (regs[f"site:{k}"]["addr"] for k in ("battery_power", "battery_charge_w", "battery_discharge_w"))
+        for power, charge, discharge in ((3200.0, 3200, 0), (-1750.0, 0, 1750), (0.0, 0, 0)):
+            ems.ctrl.site["battery_power"] = power
+            ems.modbus_server.update()
+            got = [struct.unpack(">i", (await _read(port, x, 2))[2:6])[0] for x in (bat_a, chg_a, dis_a)]
+            assert got == [power, charge, discharge]
+        ems.ctrl.site["battery_power"] = None                # fehlt der Wert, fehlen auch die abgeleiteten
+        assert ems.modbus_server.snapshot().get("site:battery_charge_w") is None
+        assert ems.modbus_server.snapshot().get("site:battery_discharge_w") is None
         ems.ctrl.site["grid_power"] = -2345.4                # Ausgangswert wiederherstellen
         ems.modbus_server.update()
         assert (await _read(port, 0, 1, unit=99))[0] == 3            # jede Unit-ID wird beantwortet
@@ -227,6 +247,57 @@ async def test_relay_device_blocks(ems):
             await c.delete(f"/api/devices/{ems.devices[1].id}", headers=H)
             t = (await c.get("/api/modbus-server", headers=H)).json()["registers"]
             assert any(x["orphan"] and x["label"].startswith("Garage – ") for x in t if x["source"].startswith(f"dev:{sids[1]}:"))
+    finally:
+        task.cancel()
+        srv.close()
+
+
+async def test_battery_split_per_device(ems):
+    from sim.simulator import Plant, serve
+    port_sim = free_port()
+    srv, task = await serve(port_sim, Plant(car=False), "127.0.0.1", quiet=True)
+    try:
+        transport = httpx.ASGITransport(app=create_app(ems))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            await c.post("/api/auth/setup", json={"username": "admin", "password": "geheim123"}, headers=H)
+            for name, drv, unit in (("Hybrid", "sim_hybrid", 2), ("Zähler", "eastron_sdm630", 3)):
+                r = await c.post("/api/devices", json={"config": {"name": name, "driver": drv, "host": "127.0.0.1",
+                                                                  "port": port_sim, "unit_id": unit}}, headers=H)
+                assert r.status_code == 200, r.text
+            await asyncio.sleep(1.5)
+            mbs, (hyb, meter) = ems.modbus_server, ems.devices
+            assert hyb.state.online and meter.state.online
+            bat, chg, dis = (f"dev:{hyb.series_id}:{k}" for k in ("battery_power", "battery_charge_w", "battery_discharge_w"))
+            new = {"site:battery_charge_w", "site:battery_discharge_w", chg, dis}
+            src = {s["source"]: s for s in mbs.sources()}
+            assert new <= set(src)
+            assert src[chg]["label"] == "Hybrid – Speicher-Ladeleistung" and src[dis]["label"] == "Hybrid – Speicher-Entladeleistung"
+            assert all((src[s]["unit"], src[s]["type"], src[s]["scale"]) == ("W", "int32", 1) for s in (chg, dis))
+            # Gerät ohne Speicher (reiner Zähler): keine der beiden Quellen
+            assert f"dev:{meter.series_id}:grid_import_w" in src
+            assert not any(s.startswith(f"dev:{meter.series_id}:battery_") for s in [*src, *mbs.snapshot()])
+            # bestehende Liste ohne die neuen Werte, eine Adresse von Hand gesetzt: ergänzen ändert keine alte Adresse
+            old = mbs.auto_assign(mbs.config(), "rebuild", [s for s in src if s not in new])
+            next(x for x in old["registers"] if x["source"] == bat)["addr"] = 5000
+            await mbs.save(old)
+            before = {x["source"]: x["addr"] for x in mbs.config()["registers"]}
+            assert before[bat] == 5000 and not new & set(before)
+            r = await c.post("/api/modbus-server/auto", json={"mode": "append"}, headers=H)
+            assert r.status_code == 200 and r.json()["added"] == len(new)
+            after = {x["source"]: x["addr"] for x in r.json()["registers"]}
+            assert set(after) == set(before) | new and {s: after[s] for s in before} == before
+            # Werte passend zu battery_power, None bleibt None (nicht 0); ohne await kommt keine Abfrage dazwischen
+            for power, want in ((2500.0, (2500.0, 0.0)), (-1800.5, (0.0, 1800.5)), (0.0, (0.0, 0.0)), (None, (None, None))):
+                hyb.state.values = {**hyb.state.values, "battery_power": power}
+                t = {x["source"]: x for x in mbs.table()}
+                assert (t[chg]["value"], t[dis]["value"]) == want and t[bat]["value"] == power
+                assert not t[chg]["orphan"] and not t[dis]["orphan"]
+            assert t[chg]["label"] == "Hybrid – Speicher-Ladeleistung" and t[dis]["label"] == "Hybrid – Speicher-Entladeleistung"
+            # eigener Messwert des Geräts unter demselben Schlüssel hat Vorrang und steht nur einmal in der Liste
+            hyb.state.values = {**hyb.state.values, "battery_power": 2500.0, "battery_charge_w": 2466.0}
+            vals = mbs.snapshot()
+            assert vals[chg] == 2466.0 and vals[dis] == 0.0
+            assert [s["source"] for s in mbs.sources()].count(chg) == 1
     finally:
         task.cancel()
         srv.close()

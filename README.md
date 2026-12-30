@@ -1296,8 +1296,9 @@ gesammelt an einer Stelle.
 - **Port** 502 (Standard) oder ein freier Port wie 1502; Unit-ID einstellbar, auf Wunsch Antwort auf jede Unit-ID.
 - **Werte:** Lebenszeichen (Sekundenzähler) und Geräte online, Anlage (Netz, PV, Speicher, Hausverbrauch,
   Wallboxen, Heizstäbe, Überschuss, Vorgaben, Ladezustand), Energie der Anlage in kWh, je Gerät Online-Status,
-  Messwerte, gewählte Sensoren und die vom EMS gezählte Energie. Geräte werden über ihre Messreihe zugeordnet: ein
-  über „Ersetzen“ getauschtes Gerät behält seine Register.
+  Messwerte, gewählte Sensoren und die vom EMS gezählte Energie. Netzleistung und Speicherleistung gibt es zusätzlich
+  getrennt als nicht-negative Werte (Bezug/Einspeisung, Laden/Entladen) für Systeme, die Leistung selbst zu Energie
+  aufsummieren. Geräte werden über ihre Messreihe zugeordnet: ein über „Ersetzen“ getauschtes Gerät behält seine Register.
 - **Registervergabe:** „Automatisch vergeben“ legt alles in festen Blöcken an (0 System, 100 Anlage, 200 Energie der
   Anlage, 300 Logik, 400 externe Vorgaben, ab 1000 je Gerät 100 Register). „Automatisch ergänzen“ nimmt neue Geräte/Werte auf und behält alle
   bestehenden Adressen. „Werte auswählen“ übernimmt nur die gewünschten Werte. Adresse, Bezeichnung, Datentyp

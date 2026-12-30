@@ -74,6 +74,11 @@ BLOCK_EXT = 400
 # eine Leistung selbst zu Energie integrieren (z. B. ein Fronius-smart1 mit getrennten Zählern für Bezug
 # und Einspeisung), brauchen zwei getrennte W-Werte statt des einen vorzeichenbehafteten grid_power.
 GRID_SPLIT = {"grid_import_w": "Netzbezug-Leistung", "grid_export_w": "Netzeinspeise-Leistung"}
+# Dasselbe für den Speicher: battery_power (positiv = Laden, negativ = Entladen) getrennt in Lade- und Entladeleistung.
+# Liefert ein Gerät unter diesen Schlüsseln einen eigenen Messwert, hat dieser Vorrang vor dem abgeleiteten.
+BATTERY_SPLIT = {"battery_charge_w": "Speicher-Ladeleistung", "battery_discharge_w": "Speicher-Entladeleistung"}
+# vorzeichenbehafteter Wert → abgeleitete Quellen (Schlüssel → Bezeichnung): erst der positive, dann der negative Anteil
+POWER_SPLIT = {"grid_power": GRID_SPLIT, "battery_power": BATTERY_SPLIT}
 
 # Blöcke der automatischen Vergabe
 BLOCK_SYS, BLOCK_SITE, BLOCK_SITE_ENERGY, BLOCK_DEV0, BLOCK_DEV = 0, 100, 200, 1000, 100
@@ -108,11 +113,12 @@ def encode(value, typ: str, scale: float, word_order: str = "big", unavailable: 
     return words[::-1] if word_order == "little" and n == 2 else words
 
 
-def _grid_split(value) -> tuple[float | None, float | None]:
-    """Vorzeichenbehaftete Netzleistung → (Bezug, Einspeisung), beide nicht-negativ; None bleibt None."""
+def _power_split(value) -> tuple[float | None, float | None]:
+    """Vorzeichenbehaftete Leistung → (positiver, negativer Anteil), beide nicht-negativ; None bleibt None.
+    Netz: (Bezug, Einspeisung), Speicher: (Laden, Entladen)."""
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None, None
-    return max(float(value), 0.0), max(-float(value), 0.0)
+    return max(0.0, float(value)), max(0.0, -float(value))         # 0.0 zuerst: sonst wird aus 0 W eine −0
 
 
 def decode(words: list[int], typ: str, scale: float, word_order: str = "big") -> float:
@@ -153,7 +159,7 @@ class ModbusRelay:
         from .mqtt import SITE_ENERGY, SITE_VALUES
         out = {src: (v[0], set()) for src, v in {**SYS_SOURCES, **EXT_SOURCES}.items()}
         out |= {f"site:{k}": (v, set()) for k, v in SITE_VALUES.items()} | {"site:battery_soc": ("Ladezustand Speicher", set())}
-        out |= {f"site:{k}": (lbl, set()) for k, lbl in GRID_SPLIT.items()}
+        out |= {f"site:{k}": (lbl, set()) for split in POWER_SPLIT.values() for k, lbl in split.items()}
         out |= {f"site_energy:{k}": (v, set()) for k, v in SITE_ENERGY.items()}
         logic = getattr(self.app, "logic", None)
         out |= {f"logic:{b['id']}": (b["name"], set()) for b in (logic.blocks if logic is not None else [])}
@@ -172,7 +178,7 @@ class ModbusRelay:
             return GRID_SPLIT[k], {GRID_SPLIT[k]}
         sc, base = d.cfg.sensors.get(k), METRICS.get(k)
         meta = (getattr(d.driver, "point_meta", {}) or {}).get(k, {}).get("label")
-        known = [x for x in (sc.label if sc else None, base[0] if base else None, meta, k) if x]
+        known = [x for x in (sc.label if sc else None, base[0] if base else None, meta, BATTERY_SPLIT.get(k), k) if x]
         return known[0], set(known)
 
     def _named(self, regs: list[dict]) -> list[dict]:
@@ -294,8 +300,9 @@ class ModbusRelay:
         for k, label in SITE_VALUES.items():
             add(f"site:{k}", "Anlage", label, "W")
         add("site:battery_soc", "Anlage", "Ladezustand Speicher", "%")
-        for k, label in GRID_SPLIT.items():
-            add(f"site:{k}", "Anlage", label, "W")
+        for split in POWER_SPLIT.values():
+            for k, label in split.items():
+                add(f"site:{k}", "Anlage", label, "W")
         for k, label in SITE_ENERGY.items():
             add(f"site_energy:{k}", "Anlage – Energie", label, "kWh")
         for src, (label, unit, typ, scale, _lo, _hi) in EXT_SOURCES.items():
@@ -317,8 +324,12 @@ class ModbusRelay:
                 unit = (sc.unit if sc and sc.unit else None) or (base[1] if base else None) or meta.get("unit") or ""
                 fine = ("int16", 1000) if k == "power_factor" else (None, None)      # 0…1: drei Nachkommastellen
                 add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", unit or "", *fine)
-            if "grid_power" in dev_keys:                 # Netzzähler/EMS: Bezug und Einspeisung getrennt ableiten
-                for k, label in GRID_SPLIT.items():
+            for base, split in POWER_SPLIT.items():      # Netzzähler/EMS: Bezug/Einspeisung, Speicher: Laden/Entladen
+                if base not in dev_keys:
+                    continue
+                for k, label in split.items():
+                    if k in BATTERY_SPLIT and k in dev_keys:
+                        continue                         # eigener Messwert des Geräts, steht schon in der Liste
                     add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", "W")
             if d.kind in ("inverter", "hybrid", "ems", "meter", "wallbox", "heater", "switch", "heatpump"):
                 for k, label in DEVICE_ENERGY.items():
@@ -354,13 +365,15 @@ class ModbusRelay:
                     vals[p + k] = v
             for k, v in ds["energy"].items():
                 vals[p + "energy:" + k] = v
-        # abgeleitet: getrennte, nicht-negative Netzleistung (Bezug/Einspeisung) aus dem vorzeichenbehafteten
-        # grid_power – site-weit und je Gerät mit eigenem Netzzähler
-        for base in [k for k in list(vals) if k.endswith(":grid_power")]:
-            imp, exp = _grid_split(vals.get(base))
-            prefix = base[:-len("grid_power")]
-            vals[prefix + "grid_import_w"] = imp
-            vals[prefix + "grid_export_w"] = exp
+        # abgeleitet: getrennte, nicht-negative Netzleistung (Bezug/Einspeisung) und Speicherleistung (Laden/Entladen)
+        # aus dem vorzeichenbehafteten Wert – site-weit und je Gerät mit eigenem Netzzähler bzw. Speicher
+        for base, split in POWER_SPLIT.items():
+            for src in [k for k in vals if k.endswith(f":{base}")]:
+                prefix = src[:-len(base)]
+                for k, v in zip(split, _power_split(vals[src])):
+                    if k in BATTERY_SPLIT and prefix + k in vals:
+                        continue                         # eigener Messwert des Geräts hat Vorrang
+                    vals[prefix + k] = v
         ctrl = getattr(self.app, "ctrl", None)
         if ctrl is not None:
             for k, e in ctrl.external.to_dict(self.app.cfg.external.timeout_s).items():
