@@ -1232,7 +1232,9 @@ gesammelt an einer Stelle.
   Anlage, 300 Logik, 400 externe Vorgaben, ab 1000 je Gerät 100 Register). „Automatisch ergänzen“ nimmt neue Geräte/Werte auf und behält alle
   bestehenden Adressen. „Werte auswählen“ übernimmt nur die gewünschten Werte. Adresse, Bezeichnung, Datentyp
   (int16, uint16, int32, uint32, float32), Faktor und Einheit sind jederzeit änderbar; doppelt belegte Register
-  werden markiert und nicht gespeichert. Einträge von entfernten Geräten bleiben stehen und sind gekennzeichnet.
+  werden markiert und nicht gespeichert. Die **Bezeichnung** folgt den Geräteeinstellungen: Wird ein Gerät, ein Messwert
+  oder ein Logikbaustein umbenannt, ändert sich der Name von selbst. Ein selbst eingetragener Name bleibt; Feld leeren und
+  speichern macht ihn wieder automatisch. Einträge von entfernten Geräten bleiben stehen und sind gekennzeichnet.
 - **Kodierung:** Rohwert = Wert × Faktor (gerundet), 32-Bit-Werte standardmäßig mit höherwertigem Wort zuerst.
   Vorschlag: Leistung int32 × 1 (W), Energie uint32 × 1000 (kWh mit 3 Nachkommastellen), Ladezustand und
   Temperatur int16 × 10. Ist ein Gerät offline, wird 0 oder wahlweise ein Kennwert (0x8000…, NaN) gesendet.

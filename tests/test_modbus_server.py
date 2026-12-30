@@ -14,7 +14,7 @@ import yaml
 from ems.api import create_app
 from ems.app import EmsApp
 from ems.config import Config
-from ems.modbus_server import decode, encode
+from ems.modbus_server import META_KEY, decode, encode
 
 H = {"X-Requested-With": "ems"}
 
@@ -166,10 +166,39 @@ async def test_relay_device_blocks(ems):
             ems.modbus_server.update()
             t = {x["source"]: x for x in ems.modbus_server.table()}
             assert t[f"dev:{sids[0]}:online"]["value"] == 1 and t[f"dev:{sids[0]}:online"]["raw"] == [1]
+            # Bezeichnungen folgen den Geräteeinstellungen, eigene Namen bleiben
+            mbs, d0 = ems.modbus_server, ems.devices[0]
+            src, on = f"dev:{sids[0]}:grid_power", f"dev:{sids[0]}:online"
+            label = lambda s: {x["source"]: x["label"] for x in mbs.table()}[s]                 # noqa: E731
+            old = label(src)
+            other = next(x["source"].split(":")[2] for x in mbs.table() if x["source"].startswith(f"dev:{sids[0]}:")
+                         and x["source"].count(":") == 2 and x["source"] not in (src, on))
+            assert old.startswith("Zähler – ") and label(on) == "Zähler – online"
+            ems.db.set_meta(META_KEY, json.dumps({**json.loads(ems.db.get_meta(META_KEY)), "registers": [      # ältere Fassung ohne Kennzeichen
+                {k: v for k, v in r.items() if k != "own"} for r in json.loads(ems.db.get_meta(META_KEY))["registers"]]}))
+            cfg = d0.cfg.model_dump()
+            r = await c.put(f"/api/devices/{d0.id}", json={"config": {**cfg, "name": "Hauptzähler"}}, headers=H)
+            assert r.status_code == 200, r.text
+            assert label(src) == old.replace("Zähler", "Hauptzähler", 1) and label(on) == "Hauptzähler – online"
+            mbs.sync_labels()
+            kept = {x["source"]: x for x in json.loads(ems.db.get_meta(META_KEY))["registers"]}
+            assert kept[on]["label"] == "Hauptzähler – online" and kept[on]["own"] is False and "auto" not in kept[on]
+            assert "Hauptzähler – online" in mbs.export("csv")[0]
+            v = (await c.get("/api/modbus-server", headers=H)).json()
+            rows = [{**x, "label": "Mein Netz", "own": True} if x["source"] == src else x for x in v["registers"]]
+            await c.put("/api/modbus-server", json={**v["config"], "registers": rows}, headers=H)
+            r = await c.put(f"/api/devices/{d0.id}", json={"config": {**cfg, "name": "Netz", "sensors": {
+                other: {"label": "Mein Messwert"}}}}, headers=H)
+            assert r.status_code == 200, r.text
+            assert label(src) == "Mein Netz" and label(on) == "Netz – online"
+            assert label(f"dev:{sids[0]}:{other}") == "Netz – Mein Messwert"
+            rows = [{**x, "label": "", "own": False} if x["source"] == src else x for x in mbs.table()]
+            await c.put("/api/modbus-server", json={**v["config"], "registers": rows}, headers=H)
+            assert label(src) == old.replace("Zähler", "Netz", 1)
             # Gerät entfernt: Eintrag bleibt, wird als verwaist markiert
             await c.delete(f"/api/devices/{ems.devices[1].id}", headers=H)
             t = (await c.get("/api/modbus-server", headers=H)).json()["registers"]
-            assert any(x["orphan"] for x in t if x["source"].startswith(f"dev:{sids[1]}:"))
+            assert any(x["orphan"] and x["label"].startswith("Garage – ") for x in t if x["source"].startswith(f"dev:{sids[1]}:"))
     finally:
         task.cancel()
         srv.close()

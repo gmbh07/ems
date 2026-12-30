@@ -130,7 +130,69 @@ class ModbusRelay:
             data = json.loads(raw) if raw else {}
         except ValueError:
             data = {}
-        return {**DEFAULTS, **data, "registers": list(data.get("registers") or [])}
+        return {**DEFAULTS, **data, "registers": self._named(data.get("registers") or [])}
+
+    # ------------------------------------------------------------------ Bezeichnungen
+    def _labels(self) -> dict[str, tuple[str, set[str]]]:
+        """Quelle → (Bezeichnung nach den heutigen Einstellungen, mögliche Endungen „– Wert“ früherer Vorschläge)."""
+        from .mqtt import SITE_ENERGY, SITE_VALUES
+        out = {src: (v[0], set()) for src, v in {**SYS_SOURCES, **EXT_SOURCES}.items()}
+        out |= {f"site:{k}": (v, set()) for k, v in SITE_VALUES.items()} | {"site:battery_soc": ("Ladezustand Speicher", set())}
+        out |= {f"site_energy:{k}": (v, set()) for k, v in SITE_ENERGY.items()}
+        logic = getattr(self.app, "logic", None)
+        out |= {f"logic:{b['id']}": (b["name"], set()) for b in (logic.blocks if logic is not None else [])}
+        return out
+
+    @staticmethod
+    def _value_label(d, k: str) -> tuple[str, set[str]]:
+        """Name eines Gerätewerts – auch wenn das Gerät gerade keine Werte liefert."""
+        from .mqtt import DEVICE_ENERGY, METRICS
+        if k == "online":
+            return "online", {"online"}
+        if k.startswith("energy:"):
+            v = DEVICE_ENERGY.get(k[7:], k)
+            return v, {v}
+        sc, base = d.cfg.sensors.get(k), METRICS.get(k)
+        meta = (getattr(d.driver, "point_meta", {}) or {}).get(k, {}).get("label")
+        known = [x for x in (sc.label if sc else None, base[0] if base else None, meta, k) if x]
+        return known[0], set(known)
+
+    def _named(self, regs: list[dict]) -> list[dict]:
+        """Register mit heutiger Bezeichnung: folgt Gerät, Messwert und Logikbaustein, außer sie wurde selbst eingetragen (own).
+        Einträge ohne Kennzeichen (ältere Fassung) gelten als automatisch, wenn sie wie „Gerätename – Messwert“ aussehen."""
+        if not regs:
+            return []
+        fixed, devs, out = self._labels(), {d.series_id: d for d in self.app.devices}, []
+        for r in regs:
+            src, label = r["source"], str(r.get("label") or "")
+            auto, ends = fixed.get(src, (None, set()))
+            if src.startswith("dev:"):
+                _, sid, k = src.split(":", 2)
+                if sid in devs:
+                    name, ends = self._value_label(devs[sid], k)
+                    auto = f"{devs[sid].name} – {name}"
+            own = r.get("own")
+            if auto is not None:                      # sonst Gerät gerade nicht vorhanden: Name bleibt, später entscheiden
+                auto = auto[:80]
+                if own is None:
+                    own = not any(label.endswith(f" – {e}") for e in ends)
+                own = own and label not in ("", auto)
+            out.append({**r, "label": label if own or auto is None else auto, "own": own, "auto": auto})
+        return out
+
+    def sync_labels(self) -> None:
+        """Geänderte Bezeichnungen speichern, damit sie auch nach dem Entfernen des Geräts stimmen."""
+        raw = self.app.db.get_meta(META_KEY)
+        if not raw:
+            return
+        cfg = self.config()
+        for r in cfg["registers"]:
+            r.pop("auto")
+            if r["own"] is None:
+                r.pop("own")
+        new = json.dumps(cfg)
+        if new != raw:
+            self.app.db.set_meta(META_KEY, new)
 
     def validate(self, cfg: dict) -> dict:
         out = {**DEFAULTS}
@@ -177,7 +239,8 @@ class ModbusRelay:
                 used[a] = i
             if src.startswith("ext:") and src not in EXT_SOURCES:
                 raise ValueError(f"Zeile {i + 1}: unbekannte Vorgabe „{src[:40]}“")
-            regs.append({"addr": addr, "source": src, "type": typ, "scale": scale,
+            own = {} if r.get("own") is None else {"own": bool(r["own"])}
+            regs.append({"addr": addr, "source": src, "type": typ, "scale": scale, **own,
                          "label": str(r.get("label") or "").strip()[:80],
                          "unit": str(r.get("unit") or "").strip()[:12]})
         out["registers"] = sorted(regs, key=lambda x: x["addr"])
@@ -186,7 +249,12 @@ class ModbusRelay:
     async def save(self, cfg: dict) -> dict:
         data = self.validate(cfg)
         old = self.config()
+        named = {r["source"]: r["label"] for r in old["registers"]}
+        for r in data["registers"]:                  # über die API umbenannt, ohne das Kennzeichen zu setzen
+            if r.get("own") is False and r["label"] and r["label"] != named.get(r["source"]):
+                r.pop("own")
         self.app.db.set_meta(META_KEY, json.dumps(data))
+        self.sync_labels()
         if any(old.get(k) != data[k] for k in ("enabled", "host", "port")) or (data["enabled"] and not self._server):
             await self.restart()
         self.update()
@@ -224,7 +292,7 @@ class ModbusRelay:
                 base = METRICS.get(k)
                 sc = d.cfg.sensors.get(k)
                 meta = (getattr(d.driver, "point_meta", {}) or {}).get(k, {})
-                label = (sc.label if sc and sc.label else None) or (base[0] if base else None) or meta.get("label") or k
+                label = self._value_label(d, k)[0]
                 unit = (sc.unit if sc and sc.unit else None) or (base[1] if base else None) or meta.get("unit") or ""
                 add(f"dev:{sid}:{k}", grp, f"{d.name} – {label}", unit or "")
             if d.kind in ("inverter", "hybrid", "ems", "meter", "wallbox", "heater", "switch", "heatpump"):
@@ -321,7 +389,7 @@ class ModbusRelay:
             if a + n - 1 > MAX_ADDR:
                 raise ValueError("Kein freier Registerbereich mehr")
             regs.append({"addr": a, "source": s["source"], "type": s["type"], "scale": s["scale"],
-                         "label": s["label"], "unit": s["unit"]})
+                         "label": s["label"], "unit": s["unit"], "own": False})
             have.add(s["source"])
             added += 1
         out = self.validate({**cfg, "registers": regs})
@@ -356,6 +424,7 @@ class ModbusRelay:
         await self.restart()
         while True:
             try:
+                self.sync_labels()
                 if self._server:
                     self.update()
             except Exception as exc:                 # noqa: BLE001
@@ -520,7 +589,7 @@ class ModbusRelay:
         if fmt == "json":
             data = {"server": {"port": cfg["port"], "unit_id": cfg["unit_id"], "word_order": wo,
                                "functions": [3, 4, 6, 16] if cfg["write"] else [3, 4], "value": "Rohwert / Faktor"},
-                    "registers": [{**r, "writable": bool(cfg["write"] and r["source"].startswith("ext:"))}
+                    "registers": [{**{k: v for k, v in r.items() if k not in ("own", "auto")}, "writable": bool(cfg["write"] and r["source"].startswith("ext:"))}
                                   for r in regs]}
             return json.dumps(data, ensure_ascii=False, indent=2), "application/json", "ems-modbus-register.json"
         if fmt == "homeassistant":

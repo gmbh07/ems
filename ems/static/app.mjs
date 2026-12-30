@@ -2896,7 +2896,7 @@ function ModbusServer() {
   const dirtyCfg = JSON.stringify(cfg) !== JSON.stringify(d.config);
   const save = async (over = {}) => {
     setBusy(true);
-    try { const r = await api("/api/modbus-server", { method: "PUT", body: { ...cfg, ...over, registers: (rows ?? d.registers).map(({ value, raw, orphan, ...x }) => x) } });
+    try { const r = await api("/api/modbus-server", { method: "PUT", body: { ...cfg, ...over, registers: (rows ?? d.registers).map(({ value, raw, orphan, auto, ...x }) => x) } });
       setRows(null); setCfg(r.config); setLockCfg(true); setLockRegs(true); toast(r.status.error ? r.status.error : "Gespeichert", !!r.status.error); reload(); }
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
@@ -2909,7 +2909,7 @@ function ModbusServer() {
     catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
   const discardCfg = () => { setCfg(d.config); setLockCfg(true); };
-  const upd = (i, k, v) => setRows(rs => (rs ?? d.registers).map((r, j) => j === i ? { ...r, [k]: v } : r));
+  const upd = (i, k, v) => setRows(rs => (rs ?? d.registers).map((r, j) => j === i ? { ...r, [k]: v, ...(k === "label" ? { own: v.trim() !== "" } : {}) } : r));
   const del = (i) => setRows(rs => (rs ?? d.registers).filter((_, j) => j !== i));
   const download = async (fmt) => {
     try {
@@ -2946,7 +2946,7 @@ function ModbusServer() {
       <${BlockFoot} show=${!lockCfg && dirtyCfg} busy=${busy} onSave=${() => save()} onDiscard=${discardCfg} /></div>
 
     <div class="card">${rows || d.registers.length ? html`<${BlockHead} title="Register" locked=${regsLocked} setLocked=${setLockRegs} dirty=${!!rows} busy=${busy} canSave=${!clash.size} onSave=${() => save()} onDiscard=${() => { setRows(null); setLockRegs(true); }} />` : html`<h2>Register</h2>`}
-      <p class="muted small">Adressen 0-basiert (wie im Modbus-Telegramm; manche Programme zählen ab 1 – dann Adresse + 1). Rohwert = Wert × Faktor, der Empfänger teilt durch den Faktor. Automatische Vergabe in festen Blöcken: 0 System · 100 Anlage · 200 Energie der Anlage · 300 Logik · 400 externe Vorgaben (schreibbar) · ab 1000 je Gerät 100 Register. „Ergänzen“ behält alle bestehenden Adressen.</p>
+      <p class="muted small">Adressen 0-basiert (wie im Modbus-Telegramm; manche Programme zählen ab 1 – dann Adresse + 1). Rohwert = Wert × Faktor, der Empfänger teilt durch den Faktor. Automatische Vergabe in festen Blöcken: 0 System · 100 Anlage · 200 Energie der Anlage · 300 Logik · 400 externe Vorgaben (schreibbar) · ab 1000 je Gerät 100 Register. „Ergänzen“ behält alle bestehenden Adressen. Bezeichnungen folgen den Namen in den Geräteeinstellungen; ein selbst eingetragener Name bleibt, bis das Feld geleert wird.</p>
       <${LockBox} locked=${regsLocked}>
       <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
         <button class="primary" disabled=${busy} onClick=${() => auto("append")}>${d.registers.length ? "Automatisch ergänzen" : "Automatisch vergeben"}</button>
@@ -2959,8 +2959,8 @@ function ModbusServer() {
       ${shown.map(([r, i]) => { const l = live[r.source]; return html`<tr key=${r.source} style=${clash.has(i) ? "background:color-mix(in srgb, var(--bad, #c62828) 14%, transparent)" : ""}>
         <td><${DecimalInput} aria-label=${`Adresse ${r.label}`} style="width:70px" digits=${0} nullable=${false} value=${r.addr} onValue=${v => upd(i, "addr", v)} />
           ${MB_LEN[r.type] === 2 && html`<div class="muted" style="font-size:.8em">bis ${Number(r.addr) + 1}</div>`}</td>
-        <td><input aria-label="Bezeichnung" value=${r.label} onInput=${e => upd(i, "label", e.target.value)} style="min-width:200px" />
-          <div class="muted" style="font-size:.8em">${r.source}${l?.orphan ? " · Quelle nicht mehr vorhanden" : ""}${r.source.startsWith("ext:") ? (cfg.write ? " · ✎ schreibbar" : " · schreibbar, wenn „Externe Vorgaben per Modbus annehmen“ an ist") : ""}</div></td>
+        <td><input aria-label="Bezeichnung" value=${r.label} placeholder=${r.auto || ""} title=${r.own ? "Eigener Name. Feld leeren = Name wieder automatisch vom Gerät" : "Folgt dem Namen in den Geräteeinstellungen"} onInput=${e => upd(i, "label", e.target.value)} style="min-width:200px" />
+          <div class="muted" style="font-size:.8em">${r.source}${r.own ? " · eigener Name" : ""}${l?.orphan ? " · Quelle nicht mehr vorhanden" : ""}${r.source.startsWith("ext:") ? (cfg.write ? " · ✎ schreibbar" : " · schreibbar, wenn „Externe Vorgaben per Modbus annehmen“ an ist") : ""}</div></td>
         <td><select aria-label="Datentyp" value=${r.type} onChange=${e => upd(i, "type", e.target.value)}>${MB_TYPES.map(t => html`<option value=${t}>${t}</option>`)}</select></td>
         <td><${DecimalInput} aria-label="Faktor" style="width:70px" nullable=${false} value=${r.scale} onValue=${v => upd(i, "scale", v)} /></td>
         <td><input aria-label="Einheit" style="width:56px" value=${r.unit} onInput=${e => upd(i, "unit", e.target.value)} /></td>
