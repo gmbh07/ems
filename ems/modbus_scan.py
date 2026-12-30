@@ -57,13 +57,8 @@ def parse_units(text: str) -> list[int]:
 
 def _illegal(exc: Exception) -> bool:
     """Antwortet das Gerät mit einer Modbus-Ausnahme (ungültige Adresse/Funktion)? Gateway-Fehler zählen nicht."""
-    s = str(exc)
-    if "Exception Response" not in s and "ExceptionResponse" not in s:
-        return False
-    m = re.search(r"exception_code=(\d+)", s) or re.search(r"Exception Response\(\d+,\s*\d+,\s*(\w+)\)", s)
-    code = m.group(1) if m else ""
     # 10/11 = Gateway: Ziel nicht erreichbar / keine Antwort → Unit fehlt, kein Adressfehler
-    return code not in ("10", "11") and "Gateway" not in code
+    return getattr(exc, "code", None) not in (None, 10, 11)
 
 
 class ModbusScanner:

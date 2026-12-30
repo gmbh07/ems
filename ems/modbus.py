@@ -35,7 +35,7 @@ _NAN = {
 
 
 class ModbusError(Exception):
-    pass
+    code: int | None = None       # Modbus-Ausnahmecode, wenn das Gerät selbst mit einer Ausnahme geantwortet hat
 
 
 class ModbusUnreachable(ModbusError):
@@ -146,7 +146,9 @@ class ModbusConnection:
                 if self.request_delay:
                     await asyncio.sleep(self.request_delay)
             if rr is None or rr.isError():
-                raise ModbusError(f"{self.name} unit {unit} {fn_name}{args[:1]}: {rr}")
+                err = ModbusError(f"{self.name} unit {unit} {fn_name}{args[:1]}: {rr}")
+                err.code = getattr(rr, "exception_code", None)
+                raise err
             return rr
 
     async def read(self, address: int, count: int, unit: int, fc: str = "holding") -> list[int]:

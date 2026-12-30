@@ -4,7 +4,8 @@ import asyncio
 import pytest
 import yaml
 
-from ems.modbus_scan import (ModbusScanner, build_profile, delete_profile, get_profile, list_custom,
+from ems.modbus import ModbusConnection, ModbusError, ModbusUnreachable
+from ems.modbus_scan import (ModbusScanner, _illegal, build_profile, delete_profile, get_profile, list_custom,
                              parse_units, save_profile)
 from sim.simulator import ModbusTcpServer, RegisterBank, f32, put
 
@@ -26,6 +27,25 @@ def test_parse_units():
         parse_units("1-x")
     with pytest.raises(ValueError):
         parse_units("0-200")
+
+
+async def test_illegal_uses_the_exception_code():
+    """Der Ausnahmecode kommt aus der Antwort, nicht aus ihrem Text: den ändert pymodbus von Version zu Version."""
+    srv = await asyncio.start_server(ModbusTcpServer({1: StrictBank()}).handle, "127.0.0.1", PORT)
+    conn = ModbusConnection("127.0.0.1", PORT, timeout=1)
+    try:
+        with pytest.raises(ModbusError) as e:
+            await conn.read(5, 2, 1)
+        assert isinstance(e.value.code, int) and _illegal(e.value)
+    finally:
+        await conn.close()
+        srv.close()
+        await srv.wait_closed()
+    for code, illegal in ((1, True), (2, True), (10, False), (11, False), (None, False)):
+        exc = ModbusError("x")
+        exc.code = code
+        assert _illegal(exc) is illegal
+    assert not _illegal(ModbusUnreachable("keine Antwort"))
 
 
 async def _wait(sc):
