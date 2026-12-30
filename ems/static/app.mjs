@@ -371,6 +371,9 @@ const FLOW_ICON = {        // eigene Strichzeichnungen, 24 × 24
   rest: "M6 12h.01M12 12h.01M18 12h.01",
 };
 const devIcon = (d) => ({ wallbox: "ev", heater: "heater", heatpump: "heater", switch: "load", meter: "meter" })[d.kind] || "inverter";
+// Energiefluss: Farbe und Bewegung, sobald als Leistung nicht „0 W“ dasteht. Am Einspeisepunkt regelt der Speicher oft auf wenige Watt.
+const LIVE_W = 0.5;
+const flows = (v) => Math.abs(v || 0) >= LIVE_W;
 const sumBy = (l, f) => l.reduce((a, x) => a + (f(x) || 0), 0);
 
 // Gruppen aus Anlagenwerten und Geräten. value > 0: Strom fließt zum Haus (in), sonst vom Haus weg
@@ -477,11 +480,11 @@ function Flow({ site, devices = [] }) {
   const CX = 320, CY = 222, R = 142, r = 38, many = nodes.length > 6, H = nodes.length === 1 ? 250 : 462, T = nodes[0]?.soc != null ? 18 : 0;
   const max = Math.max(500, ...nodes.map(n => Math.abs(n.v || 0)));   // für die Balken in der Geräteliste
   // Ringfarbe nach Richtung: grün = Erzeugung, Einspeisung, Laden · orange = Verbrauch, Netzbezug, Entladen
-  const ring = (n) => { const g = grp?.id || n.id; return Math.abs(n.v || 0) <= 20 ? "var(--axis)" : (g === "pv" ? n.v > 0 : g === "grid" ? n.v < 0 : g === "battery" ? n.v > 0 : false) ? "var(--flow-green)" : "var(--flow-orange)"; };
+  const ring = (n) => { const g = grp?.id || n.id; return !flows(n.v) || g === "pv" && n.v < 0 ? "var(--axis)" : (g === "pv" ? n.v > 0 : g === "grid" ? n.v < 0 : g === "battery" ? n.v > 0 : false) ? "var(--flow-green)" : "var(--flow-orange)"; };
   // Tempo der Punkte: steigt bis 150 W, darüber gleichbleibend ruhig (die Leistung steht als Zahl daneben)
   const lines = nodes.map((n, i) => {
     const a = (-90 + 360 * i / nodes.length) * Math.PI / 180, x = CX + R * 1.2 * Math.cos(a), y = CY + R * Math.sin(a), len = Math.hypot(x - CX, y - CY), ux = (x - CX) / len, uy = (y - CY) / len;
-    const on = Math.abs(n.v || 0) > 20, inward = (n.v || 0) * n.dir > 0;
+    const on = flows(n.v) && !((grp?.id || n.id) === "pv" && n.v < 0), inward = (n.v || 0) * n.dir > 0;
     return { x, y, uy, x1: CX + ux * 7, y1: CY + uy * 7, x2: x - ux * r, y2: y - uy * r, color: ring(n), speed: on ? (inward ? -1 : 1) * (22 + 18 * Math.sqrt(Math.min(1, Math.abs(n.v) / 150))) : 0 };
   });
   const click = (fn) => ({ role: "button", tabindex: "0", onClick: fn, onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } });
@@ -1083,15 +1086,16 @@ function cableNet(taps, y, hub) {
   const at = Math.max(0, taps.findIndex(t => t.id === hub)), segs = [], sum = (l) => sumBy(l, t => t.p);
   taps.forEach((t, i) => {
     const p = i === at ? -(sum(taps) - t.p) : t.p;
-    segs.push({ id: t.id, a: `g:${t.id}`, b: `k:${i}`, x1: t.x, y1: t.y, x2: t.x, y2: y, v: Math.abs(t.p) > 20 ? (p * t.p > 0 ? p : t.p) : 0, c: t.c });
+    segs.push({ id: t.id, a: `g:${t.id}`, b: `k:${i}`, x1: t.x, y1: t.y, x2: t.x, y2: y, v: flows(t.p) ? (p * t.p > 0 ? p : t.p) : 0, c: t.c });
     if (i) segs.push({ id: `s:${i}`, a: `k:${i - 1}`, b: `k:${i}`, x1: taps[i - 1].x, y1: y, x2: t.x, y2: y, v: i <= at ? sum(taps.slice(0, i)) : -sum(taps.slice(i)) });
   });
-  for (const s of segs) { s.on = Math.abs(s.v) > 20; s.dir = s.v < 0 ? -1 : 1; s.from = s.dir > 0 ? s.a : s.b; s.to = s.dir > 0 ? s.b : s.a; s.len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1); }
+  for (const s of segs) { s.on = flows(s.v); s.dir = s.v < 0 ? -1 : 1; s.from = s.dir > 0 ? s.a : s.b; s.to = s.dir > 0 ? s.b : s.a; s.len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1); }
+  const main = taps.filter(t => t.c && t.p > 0).sort((a, b) => b.p - a.p)[0]?.c || "#ffffff";          // Rest aus Messungenauigkeit: Farbe der größten Quelle
   const tint = (s, deep = 0) => {                                       // Farbe der Quelle, bei mehreren gemischt nach Anteil
-    if (s.from.startsWith("g:") || deep > 20) return s.c || "#ffffff";
+    if (s.from.startsWith("g:") || deep > 20) return s.c || main;
     let c = null, w = 0;
     for (const x of segs) if (x !== s && x.on && x.to === s.from) { const p = Math.abs(x.v), k = tint(x, deep + 1); c = c ? mix(c, k, p / (w + p)) : k; w += p; }
-    return c || s.c || "#ffffff";
+    return c || s.c || main;
   };
   for (const s of segs) if (s.on) s.tint = tint(s);
   return segs;
@@ -1149,9 +1153,20 @@ function BandMotion({ bands, x1, x2, w, h, still }) {
   return html`<${Motion} w=${w} h=${h} still=${still} frame=${frame} />`;
 }
 
+// Pendelt eine kleine Leistung um null, zeigt der Zähler zwischendurch genau 0 W: Der Pfad bleibt dann noch kurz an, statt zu blinken.
+// Geht ein größerer Verbraucher aus, ist er sofort dunkel.
+function useHeldPower() {
+  const mem = useRef({});
+  return (n) => {
+    const m = mem.current[n.id], now = Date.now();
+    if (flows(n.v)) mem.current[n.id] = { v: n.v, t: now };
+    return n.v != null && !flows(n.v) && m && Math.abs(m.v) < 100 && now - m.t < 8000 ? Math.sign(m.v) * LIVE_W : n.v || 0;
+  };
+}
+
 // Ansicht „Haus“: Strom läuft in Erdkabeln zwischen Dach, Netz, Speicher und Verbrauchern
 function HousePicture({ nodes, w, still, open, pick }) {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => new Date()), held = useHeldPower();
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(t); }, []);
   const by = Object.fromEntries(nodes.map(n => [n.id, n])), nar = w < 620, W = nar ? 500 : 1000, k = w / W, on = (id) => Math.abs(by[id]?.v || 0) > 20;
   const G = Math.round((nar ? 334 : 344) + 62 / k), H = G + 48 + 88 / k, RT = G - (nar ? 232 : 250), RB = G - (nar ? 140 : 150), BY = G + 40;
@@ -1162,13 +1177,13 @@ function HousePicture({ nodes, w, still, open, pick }) {
   const key = JSON.stringify([scene, color("battery")]), art = useMemo(() => houseScene(scene), [key]);
   // Ein Netz mit Sammelleitung unter dem Haus; die Farbe eines Kabels zeigt, woher sein Strom kommt
   const src = (id) => mix(color(id), "#ffffff", .22), taps = [["grid", P.grid, G, 1], ["battery", P.battery, G, -1], ["load", P.load, RB + (nar ? 74 : 80), -1], ["pv", mx, RB + 4, 1], ["heater", P.tx, G - 6, -1], ["ev", wx, G - 50, -1]]
-    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: x * k, y: y * k, p: sign * (by[id].v || 0), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
+    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: x * k, y: y * k, p: id === "pv" ? Math.max(0, held(by[id])) : sign * held(by[id]), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
   const net = cableNet(taps, BY * k, by.load ? "load" : "grid"), thick = nar ? 7 : 10;                 // alle Kabel gleich stark, die Leistung steht als Zahl daneben
   const cable = (s, cls, extra) => html`<path key=${cls + s.id} class=${`cb ${cls}`} d=${`M${s.x1},${s.y1}L${s.x2},${s.y2}`} style=${`stroke-width:${thick + extra}px${s.on ? `;stroke:${s.tint}` : ""}`} />`;
   const cols = ["grid", "battery", "load", "heater", "ev"].filter(id => by[id]), cap = nar ? 62 : 104;
   const spot = (id) => { const i = cols.indexOf(id), x = P[id], l = Math.max(x - cap, i ? (P[cols[i - 1]] + x) / 2 : 0), r = Math.min(x + cap, i < cols.length - 1 ? (P[cols[i + 1]] + x) / 2 : W), h = Math.min(x - l, r - x), y = id === "grid" ? G - 215 : id === "load" ? RB + 8 : G - 124; return `left:${(x - h) * k}px;width:${2 * h * k}px;top:${y * k}px;bottom:4px`; };
   const label = (n, style, cls = "") => { const id = n.id, name = id === "pv" ? "Sonne" : id === "load" ? "Haus" : id === "ev" ? (n.items.length > 1 ? "Wallboxen" : "Wallbox") : id === "heater" ? (n.items.length === 1 && n.items[0].dev?.kind === "heater" ? "Heizstab" : "Heizung")
-      : nar && id === "grid" ? (n.v < -20 ? "Ins Netz" : "Netz") : nar ? "Speicher" : n.name;
+      : nar && id === "grid" ? (n.v <= -LIVE_W ? "Ins Netz" : "Netz") : nar ? "Speicher" : n.name;
     return html`<button type="button" key=${id} class=${`hl ${cls}${open === id ? " sel" : ""}`} style=${style} disabled=${!n.items.length} aria-expanded=${open === id} onClick=${() => pick(id)}><span>${name}</span><b>${PW(n.v == null ? null : Math.abs(n.v))}</b>${id !== "pv" && html`<small>${n.soc != null ? `${pct(n.soc)} voll` : "\u00a0"}</small>`}</button>`; };
   return html`<div class=${`house${scene.sun.el < 3 ? " night" : ""}`} style=${`height:${H * k}px`}>
     <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} /></svg>
@@ -1190,13 +1205,13 @@ function StreamPicture({ top, low, w, still, open, pick }) {
     return l.map((n, i) => { const o = { n, y, h: hs[i], at: y + (hs[i] - n.p * K) / 2, left: n.p }; y += hs[i] + gap; return o; }); };
   const A = lay(src), B = lay(dst), bands = [];
   for (const a of A) for (const b of B) {
-    const v = Math.min(a.left, b.left); if (v < 20 || a.n.id === b.n.id) continue;
+    const v = Math.min(a.left, b.left); if (v < LIVE_W || a.n.id === b.n.id) continue;
     const t = v * K, y1 = a.at + t / 2, y2 = b.at + t / 2; a.at += t; b.at += t; a.left -= v; b.left -= v;
     bands.push({ id: `${a.n.id}-${b.n.id}`, v, t: Math.max(2, t), y1, y2, a: color(a.n.c), b: color(b.n.c) });
   }
   const curve = (y1, y2) => `M${bw},${y1}C${w / 2},${y1} ${w / 2},${y2} ${w - bw},${y2}`,
     area = (b) => `${curve(b.y1 - b.t / 2, b.y2 - b.t / 2)}V${b.y2 + b.t / 2}C${w / 2},${b.y2 + b.t / 2} ${w / 2},${b.y1 + b.t / 2} ${bw},${b.y1 + b.t / 2}Z`;
-  const box = ({ n, y, h }, right) => { const act = n.p > 20, c = color(n.c);
+  const box = ({ n, y, h }, right) => { const act = flows(n.p), c = color(n.c);
     return html`<button type="button" key=${(right ? "r" : "l") + n.id} class=${`sb${act ? " on" : ""}${open === n.id ? " sel" : ""}`} disabled=${!n.items.length} aria-expanded=${open === n.id} onClick=${() => pick(n.id)} style=${`${right ? "right" : "left"}:0;top:${y}px;width:${bw}px;height:${h}px;${act ? `background:${c};color:${inkOn(c)}` : ""}`}>
       <span>${n.name}</span><b>${n.offline ? "offline" : act ? PW(n.p) : "ruht"}${n.soc != null && (!right || !nar) ? html`<small> ${pct(n.soc)}</small>` : ""}</b></button>`; };
   return html`<div class="stream" style=${`height:${H}px`}><svg viewBox=${`0 0 ${w} ${H}`} aria-hidden="true">${bands.map(b => html`<g key=${b.id}><linearGradient id=${`sg-${b.id}`} gradientUnits="userSpaceOnUse" x1=${bw} x2=${w - bw}><stop stop-color=${b.a} /><stop offset="1" stop-color=${b.b} /></linearGradient>
@@ -1229,7 +1244,7 @@ function Busbar({ st, devs, loads, admin, view }) {
   const all = [...top, ...low], max = Math.max(5000, ...all.map(n => Math.abs(n.v || 0)));
   const H = 176, by0 = H / 2, X = (i, n) => w * (i + 0.5) / n, xs = [...top.map((_, i) => X(i, top.length)), ...low.map((_, i) => X(i, low.length))];
   const line = (n, i, list, up) => {
-    const x = X(i, list.length), a = Math.abs(n.v || 0), on = a > 20, b = on ? 3 + 33 * a / max : 2, y0 = up ? 4 : by0 + 7, y1 = up ? by0 - 7 : H - 4;
+    const x = X(i, list.length), a = Math.abs(n.v || 0), on = flows(a) && !(n.id === "pv" && n.v < 0), b = on ? 3 + 33 * a / max : 2, y0 = up ? 4 : by0 + 7, y1 = up ? by0 - 7 : H - 4;
     const q = Math.max(9, b / 2 + 6), tip = n.down ? y1 : y0, k = n.down ? -1 : 1;                     // Pfeilspitze am Ziel
     return { n, x, b, on, y0, y1, arrow: `M${x - q},${tip + k * 15}H${x + q}L${x},${tip}Z`, s0: n.down ? y0 : tip + 14, s1: n.down ? tip - 14 : y1 };
   };
