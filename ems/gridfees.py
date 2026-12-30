@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .localday import LocalDays
+from .websec import CappedClient
 
 log = logging.getLogger(__name__)
 
@@ -135,7 +136,7 @@ class GridFeeService:
 
     async def refresh(self, client_factory=None) -> dict:
         """Tariftabelle aus dem Projekt holen (z. B. endgültige SNE-T-V); eigene Werte bleiben unberührt."""
-        factory = client_factory or (lambda: httpx.AsyncClient(timeout=20, follow_redirects=True))
+        factory = client_factory or (lambda: CappedClient(timeout=20, follow_redirects=True))
         self.checked = time.time()
         try:
             async with factory() as c:

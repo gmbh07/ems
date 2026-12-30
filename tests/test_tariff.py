@@ -38,7 +38,7 @@ def test_awattar_fetch_parses_eur_mwh(monkeypatch):
     body = {"data": [{"start_timestamp": 0, "end_timestamp": H * 1000, "marketprice": 123.4, "unit": "Eur/MWh"}]}
     transport = httpx.MockTransport(lambda req: httpx.Response(200, json=body))
     real = httpx.AsyncClient
-    monkeypatch.setattr(tmod.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+    monkeypatch.setattr(tmod, "CappedClient", lambda **kw: real(transport=transport, **kw))
     t = Tariff()
     asyncio.run(t._fetch("https://example.invalid/v1/marketdata"))
     assert t.error is None and t.slots == [(0.0, float(H), 12.34)]

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel as _BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def _yaml_off(v):
@@ -21,6 +21,11 @@ def _yaml_off(v):
 
 
 # ============================================================================ Geräte
+class BaseModel(_BaseModel):
+    """Zahlen müssen endlich sein: NaN übersteht jede Grenzprüfung und käme sonst bis in die Regelung."""
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
 class BatteryConfig(BaseModel):
     min_soc: float = 10.0          # % – unterhalb wird nicht mehr entladen
     max_soc: float = 100.0         # % – oberhalb wird nicht mehr geladen
@@ -543,6 +548,7 @@ class ApiConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8080
     api_key: str | None = None           # Header X-API-Key für externe Systeme (Vorgaben)
+    trusted_hosts: list[str] = Field(default_factory=list)   # eigene Internet-Namen des EMS (z. B. hinter einem Reverse-Proxy)
 
 
 class MqttConfig(BaseModel):

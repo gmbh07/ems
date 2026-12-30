@@ -588,6 +588,7 @@ const resolveHelp = (f, data) => FN_OPTS.some(k => typeof f[3]?.[k] === "functio
 const missingFields = (fields, data) => fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => resolveHelp(f, data)).filter(f => f[3]?.required && !(get(data, f[0]) > 0));
 const Fields = ({ fields, data, onChange }) => html`<div class="fields">${fields.filter(f => !f[3]?.show || f[3].show(data)).map(f => html`<${Field} key=${f[0]} f=${resolveHelp(f, data)} value=${get(data, f[0])} onChange=${onChange} />`)}</div>`;
 
+const mailAdmin = d => d.email_enabled && d.smtp_host !== undefined;      // den Mailserver liefert der Server nur dem Administrator
 const SETTINGS = {
   site: { title: "Anlage", fields: [
     ["name", "Name der Anlage", "text"],
@@ -765,11 +766,11 @@ const SETTINGS = {
     ["ntfy_token", "Token (optional)", "pw", { nullable: true, show: d => d.ntfy_enabled }],
     ["telegram_enabled", "Telegram", "bool"],
     ["telegram_token", "Bot-Token", "pw", { show: d => d.telegram_enabled }], ["telegram_chat_id", "Chat-ID", "text", { show: d => d.telegram_enabled }],
-    ["email_enabled", "E-Mail", "bool"],
-    ["smtp_host", "SMTP-Server", "text", { show: d => d.email_enabled }], ["smtp_port", "Port", "num", { nullable: false, show: d => d.email_enabled }],
-    ["smtp_starttls", "STARTTLS", "bool", { show: d => d.email_enabled }],
-    ["smtp_user", "Benutzer", "text", { show: d => d.email_enabled }], ["smtp_password", "Passwort", "pw", { show: d => d.email_enabled }],
-    ["email_from", "Absender", "text", { show: d => d.email_enabled }], ["email_to", "Empfänger", "text", { show: d => d.email_enabled }],
+    ["email_enabled", "E-Mail", "bool", { help: "Den Mailserver trägt der Administrator ein" }],
+    ["smtp_host", "SMTP-Server", "text", { show: mailAdmin }], ["smtp_port", "Port", "num", { nullable: false, show: mailAdmin }],
+    ["smtp_starttls", "STARTTLS", "bool", { show: mailAdmin }],
+    ["smtp_user", "Benutzer", "text", { show: mailAdmin }], ["smtp_password", "Passwort", "pw", { show: mailAdmin }],
+    ["email_from", "Absender", "text", { show: mailAdmin }], ["email_to", "Empfänger", "text", { show: d => d.email_enabled }],
     ["webhook_enabled", "Webhook (JSON-POST)", "bool"], ["webhook_url", "URL", "text", { show: d => d.webhook_enabled }],
   ] },
   system: { title: "System", fields: [

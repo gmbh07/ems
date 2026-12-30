@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 
 from .. import envelope
@@ -56,6 +57,8 @@ class ExternalSetpoints:
         if key not in EXTERNAL_KEYS:
             raise KeyError(key)
         self._pinned.discard(key)
+        if value is not None and not math.isfinite(float(value)):
+            raise ValueError(f"{key}: keine gültige Zahl")
         if value is None:
             self._v.pop(key, None)
         else:
@@ -1208,6 +1211,8 @@ class Controller:
             "grid_target_w": (bc, "grid_target_w"),
             "max_export_w": (site, "max_export_w"), "max_import_w": (site, "max_import_w"),
         }
+        if any(isinstance(v, float) and not math.isfinite(v) for v in kw.values()):
+            raise ValueError("keine gültige Zahl")
         for k, v in kw.items():
             if k in mapping and v is not None:
                 obj, attr = mapping[k]

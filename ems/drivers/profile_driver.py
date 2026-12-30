@@ -36,6 +36,7 @@ plus alle gelesenen Werte. Punkte und Schreibschritte können mit "unit" eine ab
 from __future__ import annotations
 
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -60,6 +61,8 @@ def _reg_count(p: dict) -> int:
 
 def find_profile(name: str, extra_dirs: list[str] | None = None) -> Path:
     name = name.split("@", 1)[0]   # "<profil>@<n>": weitere Marke derselben Registerkarte
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):          # keine Pfade: der Name kommt aus den Einstellungen
+        raise FileNotFoundError(f"Profil '{name[:80]}' nicht gefunden")
     for d in [*(extra_dirs or []), str(PROFILE_DIR)]:
         p = Path(d) / f"{name}.yaml"
         if p.exists():

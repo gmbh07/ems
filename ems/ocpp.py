@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import itertools
 import json
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -38,6 +40,8 @@ STATUS_MAP = {             # OCPP-Status -> EMS-Status (0 kein Auto, 1 verbunden
 CHARGING_STATE = {"Charging": "Charging", "EVConnected": "Preparing", "SuspendedEV": "SuspendedEV",
                   "SuspendedEVSE": "SuspendedEVSE", "Idle": "Available"}
 VERSIONS = ("ocpp2.0.1", "ocpp1.6")      # bevorzugte Reihenfolge beim Aushandeln
+# Die Schnittstelle ist ohne Anmeldung erreichbar (Wallboxen melden sich selbst): Gemeldetes nur begrenzt aufheben
+MAX_UNKNOWN, MAX_MEASURANDS, MAX_TEXT = 30, 120, 120
 PNC_VENDOR = "org.openchargealliance.iso15118pnc"
 SAMPLED = ("Energy.Active.Import.Register,Power.Active.Import,Current.Import,Voltage,Current.Offered,SoC,"
            "Temperature,Power.Offered,Energy.Active.Export.Register,Frequency,Power.Factor")
@@ -111,6 +115,7 @@ class OcppServer:
     def __init__(self):
         self.points: dict[str, ChargePoint] = {}
         self.passwords: dict[str, str] = {}      # optional: Basic-Auth je Ladepunkt (Security Profile 1)
+        self.known: set[str] = set()             # als Gerät eingerichtete Ladepunkte
         self._tx = itertools.count(int(time.time()) % 100000 + 1)
         # Prüfung von Kennungen: f(token, typ, cp_id) -> Accepted | Blocked | Expired | Invalid
         self.authorize = lambda token, typ, cp_id: "Accepted"
@@ -125,6 +130,19 @@ class OcppServer:
             self.points[cp_id] = ChargePoint(cp_id)
         return self.points[cp_id]
 
+    def admit(self, cp_id: str) -> bool:
+        """Verbindung annehmen? Unbekannte Ladepunkte nur in begrenzter Zahl, getrennte machen Platz."""
+        if not 0 < len(cp_id) <= 64 or not cp_id.isprintable():
+            return False
+        if cp_id in self.known or cp_id in self.points:
+            return True
+        unknown = [p for p in self.points.values() if p.cp_id not in self.known]
+        if len(unknown) >= MAX_UNKNOWN:
+            for p in unknown:
+                if not p.connected:
+                    del self.points[p.cp_id]
+        return sum(1 for k in self.points if k not in self.known) < MAX_UNKNOWN
+
     def check_auth(self, cp_id: str, header: str | None) -> bool:
         pw = self.passwords.get(cp_id)
         if not pw:
@@ -135,7 +153,7 @@ class OcppServer:
             user, _, given = base64.b64decode(header[6:]).decode().partition(":")
         except Exception:
             return False
-        return user == cp_id and given == pw
+        return user == cp_id and hmac.compare_digest(given.encode(), pw.encode())
 
     async def serve(self, ws, cp_id: str, version: str | None = None) -> None:
         """WebSocket-Sitzung eines Ladepunkts (ws: starlette.websockets.WebSocket)."""
@@ -365,16 +383,23 @@ class OcppServer:
             meas = s.get("measurand") or "Energy.Active.Import.Register"
             unit_raw = s.get("unit") or (s.get("unitOfMeasure") or {}).get("unit") or ""
             mult = (s.get("unitOfMeasure") or {}).get("multiplier") or 0
-            v *= 10 ** int(mult)
+            if not isinstance(mult, (int, float)) or not -12 <= mult <= 12:     # 10 ** Milliarden hielte das EMS an
+                continue
+            v *= 10.0 ** int(mult)
+            if not math.isfinite(v):
+                continue
+            meas, unit_raw = str(meas)[:MAX_TEXT], str(unit_raw)[:20]
             unit = unit_raw.lower()
-            phase = s.get("phase") or ""
-            ctx = s.get("context") or ""
+            phase = str(s.get("phase") or "")[:10]
+            ctx = str(s.get("context") or "")[:40]
             if unit in ("kw", "kwh", "kvar", "kvarh"):
                 v *= 1000
                 unit_raw = unit_raw[1:]
             # alles aufheben (Anzeige „Daten der Wallbox“)
             key = (meas + ("." + phase if phase else "")).replace("-", "_")
             label = MEASURANDS.get(meas, meas) + (f" {phase}" if phase else "")
+            if key not in cp.measurands and len(cp.measurands) >= MAX_MEASURANDS:
+                continue
             cp.measurands[key] = {"value": v, "unit": unit_raw or ("%" if meas == "SoC" else ""), "label": label,
                                   "context": ctx, "ts": time.time()}
             if meas == "Energy.Active.Import.Register" and not phase:
@@ -467,6 +492,7 @@ class OcppDriver(Driver):
         self.capabilities = {"charge"}
         self.supports_phase_switch = bool(self.options.get("phase_switch", False))
         self.connector = int(self.options.get("connector", 1) or 1)
+        SERVER.known.add(self.cp_id)
         if self.options.get("password"):
             SERVER.passwords[self.cp_id] = str(self.options["password"])
 

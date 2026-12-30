@@ -31,6 +31,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .websec import CappedClient
+
 log = logging.getLogger(__name__)
 
 USER_AGENT = "ems-pv-prognose/1.0"
@@ -322,7 +324,7 @@ class ForecastService:
         self.db = db
         self.get_cfg = get_cfg            # -> ForecastConfig
         self.get_tz = get_tz
-        self.client_factory = lambda: httpx.AsyncClient(timeout=20, follow_redirects=True,
+        self.client_factory = lambda: CappedClient(timeout=20, follow_redirects=True,
                                                         headers={"User-Agent": USER_AGENT})
         self.raw: dict[int, float] = {}   # Rohprognose W je Stundenbeginn (bei mehreren Quellen: kombiniert)
         self.factor = 1.0

@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .websec import CappedClient
+
 log = logging.getLogger(__name__)
 
 AWATTAR = {"awattar_at": "https://api.awattar.at/v1/marketdata",
@@ -50,7 +52,7 @@ class Tariff:
     async def _fetch(self, url: str) -> None:
         self.updated = time.time()
         try:
-            async with httpx.AsyncClient(timeout=10) as c:
+            async with CappedClient(timeout=10) as c:
                 start = int((time.time() - 3600) * 1000)
                 r = await c.get(url, params={"start": start, "end": start + 2 * 86400 * 1000})
                 r.raise_for_status()

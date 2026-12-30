@@ -42,6 +42,9 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+_DUMMY = hash_password(secrets.token_hex(16))
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -226,10 +229,11 @@ class Auth:
 
     def login(self, username: str, password: str) -> str | None:
         u = self.db.one("SELECT * FROM users WHERE lower(username)=lower(?)", (username,))
-        if not u:
+        if not u or u["pw_hash"] == NO_PASSWORD and password:
+            verify_password(password, _DUMMY)            # gleich lange rechnen: die Dauer verrät sonst, ob es den Benutzer gibt
             return None
         if u["pw_hash"] == NO_PASSWORD:
-            if password or u["role"] == "admin":
+            if u["role"] == "admin":
                 return None
         elif not verify_password(password, u["pw_hash"]):
             return None

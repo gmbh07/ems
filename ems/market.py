@@ -20,6 +20,7 @@ import httpx
 
 from .economy import MARKET_KEY, spot_key, url_key
 from .prices import USER_AGENT, PriceError, _number, _text
+from .websec import CappedClient
 
 log = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ class MarketService:
         self.status = {"ok": None, "checked": None, "error": None, "count": 0, "latest": None}   # Marktpreis
         self.spot_status = {"ok": None, "checked": None, "error": None, "fetched": 0}
         self.url_status = {"ok": None, "checked": None, "results": {}}
-        self.client_factory = lambda: httpx.AsyncClient(timeout=20, follow_redirects=True,
+        self.client_factory = lambda: CappedClient(timeout=20, follow_redirects=True,
                                                         headers={"User-Agent": USER_AGENT})
 
     def store(self, values: list[tuple[date, float]]) -> int:

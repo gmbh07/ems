@@ -58,7 +58,8 @@ async def amain(config_path: str) -> None:
         """Weboberfläche. Ist der Port belegt, läuft die Regelung weiter und es wird erneut versucht."""
         while not stop.is_set():
             server = uvicorn.Server(uvicorn.Config(app, host=boot.api.host, port=boot.api.port, log_level="warning",
-                                                   lifespan="off", timeout_graceful_shutdown=5))
+                                                   lifespan="off", timeout_graceful_shutdown=5,
+                                                   ws_max_size=1024 * 1024, limit_concurrency=300, server_header=False))
             server.install_signal_handlers = lambda: None  # Signale selbst behandeln
             servers[:] = [server]
             try:

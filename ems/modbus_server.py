@@ -78,6 +78,7 @@ GRID_SPLIT = {"grid_import_w": "Netzbezug-Leistung", "grid_export_w": "Netzeinsp
 # Blöcke der automatischen Vergabe
 BLOCK_SYS, BLOCK_SITE, BLOCK_SITE_ENERGY, BLOCK_DEV0, BLOCK_DEV = 0, 100, 200, 1000, 100
 BLOCK_LOGIC = 300
+MAX_CONNS, IDLE_S = 64, 900.0          # gleichzeitige Verbindungen; ohne Anfrage wird nach 15 min getrennt
 
 
 def _slug(text: str) -> str:
@@ -130,6 +131,7 @@ class ModbusRelay:
         self._task: asyncio.Task | None = None
         self.error: str | None = None
         self.clients: dict[str, float] = {}         # Adresse → letzte Anfrage
+        self._conns = 0
         self.requests = 0
         self.last_update: float | None = None
         self._started = time.monotonic()
@@ -499,13 +501,19 @@ class ModbusRelay:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         name = f"{peer[0]}" if peer else "?"
+        if self._conns >= MAX_CONNS:                    # sonst belegt ein einzelnes Gerät alle Verbindungen des EMS
+            writer.close()
+            return
+        self._conns += 1
         try:
             while True:
-                head = await reader.readexactly(7)
+                head = await asyncio.wait_for(reader.readexactly(7), IDLE_S)
                 tid, pid, length, unit = struct.unpack(">HHHB", head)
                 if length < 2 or length > 256:
                     break
-                pdu = await reader.readexactly(length - 1)
+                pdu = await asyncio.wait_for(reader.readexactly(length - 1), 30)
+                if len(self.clients) > 500:
+                    self.clients.clear()
                 self.clients[name] = time.time()
                 self.requests += 1
                 cfg = self.config()
@@ -514,9 +522,10 @@ class ModbusRelay:
                 resp = self._pdu(pdu, name, cfg)
                 writer.write(struct.pack(">HHHB", tid, pid, len(resp) + 1, unit) + resp)
                 await writer.drain()
-        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError):
             pass
         finally:
+            self._conns -= 1
             try:
                 writer.close()
             except Exception:                              # noqa: BLE001

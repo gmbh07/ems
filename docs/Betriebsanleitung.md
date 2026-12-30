@@ -127,7 +127,7 @@ Unter **Benutzer** legt ein Administrator Benutzer an und weist jedem ein **Bere
 
 *Ändern* schließt das Bedienen ein, zum Beispiel den Lademodus auf der Übersicht. Eine Änderung am Modell gilt sofort für alle Benutzer mit diesem Modell.
 
-Dem Administrator vorbehalten bleiben: Benutzer und Modelle verwalten, Einrichtung, API-Keys, Datensicherung und Analyse-Export.
+Dem Administrator vorbehalten bleiben: Benutzer und Modelle verwalten, Einrichtung, API-Keys, Mailserver, Datensicherung und Analyse-Export.
 Die Seiten der Wirtschaftlichkeit nutzen eine gemeinsame Berechnung. Wer eine davon lesen darf, kann über die Schnittstelle auch deren
 übrige Ergebnisse abrufen.
 
@@ -142,9 +142,19 @@ Er darf immer nur lesen, auch wenn sein Modell mehr erlaubt.
 Auf der Anmeldeseite **Passwort vergessen?** wählen. Dafür muss vorher eines davon eingerichtet sein:
 
 - **Wiederherstellungscode:** unter **Mein Konto** (unten im Menü) erzeugen und sicher aufbewahren. Er gilt einmal und braucht keine E-Mail.
-- **Code per E-Mail:** unter **Mein Konto** eine E-Mail-Adresse eintragen. Zusätzlich muss unter **Alarme** der Mailserver eingerichtet sein. Der Code gilt 15 Minuten.
+- **Code per E-Mail:** unter **Mein Konto** eine E-Mail-Adresse eintragen. Zusätzlich muss unter **Alarme** der Mailserver eingerichtet sein (nur durch den Administrator). Der Code gilt 15 Minuten.
 
 Sonst setzt ein Administrator das Passwort unter **Benutzer** neu. Ist auch das Passwort des Administrators verloren, hilft am Gerät `sudo ems-setup`.
+
+### Sicherheit
+
+- **Nicht ins Internet stellen.** Keine Portfreigabe im Router anlegen. Für unterwegs ein VPN verwenden.
+- **Falsches Passwort:** Nach 5 Fehlversuchen steht auf der Anmeldeseite, wie lange zu warten ist (5 Sekunden bis 15 Minuten).
+  Andere Geräte und bestehende Anmeldungen sind davon nicht betroffen. In den **Ereignissen** steht dann „Wiederholt falsche Anmeldung“.
+- **Eigener Internet-Name** (z. B. hinter einem Reverse-Proxy): Darunter klappt nur die Anmeldung mit Passwort. Soll auch die
+  Anmeldung ohne Passwort gehen, den Namen in `/etc/ems/config.yaml` unter `api: trusted_hosts` eintragen und das EMS neu starten.
+- **Wechselrichter, Speicher und Wallboxen** möglichst in ein eigenes Netz ohne Gäste legen. Modbus kennt kein Passwort.
+- **Schreiben am Modbus-Server** nur freigeben, wenn es gebraucht wird.
 
 ### Als App am iPhone oder iPad
 

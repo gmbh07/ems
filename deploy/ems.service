@@ -22,10 +22,18 @@ KillSignal=SIGTERM
 NoNewPrivileges=true
 # Modbus-Server des EMS darf Port 502 öffnen (nur diese eine Berechtigung)
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadOnlyPaths=/etc/ems
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+UMask=0027
+# viele offene Verbindungen dürfen die Regelung nicht aufhalten
+LimitNOFILE=8192
 # Datenbank (Geräte, Einstellungen, Benutzer, Statistik): /var/lib/ems
 StateDirectory=ems
 StateDirectoryMode=0750

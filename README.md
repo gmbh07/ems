@@ -57,7 +57,7 @@ Vergütungen.
 - Herstellerunabhängige Aufteilung, Failsafe bei Ausfall des Netzzählers, Verfall externer Vorgaben,
   Freigabe aller Vorgaben beim Beenden
 
-**Schnittstellen:** Home Assistant (MQTT Discovery, Werte und Vorgaben), REST-API mit API-Key (`/api/docs`), MQTT,
+**Schnittstellen:** Home Assistant (MQTT Discovery, Werte und Vorgaben), REST-API mit API-Key (`/api/docs`, nach Anmeldung), MQTT,
 Modbus-TCP-Server (Relay mit Vorlagen für Loxone, ioBroker, Home Assistant), Prometheus `/metrics`
 
 ## Unterstützte Geräte
@@ -349,6 +349,38 @@ Funktion haben selbst noch keine Rückkehr-Funktion in der Oberfläche; von dort
 **Auf der Konsole:** `sudo ems-setup` → „Aktualisieren“, oder ohne Menü
 `curl -fsSL https://raw.githubusercontent.com/gmbh07/ems/main/deploy/install.sh | sudo bash -s -- --update --unattended`.
 Installationen vor dieser Version einmalig so aktualisieren – danach steht der Knopf in der Oberfläche bereit.
+
+## Sicherheit
+
+Das EMS ist für das Heimnetz gedacht. **Nicht per Portfreigabe ins Internet stellen**, für unterwegs ein VPN verwenden
+(z. B. WireGuard).
+
+| Schutz | Wirkung |
+|---|---|
+| Anmeldung | Passwörter als scrypt-Hash. Nach 5 Fehlversuchen wächst die Wartezeit je Gegenstelle von 5 Sekunden bis 15 Minuten. Dazu kommt eine Meldung in den Ereignissen. Bestehende Anmeldungen laufen weiter. |
+| Fremde Webseiten | Schreiben nur mit eigener Kopfzeile, strenge Content-Security-Policy, kein Einbetten in fremde Seiten, OCPP lehnt Verbindungen fremder Webseiten ab |
+| Fremder Rechnername | Unter einem Internet-Namen gehen Ersteinrichtung, Anmeldung ohne Passwort und offene Metriken nicht (Schutz vor DNS-Rebinding). IP-Adresse, `ems`, `ems.local`, `ems.fritz.box` usw. funktionieren immer. |
+| Eingaben aus dem Netzwerk | Begrenzte Anfragegröße (ohne Anmeldung 64 KB), begrenzte Zahl unbekannter OCPP-Ladepunkte und Modbus-Verbindungen, keine ungültigen Zahlen (NaN, unendlich) in Vorgaben |
+| Rechte | Alle Datenabfragen prüfen die Berechtigung im Server. Mailserver, Benutzer, API-Keys und Datensicherung sind dem Administrator vorbehalten. |
+| Betrieb | Der Dienst läuft als Benutzer `ems` ohne Root-Rechte und kann das eigene Programm nicht ändern (es gehört root). |
+| Update | „Zurückkehren“ nimmt nur Versionen an, die wirklich zum Zweig dieses Projekts gehören. Das Update-Skript prüft das zusätzlich selbst. |
+
+Eigener Name hinter einem Reverse-Proxy, in `/etc/ems/config.yaml`:
+
+```yaml
+api:
+  trusted_hosts: [ems.example.org]
+```
+
+**Was das EMS nicht verhindern kann**
+
+- Modbus kennt kein Passwort. Wer im selben Netz ist, kann Geräte direkt ansprechen, auch am EMS vorbei. Wechselrichter,
+  Speicher und Wallboxen gehören deshalb in ein eigenes Netz (VLAN) ohne Gäste und ohne Internet. Schreiben über den
+  Modbus-Server des EMS nur freigeben, wenn es gebraucht wird.
+- Die Oberfläche läuft über HTTP, das Passwort geht unverschlüsselt durchs Heimnetz. Für HTTPS einen Reverse-Proxy davorsetzen.
+- Updates kommen aus diesem GitHub-Projekt. Das Konto dort braucht ein starkes Passwort und eine Zwei-Faktor-Anmeldung.
+- OCPP-Wallboxen ohne Passwort kann ein Gerät im selben Netz nachahmen. In den Geräteeinstellungen ein Passwort setzen,
+  wenn die Wallbox das unterstützt.
 
 ## Demo-Modus
 

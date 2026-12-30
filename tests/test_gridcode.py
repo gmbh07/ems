@@ -114,7 +114,7 @@ async def test_read_sunspec_1xx_and_compare():
     prot = gridcode.protocol(cfg, [{"id": "wr", "name": "WR", "read": r}], "admin")
     assert prot["devices"][0]["summary"]["bad"] == 1
     page = gridcode.render_html({**prot, "id": 1}, cfg)
-    assert "weicht ab" in page and "SN0001" in page and "<script" not in page
+    assert "weicht ab" in page and "SN0001" in page and page.count("<script") == 1        # nur der eigene Druckknopf
 
 
 async def test_read_705_and_missing_models():

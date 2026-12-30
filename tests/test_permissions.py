@@ -48,7 +48,6 @@ def test_pages_match_ui():
 async def test_every_route_has_a_rule(client):  # noqa: F811
     """Neue Schnittstellen müssen einem Menüpunkt zugeordnet oder bewusst dem Administrator vorbehalten werden."""
     open_ = {"/api/auth/state", "/api/auth/setup", "/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/reset",
-             "/api/docs", "/api/openapi.json", "/api/docs/oauth2-redirect",
              "/api/loxone/values", "/api/loxone/cmd/{cmd}/{value}"}           # eigene Prüfung bzw. ohne Anmeldung
     routes = {(m, r.path) for r in client._transport.app.routes if getattr(r, "methods", None)
               for m in r.methods if m != "HEAD" and r.path.startswith("/api/")}
@@ -120,7 +119,8 @@ async def test_secrets_hidden_without_write(client):  # noqa: F811
     await user_with(client, {"alerts": "read", "devices": "read"})
     text = (await client.get("/api/settings")).text + (await client.get("/api/devices")).text \
         + (await client.get("/api/devices/a")).text
-    assert "sehrgeheim" not in text and "tok123" not in text and "geraetgeheim" not in text and "smtp_host" in text
+    assert "sehrgeheim" not in text and "tok123" not in text and "geraetgeheim" not in text and "ntfy_topic" in text
+    assert "smtp_host" not in text                                  # Mailserver: nur der Administrator
 
 
 async def test_models_manage(client):  # noqa: F811

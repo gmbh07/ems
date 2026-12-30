@@ -11,11 +11,37 @@ import ast
 import operator
 from functools import lru_cache
 
+
+def _num(*xs) -> None:
+    if any(not isinstance(x, (int, float)) for x in xs):
+        raise TypeError("keine Zahl")
+
+
+def _pow(a, b):
+    """Potenz mit Kommazahlen: ganzzahlig würde 9**9**9 das EMS anhalten."""
+    _num(a, b)
+    r = float(a) ** float(b)
+    if isinstance(r, complex):
+        raise TypeError("keine reelle Zahl")
+    return int(r) if isinstance(a, int) and isinstance(b, int) and b >= 0 and abs(r) < 2 ** 53 else r
+
+
+def _mul(a, b):
+    _num(a, b)                                    # Text mal Zahl ergäbe beliebig lange Texte
+    return a * b
+
+
+def _shl(a, b):
+    if not 0 <= b <= 64:
+        raise TypeError("Verschiebung nicht erlaubt")
+    return a << b
+
+
 _BIN = {
-    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: _mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
-    ast.Pow: operator.pow, ast.BitAnd: operator.and_, ast.BitOr: operator.or_,
-    ast.BitXor: operator.xor, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+    ast.Pow: _pow, ast.BitAnd: operator.and_, ast.BitOr: operator.or_,
+    ast.BitXor: operator.xor, ast.LShift: _shl, ast.RShift: operator.rshift,
 }
 _UNARY = {ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Not: operator.not_, ast.Invert: operator.invert}
 _CMP = {
@@ -131,5 +157,5 @@ def evaluate(src, env: dict):
     except TypeError:
         # typischerweise Rechnen mit None -> Wert nicht verfügbar
         return None
-    except ZeroDivisionError:
+    except (ZeroDivisionError, OverflowError):
         return None

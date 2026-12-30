@@ -28,21 +28,24 @@ import secrets
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import Field, ValidationError
 from starlette.background import BackgroundTask
+from starlette.requests import cookie_parser
 
 from . import __version__, permissions
 from .app import EmsApp
 from .auth import RESET_MINUTES
 from .compress import CompressText, PackedStatic
-from .config import SETTINGS_SECTIONS
+from .config import SETTINGS_SECTIONS, BaseModel
 from .drivers import catalog
 from .drivers.base import CANONICAL
 from .drivers.loxone import number
 from .notify import SITE_METRICS
 from .ocpp import SERVER as OCPP
 from .recorder import energy_report, history
+from .websec import BodyLimit, LoginGuard, SecurityHeaders, docs_page, foreign_origin, local_name, peer
 
 STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "ems_session"
@@ -207,8 +210,9 @@ def _err(exc: Exception) -> HTTPException:
 
 def create_app(ems: EmsApp) -> FastAPI:
     app = FastAPI(title="EMS", version=__version__, description="Energie-Management-System",
-                  docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
+                  docs_url=None, redoc_url=None, openapi_url=None)       # eigene Seite /api/docs, nur nach Anmeldung
     db, auth = ems.db, ems.auth
+    guard, pw_checks, trusted = LoginGuard(), asyncio.Semaphore(3), ems.boot.api.trusted_hosts
     mails: set[asyncio.Task] = set()
 
     @app.exception_handler(sqlite3.Error)
@@ -216,6 +220,11 @@ def create_app(ems: EmsApp) -> FastAPI:
         log.error("%s %s: Datenbank: %s", request.method, request.url.path, exc)
         text = "Der Speicherplatz ist voll – nicht gespeichert." if "full" in str(exc) else f"Datenbankfehler: {exc}"
         return JSONResponse({"detail": text + " Die Regelung läuft mit den bisherigen Einstellungen weiter."}, 507)
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_input(request: Request, exc: RequestValidationError):
+        """Ohne die Eingabe selbst: Sie kann ein Passwort enthalten, und NaN lässt sich nicht als JSON zurückschicken."""
+        return JSONResponse({"detail": [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]}, 422)
 
     # ------------------------------------------------------------------ Berechtigungen
     def key_principal(key: str) -> dict | None:
@@ -329,6 +338,9 @@ def create_app(ems: EmsApp) -> FastAPI:
                         media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
     app.add_middleware(CompressText)
+    app.add_middleware(BodyLimit, known=lambda h: bool(key_principal(h["x-api-key"])) if h.get("x-api-key") else
+                       bool(auth.user_for_token(cookie_parser(h.get("cookie", "")).get(COOKIE))))
+    app.add_middleware(SecurityHeaders)
     app.mount("/static", PackedStatic(directory=STATIC), name="static")
 
     # ------------------------------------------------------------------ Anmeldung
@@ -339,8 +351,8 @@ def create_app(ems: EmsApp) -> FastAPI:
         except HTTPException:
             user = None
         return {"setup_required": db.count_users() == 0, "user": user, "site_name": ems.cfg.site.name, "ui": _asset_version(),
-                "demo": ems.cfg.system.demo, "version": __version__,
-                # vor der Anmeldung: Benutzer ohne Passwort zur Auswahl, „Passwort vergessen“ per E-Mail möglich?
+                "demo": ems.cfg.system.demo, "version": __version__ if user else None,
+                # vor der Anmeldung: „Passwort vergessen“ per E-Mail möglich?
                 "reset_mail": ems.notifier.can_mail,
                 "colors": ems.cfg.system.colors if user else {},
                 "menu_order": json.loads(db.get_meta(f"menu_order:{user['id']}") or "[]")
@@ -348,10 +360,31 @@ def create_app(ems: EmsApp) -> FastAPI:
                 "design": (db.get_meta(f"ui_design:{user['id']}") if user and user.get("via") == "cookie" else None) or "neu",
                 "picture": (db.get_meta(f"ui_picture:{user['id']}") if user and user.get("via") == "cookie" else None) or "haus"}
 
+    def _wait(key: str) -> None:
+        """Bremse gegen Durchprobieren (websec.LoginGuard)."""
+        left = guard.attempt(key)
+        if left > 0:
+            s = int(left) + 1
+            raise HTTPException(429, f"Zu viele Fehlversuche. Bitte in {s} Sekunden erneut versuchen." if s < 120 else
+                                f"Zu viele Fehlversuche. Bitte in {s // 60} Minuten erneut versuchen.", {"Retry-After": str(s)})
+
+    def _failed(key: str, what: str) -> None:
+        n = guard.report(key)
+        if n:
+            ems.alerts.event("warning", f"Wiederholt falsche {what}", f"{n} Fehlversuche von {key.partition(':')[2]}. "
+                             "Weitere Versuche werden gebremst.")
+
+    def _only_local(request: Request, what: str) -> None:
+        """Schutz vor fremden Webseiten, die ihren Namen auf das EMS zeigen lassen (DNS-Rebinding)."""
+        if not local_name(request.headers.get("host"), trusted):
+            raise HTTPException(403, f"{what} ist nur über die IP-Adresse oder einen Namen im Heimnetz möglich. Einen eigenen "
+                                     "Namen in der config.yaml unter api: trusted_hosts eintragen.")
+
     @app.post("/api/auth/setup")
     def auth_setup(body: UserIn, request: Request, response: Response):
         if db.count_users() > 0:
             raise HTTPException(409, "Es gibt bereits einen Administrator")
+        _only_local(request, "Die Ersteinrichtung")
         try:
             auth.create_user(body.username, body.password or "", "admin")
         except ValueError as exc:
@@ -360,11 +393,18 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/auth/login")
-    def login(body: LoginIn, request: Request, response: Response):
-        token = auth.login(body.username, body.password)
+    async def login(body: LoginIn, request: Request, response: Response):
+        if not body.password:
+            _only_local(request, "Die Anmeldung ohne Passwort")
+        key = f"login:{peer(request)}"
+        _wait(key)
+        async with pw_checks:                        # Prüfen kostet Rechenzeit: höchstens drei gleichzeitig
+            token = await asyncio.to_thread(auth.login, body.username, body.password)
         if not token:
-            time.sleep(1)    # Brute-Force bremsen
+            _failed(key, "Anmeldung")
+            await asyncio.sleep(1)
             raise HTTPException(401, "Benutzername oder Passwort falsch")
+        guard.ok(key)
         set_cookie(response, token, request)
         return {"ok": True}
 
@@ -377,8 +417,9 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/auth/forgot")
-    async def forgot(body: ForgotIn):
+    async def forgot(body: ForgotIn, request: Request):
         """Code zum Zurücksetzen per E-Mail. Die Antwort verrät nicht, ob es den Benutzer gibt."""
+        _wait(f"forgot:{peer(request)}")
         if not ems.notifier.can_mail:
             raise HTTPException(400, "Es ist kein Mailserver eingerichtet. Bitte den Wiederherstellungscode verwenden "
                                      "oder einen Administrator fragen.")
@@ -401,24 +442,34 @@ def create_app(ems: EmsApp) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/auth/reset")
-    async def reset_password(body: ResetIn):
+    async def reset_password(body: ResetIn, request: Request):
         """Neues Passwort mit Code aus der E-Mail oder mit Wiederherstellungscode."""
+        key = f"login:{peer(request)}"
+        _wait(key)
         try:
             name = await db.run(auth.finish_reset, body.username, body.code, body.new_password)
         except ValueError as exc:
             raise _err(exc)
         if not name:
-            await asyncio.sleep(1)                   # Durchprobieren bremsen
+            _failed(key, "Codes")
+            await asyncio.sleep(1)
             raise HTTPException(400, "Benutzername oder Code ist falsch, oder der Code ist abgelaufen")
+        guard.ok(key)
         ems.alerts.event("warning", f"Passwort von „{name}“ zurückgesetzt", "Mit Code auf der Anmeldeseite")
         return {"ok": True}
 
     def _own_account(user: dict, password: str) -> None:
         if user.get("via") != "cookie" or user.get("guest"):
             raise HTTPException(400, "Nur für Benutzer mit Passwort")
+        _check_own(user, password, "Das Passwort ist falsch")
+
+    def _check_own(user: dict, password: str, text: str) -> None:
+        """Eigenes Passwort bestätigen. Auch hier gebremst: sonst ließe es sich mit einer fremden Sitzung erraten."""
+        key = f"konto:{user['username']}"
+        _wait(key)
         if not auth.check_password(user["id"], password):
-            time.sleep(1)
-            raise HTTPException(400, "Das Passwort ist falsch")
+            raise HTTPException(400, text)
+        guard.ok(key)
 
     @app.put("/api/auth/account")
     def account(body: AccountIn, user=Depends(viewer)):
@@ -442,9 +493,7 @@ def create_app(ems: EmsApp) -> FastAPI:
             raise HTTPException(400, "Nur für angemeldete Benutzer")
         if user.get("guest"):
             raise HTTPException(400, "Dieser Benutzer hat kein Passwort")
-        if not auth.check_password(user["id"], body.old_password):
-            time.sleep(1)
-            raise HTTPException(400, "Bisheriges Passwort ist falsch")
+        _check_own(user, body.old_password, "Bisheriges Passwort ist falsch")
         try:
             auth.update_user(user["id"], password=body.new_password)
         except ValueError as exc:
@@ -532,6 +581,15 @@ def create_app(ems: EmsApp) -> FastAPI:
         except ValueError as exc:
             raise _err(exc)
         return {"ok": True}
+
+    # ------------------------------------------------------------------ Beschreibung der Schnittstelle
+    @app.get("/api/docs", dependencies=[Depends(viewer)], include_in_schema=False)
+    def api_docs():
+        return HTMLResponse(docs_page(app.openapi()))
+
+    @app.get("/api/openapi.json", dependencies=[Depends(viewer)], include_in_schema=False)
+    def api_schema():
+        return app.openapi()
 
     # ------------------------------------------------------------------ Status
     @app.get("/api/status", dependencies=[Depends(viewer)])
@@ -1165,7 +1223,7 @@ def create_app(ems: EmsApp) -> FastAPI:
         if not p:
             raise HTTPException(404, "Protokoll nicht gefunden")
         if format == "html":
-            return HTMLResponse(gridcode.render_html(p, ems.cfg))
+            return HTMLResponse(gridcode.render_html(p, ems.cfg), headers={"Content-Security-Policy": gridcode.PRINT_CSP})
         return p
 
     @app.delete("/api/nak/protocol/{pid}", dependencies=[Depends(admin)])
@@ -1257,7 +1315,10 @@ def create_app(ems: EmsApp) -> FastAPI:
     # ------------------------------------------------------------------ OCPP (Wallbox verbindet sich zum EMS)
     @app.websocket("/ocpp/{cp_id}")
     async def ocpp_ws(ws: WebSocket, cp_id: str):
-        if not OCPP.check_auth(cp_id, ws.headers.get("authorization")):
+        why = "fremde Webseite" if foreign_origin(ws.headers, trusted) else "zu viele unbekannte Ladepunkte" \
+            if not OCPP.admit(cp_id) else "falsches Passwort" if not OCPP.check_auth(cp_id, ws.headers.get("authorization")) else None
+        if why:
+            log.warning("OCPP: Verbindung von %s abgelehnt (%s)", ws.client.host if ws.client else "?", why)
             await ws.close(code=1008)
             return
         protos = [p.strip() for p in (ws.headers.get("sec-websocket-protocol") or "").split(",") if p.strip()]
@@ -2805,11 +2866,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         return ems.updater.status()
 
     @app.post("/api/system/update", dependencies=[Depends(admin)])
-    def update_start(body: dict | None = Body(None)):
+    async def update_start(body: dict | None = Body(None)):
         body = body or {}
         action = str(body.get("action") or "update")
         try:
-            ems.updater.request(action, body.get("commit"), body.get("restore_db") or None)
+            commit = await ems.updater.known_commit(body.get("commit")) if action == "rollback" else None
+            ems.updater.request(action, commit, body.get("restore_db") or None)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
         except ValueError as exc:
@@ -2944,7 +3006,7 @@ def create_app(ems: EmsApp) -> FastAPI:
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics(request: Request):
-        if not ems.cfg.system.public_metrics:
+        if not ems.cfg.system.public_metrics or not local_name(request.headers.get("host"), trusted):
             viewer(request)
         lines = []
 

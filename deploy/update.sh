@@ -25,11 +25,22 @@ INFO="$APP_DIR/install-info.json"
 CONF="${EMS_CONF:-/etc/ems/config.yaml}"
 PY="${EMS_PYTHON:-$APP_DIR/venv/bin/python}"
 
-install -m 640 -o root -g ems /dev/null "$LOG" 2>/dev/null || : > "$LOG"
-exec >>"$LOG" 2>&1
+# In $STATE_DIR darf der Dienst (Benutzer ems) schreiben und löschen. Dieses Skript läuft als root und schreibt dort deshalb
+# nur als Benutzer ems: Eine untergeschobene Verknüpfung (Symlink) führt sonst zu fremden Systemdateien.
+as_ems() { if [[ $EUID -eq 0 ]] && id ems &>/dev/null; then runuser -u ems -- "$@"; else "$@"; fi; }
 
-status() { printf '{"state": "%s", "time": %s, "message": "%s", "action": "%s"}\n' "$1" "$(date +%s)" "$2" "${ACTION:-update}" > "$STATUS.tmp"
-           chgrp ems "$STATUS.tmp" 2>/dev/null; chmod 640 "$STATUS.tmp"; mv -f "$STATUS.tmp" "$STATUS"; }
+as_ems rm -f "$LOG" "$STATUS.tmp"
+exec > >(as_ems sh -c 'umask 027; exec cat >> "$1"' sh "$LOG") 2>&1
+LOG_PID=$!
+# Der Auftrag bleibt bis zum Ende liegen (Stromausfall während des Updates). Zuletzt das Protokoll fertig schreiben lassen.
+finish() {
+  as_ems rm -f "$ACTION_FILE"; exec >&- 2>&-
+  for _ in $(seq 50); do kill -0 "$LOG_PID" 2>/dev/null || break; sleep 0.1; done
+}
+trap finish EXIT
+
+status() { printf '{"state": "%s", "time": %s, "message": "%s", "action": "%s"}\n' "$1" "$(date +%s)" "$2" "${ACTION:-update}" \
+             | as_ems sh -c 'umask 027; cat > "$1.tmp" && mv -f "$1.tmp" "$1"' sh "$STATUS"; }
 
 json_get() { sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" "$2" 2>/dev/null | head -n1; }
 
@@ -39,8 +50,6 @@ if [[ -f "$ACTION_FILE" ]]; then
   ACTION="$(json_get action "$ACTION_FILE")"; ACTION="${ACTION:-update}"
   TARGET="$(json_get commit "$ACTION_FILE")"
   RESTORE="$(json_get restore_db "$ACTION_FILE")"
-  # Der Auftrag bleibt bis zum Ende liegen (Stromausfall während des Updates)
-  trap 'rm -f "$ACTION_FILE"' EXIT
 fi
 if [[ "$ACTION" == rollback ]]; then
   if ! [[ "$TARGET" =~ ^[0-9a-f]{7,40}$ ]]; then
@@ -66,22 +75,25 @@ print(load_config('$CONF').database)" 2>/dev/null)"
 DB="${DB:-$STATE_DIR/ems.db}"
 CUR="$(json_get commit "$INFO")"
 BACKUP=""
-mkdir -p "$BACKUP_DIR"; chgrp ems "$BACKUP_DIR" 2>/dev/null; chmod 750 "$BACKUP_DIR"
+# frühere Fassungen legten diese Dateien als root an
+chown -h ems:ems "$BACKUP_DIR" "$HISTORY" "$STATUS" 2>/dev/null
+as_ems mkdir -p -m 750 "$BACKUP_DIR"
 if [[ -f "$DB" ]]; then
   BACKUP="ems-$(date +%Y%m%d-%H%M%S)-${CUR:0:7}.db"
   echo "Sichere Datenbank nach $BACKUP_DIR/$BACKUP …"
-  if "$PY" -I -c "import sqlite3, sys
+  if as_ems "$PY" -I -c "import os, sqlite3, sys
+os.umask(0o027)
 src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2])
 src.backup(dst); dst.close(); src.close()" "$DB" "$BACKUP_DIR/$BACKUP"; then
-    chgrp ems "$BACKUP_DIR/$BACKUP" 2>/dev/null; chmod 640 "$BACKUP_DIR/$BACKUP"
     # nur die neuesten Sicherungen behalten
-    ls -1t "$BACKUP_DIR"/ems-*.db 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+    as_ems sh -c 'ls -1t "$1"/ems-*.db 2>/dev/null | tail -n +"$2" | xargs -r rm -f' sh "$BACKUP_DIR" $((KEEP_BACKUPS + 1))
   else
     echo "Warnung: Datenbank-Sicherung fehlgeschlagen"; BACKUP=""
   fi
 fi
 if [[ -f "$INFO" ]]; then
-  H_BACKUP="$BACKUP" "$PY" -I -c "import json, os, sys, time
+  as_ems env H_BACKUP="$BACKUP" "$PY" -I -c "import json, os, sys, time
+os.umask(0o027)
 info, hist = {}, []
 try: info = json.load(open(sys.argv[1]))
 except Exception: pass
@@ -100,7 +112,6 @@ if info.get('commit'):
     hist.insert(0, info)
     json.dump(hist[:20], open(sys.argv[2] + '.tmp', 'w'), ensure_ascii=False, indent=1)
     os.replace(sys.argv[2] + '.tmp', sys.argv[2])" "$INFO" "$HISTORY" "$APP_DIR/ems/__init__.py"
-  chgrp ems "$HISTORY" 2>/dev/null; chmod 640 "$HISTORY" 2>/dev/null
 fi
 
 # ------------------------------------------------------------------ Quellcode der Zielversion holen
@@ -110,6 +121,19 @@ if [[ ! -d "$SRC_DIR/.git" ]]; then
 fi
 git -C "$SRC_DIR" remote set-url origin "$REPO"
 if [[ "$ACTION" == rollback ]]; then
+  # Gehört die Version zum Zweig? GitHub liefert über die Adresse eines Projekts auch Stände aus fremden Kopien (Forks).
+  # Geprüft wird hier als root und nicht nur in der Weboberfläche. Geladen werden dafür nur die Versionsangaben.
+  CHECK="$(mktemp -d)"
+  if ! git clone -q --bare --filter=tree:0 --single-branch --branch "$BRANCH" "$REPO" "$CHECK/repo"; then
+    rm -rf "$CHECK"; status failed "Quellcode konnte nicht geladen werden"; echo "Versionsliste nicht abrufbar"; exit 1
+  fi
+  export GIT_NO_LAZY_FETCH=1                      # unbekannte Versionen nicht nachladen
+  git -C "$CHECK/repo" merge-base --is-ancestor "$TARGET" "$BRANCH" 2>/dev/null; known=$?
+  unset GIT_NO_LAZY_FETCH
+  rm -rf "$CHECK"
+  if [[ $known -ne 0 ]]; then
+    status failed "Diese Version gehört nicht zum EMS"; echo "Version $TARGET ist nicht Teil von $BRANCH – abgebrochen"; exit 1
+  fi
   echo "Hole Version ${TARGET:0:7} …"
   git -C "$SRC_DIR" fetch -q --depth 1 origin "$TARGET" &&
   git -C "$SRC_DIR" checkout -q -f -B "$BRANCH" FETCH_HEAD
@@ -130,8 +154,8 @@ echo "Neuer Stand: $(git -C "$SRC_DIR" log -1 --format='%h %s')"
 if [[ "$ACTION" == rollback && -n "$RESTORE" ]]; then
   echo "Stelle Datenbank-Sicherung $RESTORE wieder her …"
   systemctl stop ems 2>/dev/null || true
-  rm -f "$DB-wal" "$DB-shm"
-  cp -f "$BACKUP_DIR/$RESTORE" "$DB" && chown ems:ems "$DB" && chmod 640 "$DB"
+  as_ems rm -f "$DB-wal" "$DB-shm"
+  as_ems sh -c 'umask 027; cp -f "$1" "$2" && chmod 640 "$2"' sh "$BACKUP_DIR/$RESTORE" "$DB"
 fi
 
 # --install statt --update: der Quellcode liegt bereits vor

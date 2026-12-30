@@ -249,7 +249,10 @@ do_install() {
   "$APP_DIR/venv/bin/pip" install -q --force-reinstall --no-deps "$APP_DIR"
   rm -rf "$APP_DIR/build" "$APP_DIR"/*.egg-info
   write_install_info
-  chown -R ems:ems "$APP_DIR"
+  # Das Programm gehört root: Installer und Update laufen als root daraus. Könnte der Dienst (Benutzer ems) diese Dateien
+  # ändern, wäre ein Fehler in der Weboberfläche gleich ein Zugang zum ganzen Rechner.
+  chown -R root:root "$APP_DIR"
+  chmod -R u+rwX,go+rX,go-w "$APP_DIR"
   chmod +x "$APP_DIR/deploy/install.sh"
   ln -sf "$APP_DIR/deploy/install.sh" /usr/local/bin/ems-setup
   msg_ok "EMS installiert ($("$APP_DIR/venv/bin/python" -c 'import ems; print(ems.__version__)'))"

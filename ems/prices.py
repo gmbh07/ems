@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import PriceConfig, PriceSource
+from .websec import CappedClient
 
 log = logging.getLogger(__name__)
 
@@ -333,7 +334,7 @@ async def fetch_price(src: PriceSource, client: httpx.AsyncClient | None = None,
     if not src.url:
         raise PriceError("Kein Link hinterlegt")
     own = client is None
-    client = client or httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+    client = client or CappedClient(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT})
     try:
         r = await client.get(src.url)
         r.raise_for_status()
@@ -356,7 +357,7 @@ class PriceService:
         self._cache: dict[str, tuple[list[int], list[float]]] = {}
         self.status: dict[str, dict] = {k: {"ok": None, "checked": None, "error": None, "snippet": None,
                                             "ct": None} for k in KEYS}
-        self.client_factory = lambda: httpx.AsyncClient(timeout=15, follow_redirects=True,
+        self.client_factory = lambda: CappedClient(timeout=15, follow_redirects=True,
                                                         headers={"User-Agent": USER_AGENT})
         self._reload()
 

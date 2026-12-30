@@ -184,6 +184,23 @@ class Updater:
         self._changes = cache
         return out
 
+    async def known_commit(self, commit) -> str:
+        """Vollständige Kennung einer Version, die wirklich zum EMS gehört: schon einmal installiert oder auf dem Zweig bei
+        GitHub. GitHub liefert über die Adresse eines Projekts nämlich auch Stände aus fremden Kopien (Forks)."""
+        c = str(commit or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", c):
+            raise ValueError("Ungültige Version")
+        have = [h["commit"] for h in self.history()]
+        hit = {x for x in have if x.startswith(c)}
+        if not hit:
+            try:
+                hit = {x["commit"] for x in await self.commits() if x["commit"].startswith(c)}
+            except Exception as exc:                          # noqa: BLE001 – GitHub nicht erreichbar
+                raise ValueError(f"Version lässt sich gerade nicht prüfen: {str(exc)[:120]}") from None
+        if len(hit) != 1:
+            raise ValueError("Diese Version gehört nicht zum EMS")
+        return hit.pop()
+
     # ------------------------------------------------------------------ Update / Rückkehr anfordern
     def request(self, action: str = "update", commit: str | None = None, restore_db: str | None = None) -> None:
         ok, reason = self.supported()

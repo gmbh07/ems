@@ -10,6 +10,8 @@ Registeraufbau nach den offiziellen SunSpec-Modelldefinitionen. Nichts davon wir
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import time
 
 from .modbus import decode, decode_str
@@ -350,6 +352,11 @@ def _esc(v) -> str:
     return html.escape("" if v is None else str(v))
 
 
+PRINT_JS = 'document.querySelector("button").onclick = () => print();'
+PRINT_CSP = ("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; "
+             f"script-src 'sha256-{base64.b64encode(hashlib.sha256(PRINT_JS.encode()).digest()).decode()}'")
+
+
 def render_html(p: dict, cfg) -> str:
     """Druckfertiges Prüfprotokoll (im Browser „Drucken → Als PDF speichern“)."""
     from datetime import datetime
@@ -369,7 +376,7 @@ table{{border-collapse:collapse;width:100%;margin:6px 0}}td,th{{border:1px solid
 th{{background:#eee}}.ok{{color:#11772b;font-weight:600}}.bad{{color:#b3261e;font-weight:600}}.na{{color:#666}}
 .muted{{color:#555}}.sig{{display:flex;gap:40px;margin-top:40px}}.sig div{{flex:1;border-top:1px solid #333;padding-top:4px}}
 @media print{{button{{display:none}}body{{margin:0}}}}</style></head><body>
-<button onclick="print()" style="float:right">Drucken / als PDF speichern</button>
+<button style="float:right">Drucken / als PDF speichern</button><script>{PRINT_JS}</script>
 <h1>Prüfprotokoll Netzeinstellungen der Wechselrichter</h1>
 <div class="muted">{_esc(p.get('site'))} · erstellt {when}{(' von ' + _esc(p['user'])) if p.get('user') else ''} · Protokoll Nr. {p.get('id')}</div>
 <h2>Vorgaben laut Netzanschlusskonzept</h2><table>
