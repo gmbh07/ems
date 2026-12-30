@@ -323,6 +323,7 @@ class EmsApp:
         self._tasks.append(asyncio.create_task(self.loxone.run(), name="loxone"))
         self._tasks.append(asyncio.create_task(self.economy.run(), name="economy"))
         self._tasks.append(asyncio.create_task(self._reserve_loop(), name="backup_reserve"))
+        self._tasks.append(asyncio.create_task(self._submeter_loop(), name="submeter_sign"))
         self._tasks.append(asyncio.create_task(self._guard_loop(), name="db_guard"))
         self._restart_mqtt()
         for d in self.devices:
@@ -685,6 +686,39 @@ class EmsApp:
                                       f"{before:g} % → {d.backup_reserve:g} % (Empfehlung {new['soc']:g} %)", d.id, notify=False)
             except Exception:                        # noqa: BLE001 – bisheriger Wert gilt weiter
                 log.exception("Notstromreserve %s", d.id)
+
+    async def _submeter_loop(self) -> None:
+        await asyncio.sleep(30)
+        while True:
+            try:
+                await self.fix_submeter_sign()
+            except Exception as exc:                 # noqa: BLE001
+                log.warning("Vorzeichen der Unterzähler: %s", exc)
+            await asyncio.sleep(600)
+
+    async def fix_submeter_sign(self) -> None:
+        """Fronius Smart Meter im Verbrauchszweig melden Verbrauch negativ, das EMS zählt ihn sonst als Einspeisung.
+
+        Erkannt an der gemessenen Energie (fast nur „Einspeisung“). Jeder Zähler wird einmal entschieden, danach gilt, was
+        in den Geräteeinstellungen steht."""
+        done = set(json.loads(self.db.get_meta("submeter_sign") or "[]"))
+        todo = [d for d in self.devices if d.cfg.driver == "fronius_smart_meter" and d.id not in done
+                and d.cfg.meter.role in ("sub", "consumer")]
+        if not todo:
+            return
+        totals = self.recorder.totals()
+        for d in todo:
+            imp, exp = (totals.get(f"dev:{d.series_id}:{k}", 0.0) for k in ("import", "export"))
+            if imp + exp < 20 and not d.cfg.invert_grid:
+                continue                             # noch zu wenig gemessen
+            row = self.db.get_device(d.id)
+            if row and not d.cfg.invert_grid and exp > 10 * imp:
+                await self.update_device(d.id, {**row["config"], "invert_grid": True})
+                self.db.add_event("info", f"{d.name}: Vorzeichen umgedreht",
+                                  "Der Zähler meldet Verbrauch als negative Leistung. Das EMS zeigt ihn ab jetzt positiv und zählt ihn als "
+                                  "Bezug. Ändern: Geräte → Bearbeiten → Vorzeichen umdrehen.", d.id)
+            done.add(d.id)
+        self.db.set_meta("submeter_sign", json.dumps(sorted(done)))
 
     async def _reserve_loop(self) -> None:
         await asyncio.sleep(20)                      # erst Messwerte und Prognose laden lassen

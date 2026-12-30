@@ -651,8 +651,10 @@ class ModbusRelay:
                    f'Unit-ID {cfg["unit_id"]}. Werte = Rohwert / Faktor (bereits eingestellt)." Channel="{cfg["unit_id"]}">',
                    '\t<Info templateType="7" minVersion="15000227"/>']
             for r in regs:
-                unit = _lox_unit(r["unit"], r["scale"])
-                src_hi, dst_hi = (_num(r["scale"]), "1") if r["scale"] >= 1 else ("1", _num(1 / r["scale"]))
+                unit, factor = _lox_unit(r["unit"], r["scale"]), r["scale"]
+                if r["unit"] == "W" and not r["source"].startswith("ext:"):      # Loxone rechnet Leistung in kW; Vorgaben bleiben in W
+                    unit, factor = "<v.3> kW", factor * 1000
+                src_hi, dst_hi = (_num(factor), "1") if abs(factor) >= 1 else ("1", _num(1 / factor))
                 out.append(f'\t<ModbusCmd Title="{_xml(r["label"] or r["source"])}" Comment="{_xml(r["source"])}" '
                            f'ModbusAddress="{r["addr"]}" ModbusCmd="3" ModbusDataType="{lox_type[r["type"]]}" '
                            f'ModbusPollingCycle="10" Unit="{_xml(unit)}" Analog="true" Sensor="true" '

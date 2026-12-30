@@ -131,6 +131,9 @@ async def test_relay_auto_tcp_and_exports(ems):
         assert root.tag == "Modbus" and root.find("Info").get("templateType") == "7"
         cmds = {e.get("Title"): e for e in root.findall("ModbusCmd")}
         assert cmds["Netz"].get("ModbusAddress") == "500" and cmds["Netz"].get("ModbusDataType") == "36"
+        for src_, unit_, hi in (("site:pv_power", "<v.3> kW", "1000"), ("ext:grid_target_w", "<v> W", "1"), ("site_energy:pv", "<v.3> kWh", "1000")):
+            e = next(x for x in cmds.values() if x.get("Comment") == src_)
+            assert (e.get("Unit"), e.get("SourceValHigh"), e.get("DestValHigh")) == (unit_, hi, "1")
         lsoc = next(e for e in cmds.values() if e.get("Comment") == "site:battery_soc")
         assert lsoc.get("ModbusDataType") == "33" and lsoc.get("SourceValHigh") == "10" and lsoc.get("DestValHigh") == "1"
         assert (await c.get("/api/modbus-server/export?format=xyz", headers=H)).status_code == 400

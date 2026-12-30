@@ -195,3 +195,33 @@ def test_solar_api_meter_locations():
             "2": {"Details": {}, "Meter_Location_Current": 256}, "x": "kaputt"}
     assert meter_locations(data) == {"A1": 0, "B2": 258}
     assert meter_locations(None) == {}
+
+
+async def test_submeter_reporting_consumption_as_negative_is_turned_once(tmp_path, monkeypatch):
+    from ems.app import EmsApp
+    from ems.config import Config
+    raw = {"database": str(tmp_path / "ems.db")}
+    app = EmsApp(Config.model_validate(raw), raw)
+    await app.start()
+    try:
+        ids = {}
+        for name, role in (("Verbrauch", "sub"), ("Erzeuger", "sub"), ("Neu", "consumer"), ("Netz", "grid")):
+            ids[name] = await app.add_device({"name": name, "driver": "fronius_smart_meter", "host": "127.0.0.1", "port": 9,
+                                              "meter": {"role": role}})
+        sid = {d.id: d.series_id for d in app.devices}
+        wh = {f"dev:{sid[ids['Verbrauch']]}:export": 500.0, f"dev:{sid[ids['Verbrauch']]}:import": 1.0,
+              f"dev:{sid[ids['Erzeuger']]}:import": 900.0, f"dev:{sid[ids['Netz']]}:export": 900.0}
+        monkeypatch.setattr(app.recorder, "totals", lambda: wh)
+        inv = lambda n: next(d for d in app.devices if d.id == ids[n]).cfg.invert_grid       # noqa: E731
+        await app.fix_submeter_sign()
+        assert [inv(n) for n in ids] == [True, False, False, False]
+        assert app.db.get_device(ids["Verbrauch"])["config"]["invert_grid"] is True
+        assert app.db.get_device(ids["Verbrauch"])["name"] == "Verbrauch"
+        await app.update_device(ids["Verbrauch"], {**app.db.get_device(ids["Verbrauch"])["config"], "invert_grid": False})
+        await app.fix_submeter_sign()                       # Entscheidung des Benutzers bleibt
+        assert inv("Verbrauch") is False
+        wh[f"dev:{sid[ids['Neu']]}:export"] = 30.0          # sobald genug gemessen ist
+        await app.fix_submeter_sign()
+        assert inv("Neu") is True
+    finally:
+        await app.stop()

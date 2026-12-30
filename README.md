@@ -1235,12 +1235,14 @@ gesammelt an einer Stelle.
   werden markiert und nicht gespeichert. Die **Bezeichnung** folgt den Geräteeinstellungen: Wird ein Gerät, ein Messwert
   oder ein Logikbaustein umbenannt, ändert sich der Name von selbst. Ein selbst eingetragener Name bleibt; Feld leeren und
   speichern macht ihn wieder automatisch. Einträge von entfernten Geräten bleiben stehen und sind gekennzeichnet.
+- **Fronius-Unterzähler:** Smart Meter im Verbrauchszweig melden Verbrauch negativ. Das EMS erkennt das nach den ersten gemessenen
+  Wattstunden und setzt beim Gerät einmalig „Vorzeichen umdrehen“ (steht im Ereignisprotokoll, jederzeit änderbar).
 - **Kodierung:** Rohwert = Wert × Faktor (gerundet), 32-Bit-Werte standardmäßig mit höherwertigem Wort zuerst.
   Vorschlag: Leistung int32 × 1 (W), Energie uint32 × 1000 (kWh mit 3 Nachkommastellen), Ladezustand und
   Temperatur int16 × 10. Ist ein Gerät offline, wird 0 oder wahlweise ein Kennwert (0x8000…, NaN) gesendet.
 - **Export:** Registerliste als CSV und JSON sowie fertige Vorlagen für **Home Assistant** (YAML für
   `configuration.yaml`), **ioBroker** (Import-Tabelle für den Modbus-Adapter, Holding-Register) und **Loxone**
-  (Modbus-Server-Vorlage als XML, Werte mit Faktor und Einheit bereits umgerechnet).
+  (Modbus-Server-Vorlage als XML, Werte mit Faktor und Einheit bereits umgerechnet, Leistungen in kW; externe Vorgaben in W).
 
 Adressen sind 0-basiert wie im Modbus-Telegramm (manche Programme zählen ab 1). Damit das EMS ohne Root-Rechte
 Port 502 öffnen darf, enthält die systemd-Einheit `AmbientCapabilities=CAP_NET_BIND_SERVICE` (kommt mit dem Update).
