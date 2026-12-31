@@ -1105,7 +1105,7 @@ function Motion({ w, h, still, frame }) {
 // Kabelnetz als Baum: jedes Gerät hängt mit einem Stich an der Sammelleitung. Aus den Leistungen folgt für jedes Teilstück der
 // echte Fluss samt Richtung, und welche Quelle ihn speist (Farbe). taps: { id, x, y, p, c } von links nach rechts, p > 0 speist ein.
 // Messwerte passen nie ganz genau zusammen; der Rest wird beim Hausverbrauch (hub) ausgeglichen.
-function cableNet(taps, y, hub) {
+function cableNet(taps, y, hub, round) {
   const at = Math.max(0, taps.findIndex(t => t.id === hub)), segs = [], sum = (l) => sumBy(l, t => t.p);
   taps.forEach((t, i) => {
     const p = i === at ? -(sum(taps) - t.p) : t.p;
@@ -1114,49 +1114,77 @@ function cableNet(taps, y, hub) {
   });
   for (const s of segs) { s.on = flows(s.v); s.dir = s.v < 0 ? -1 : 1; s.from = s.dir > 0 ? s.a : s.b; s.to = s.dir > 0 ? s.b : s.a; s.len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1); }
   const main = taps.filter(t => t.c && t.p > 0).sort((a, b) => b.p - a.p)[0]?.c || "#ffffff";          // Rest aus Messungenauigkeit: Farbe der größten Quelle
-  const tint = (s, deep = 0) => {                                       // Farbe der Quelle, bei mehreren gemischt nach Anteil
+  const hexOf = (c) => c[0] === "#" ? c : "#" + c.match(/\d+/g).slice(0, 3).map(v => (+v).toString(16).padStart(2, "0")).join("");
+  const tint = (s, deep = 0) => {                                       // Farbe der Quelle; speisen mehrere, überwiegt die größte deutlich, sonst würde es grau
     if (s.from.startsWith("g:") || deep > 20) return s.c || main;
     let c = null, w = 0;
-    for (const x of segs) if (x !== s && x.on && x.to === s.from) { const p = Math.abs(x.v), k = tint(x, deep + 1); c = c ? mix(c, k, p / (w + p)) : k; w += p; }
+    for (const x of segs) if (x !== s && x.on && x.to === s.from) { const p = Math.abs(x.v), k = tint(x, deep + 1); c = c ? hexOf(shades(c, k)[Math.round(SHADES * p ** 3 / (w ** 3 + p ** 3))]) : k; w += p; }
     return c || s.c || main;
   };
   for (const s of segs) if (s.on) s.tint = tint(s);
+  // Zum Knoten hin läuft jedes Teilstück in die Farbe, die dort weitergeht; Ecken werden rund (e.a / e.b: Punkt auf dem anderen Teilstück)
+  for (const s of segs) if (s.on) s.tint2 = segs.find(x => x.on && x !== s && x.from === s.to)?.tint || s.tint;
+  const away = (s, n, d) => { const k = d / s.len, b = s.b === n; return [b ? s.x2 + (s.x1 - s.x2) * k : s.x1 + (s.x2 - s.x1) * k, b ? s.y2 + (s.y1 - s.y2) * k : s.y1 + (s.y2 - s.y1) * k]; };
+  const bend = (l, key) => { for (const s of l) s[key] = {}; taps.forEach((t, i) => { const n = `k:${i}`, at = l.filter(s => s.a === n || s.b === n), [p, q] = at; if (at.length !== 2 || (p.x1 === p.x2) === (q.x1 === q.x2)) return;
+    const r = Math.min(round, p.len / 2, q.len / 2); if (r >= 2) for (const [s, o] of [[p, q], [q, p]]) s[key][s.a === n ? "a" : "b"] = { r, p: away(o, n, r) }; }); };
+  bend(segs, "e0"); for (const s of segs) s.e = {}; bend(segs.filter(s => s.on), "e");                                                                       // e0: alle Leitungen, e: nur die leuchtenden
   return segs;
+}
+// Punkt d Pixel nach dem Anfang (a) eines Teilstücks; in runden Ecken auf dem Bogen
+function cablePoint(s, d, E = s.e) {
+  const e = E.a && d < E.a.r ? E.a : E.b && d > s.len - E.b.r ? E.b : null, on = (q) => [s.x1 + (s.x2 - s.x1) * q / s.len, s.y1 + (s.y2 - s.y1) * q / s.len];
+  if (!e) return on(d);
+  const near = e === E.a, c = near ? [s.x1, s.y1] : [s.x2, s.y2], q = on(near ? e.r : s.len - e.r), t = .5 + .5 * (near ? d : s.len - d) / e.r, u = 1 - t;
+  return [0, 1].map(i => u * u * e.p[i] + 2 * u * t * c[i] + t * t * q[i]);
+}
+// Teilstück als Pfad: gerade, an runden Ecken bis zur Mitte des Bogens
+function cablePath(s, E = s.e) {
+  const f = (p) => p.map(v => v.toFixed(2)).join(), pts = [], arc = (from, to) => { for (let i = 0; i <= 6; i++) pts.push(f(cablePoint(s, from + (to - from) * i / 6, E))); };
+  if (E.a) arc(0, E.a.r); else pts.push(f([s.x1, s.y1]));
+  if (E.b) arc(s.len - E.b.r, s.len); else pts.push(f([s.x2, s.y2]));
+  return "M" + pts.join("L");
 }
 
 // Helligkeit einer weichen Lichtwelle, u = 0…1 vom Kopf nach hinten: steigt schneller als sie ausklingt, daran erkennt man die Richtung
 const wave = (u) => soft(u < .44 ? u / .44 : (1 - u) / .56), WAVE = Array.from({ length: 25 }, (_, i) => wave(i / 24));
 
-// Lichtimpulse im Kabelnetz: weiche Wellen ohne Kante, die an Geräten ein- und ausblenden. Alle laufen gleich schnell. Jeder
-// Knoten hat eine feste Phase (gerechnet ab root, dem Hausanschluss), darum läuft das Licht an Abzweigungen nahtlos weiter.
-// Kehrt ein Teilstück um, blendet es kurz aus; was dahinter liegt, gleitet in die neue Phase.
-const PULSE = 100, FADE = 16;
+// Licht im Kabelnetz: ein weicher Schein mit Schweif läuft durch die Leitung, um Ecken und über Abzweigungen, und blendet an Geräten
+// ein und aus. Alles läuft gleich schnell. Jeder Knoten hat eine feste Phase (gerechnet ab root, dem Hausanschluss), darum kommt das
+// Licht aus allen Leitungen gleichzeitig an und läuft ohne Sprung weiter. Kehrt ein Teilstück um, blendet es kurz aus; was dahinter
+// liegt, gleitet in die neue Phase.
+const PULSE = 150, FADE = 22, DOTS = 30, TAIL = Array.from({ length: DOTS }, (_, i) => { const u = i / DOTS; return u < .22 ? soft(u / .22) : u < .84 ? soft((.84 - u) / .62) : 0; });
+let glowDot = null;
+function dot() {                                                          // ein Lichtpunkt, nach außen weich auslaufend
+  if (glowDot) return glowDot;
+  const c = document.createElement("canvas"), x = c.getContext("2d"), g = x.createRadialGradient(32, 32, 0, 32, 32, 32); c.width = c.height = 64;
+  for (let i = 0; i <= 12; i++) g.addColorStop(i / 12, `rgba(255,255,255,${((Math.exp(-3.2 * (i / 12) ** 2) - Math.exp(-3.2)) / (1 - Math.exp(-3.2))).toFixed(3)})`);
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64); return glowDot = c;
+}
 function CableMotion({ segs, root, thick, w, h, still }) {
   const mem = useRef({ pos: 0, speed: 60, m: new Map() });
   const frame = (ctx, dt, fixed) => {
-    const { m } = mem.current, total = segs.reduce((a, s) => a + (s.a[0] === "g" && s.on && s.dir > 0 ? Math.abs(s.v) : 0), 0);
-    mem.current.speed += (48 + 62 * Math.min(1, total / 8000) - mem.current.speed) * (1 - Math.exp(-dt / 0.8));
-    const pos = mem.current.pos += mem.current.speed * dt, wrap = (x) => ((x % PULSE) + PULSE) % PULSE, at = new Map([[root, 0]]);
+    const { m } = mem.current, total = segs.reduce((a, s) => a + (s.a[0] === "g" && s.on && s.dir > 0 ? Math.abs(s.v) : 0), 0), seen = new Path2D();
+    mem.current.speed += (52 + 58 * Math.min(1, total / 8000) - mem.current.speed) * (1 - Math.exp(-dt / 0.8));
+    const pos = mem.current.pos += mem.current.speed * dt, wrap = (x) => ((x % PULSE) + PULSE) % PULSE, at = new Map([[root, 0]]), R = thick * 1.05;
     for (let grow = true; grow;) { grow = false; for (const s of segs) if (at.has(s.a) !== at.has(s.b)) { grow = true; if (at.has(s.a)) at.set(s.b, at.get(s.a) + s.dir * s.len); else at.set(s.a, at.get(s.b) - s.dir * s.len); } }
-    const alone = (n) => segs.filter(x => x.on && x.a[0] === "k" && (x.a === n || x.b === n)).length === 1;      // Ecke: hier endet die leuchtende Sammelleitung
     for (const s of segs) {
       let o = m.get(s.id); if (!o) m.set(s.id, o = { a: 0, dir: 0, off: 0 });
       const to = at.get(s.a) || 0; if (fixed || (s.on && o.dir !== s.dir && o.a < 0.03)) { o.dir = s.dir; o.off = to; }
       if (o.dir === s.dir) o.off += (wrap(to - o.off + PULSE / 2) - PULSE / 2) * (1 - Math.exp(-dt / 1.2));
       const want = s.on && o.dir === s.dir ? 1 : 0; o.a = fixed ? want : o.a + (want - o.a) * (1 - Math.exp(-dt / 0.22));
       if (o.a < 0.02 || !o.dir || s.len < 1) continue;
-      // Farbverlauf in Laufrichtung. An den Enden zählt der genaue Wert der Welle, sonst gäbe es an Abzweigungen einen Sprung
-      const fwd = o.dir > 0, g = fwd ? ctx.createLinearGradient(s.x1, s.y1, s.x2, s.y2) : ctx.createLinearGradient(s.x2, s.y2, s.x1, s.y1), head = wrap(pos - (fwd ? o.off : o.off - s.len)), tap = s.a[0] === "g";
-      const stop = (d, f) => g.addColorStop(d / s.len, `rgba(255,255,255,${(f * (tap ? soft(Math.min(1, (fwd ? d : s.len - d) / FADE)) : 1)).toFixed(3)})`);
-      stop(0, wave(head / PULSE));
-      for (let k = Math.ceil((s.len - head) / PULSE); k >= 0; k--) for (let i = 0; i <= 16; i++) { const d = head + (k - i / 16) * PULSE; if (d > 0 && d < s.len) stop(d, wave(i / 16)); }
-      stop(s.len, wave(wrap(head - s.len) / PULSE));
-      ctx.strokeStyle = g; ctx.lineCap = "butt"; const ux = (s.x2 - s.x1) / s.len, uy = (s.y2 - s.y1) / s.len;
-      for (const [width, light] of [[1, .3], [.7, .3], [.4, .5]]) {                                                 // außen zart, innen hell
-        const b = thick * width, e1 = tap ? 0 : alone(s.a) ? b / 2 : 0, e2 = tap ? -b / 2 : alone(s.b) ? b / 2 : 0;   // Stiche enden am Rand der Sammelleitung, sonst wäre es dort doppelt hell
-        ctx.lineWidth = b; ctx.globalAlpha = o.a * light; ctx.beginPath(); ctx.moveTo(s.x1 - ux * e1, s.y1 - uy * e1); ctx.lineTo(s.x2 + ux * e2, s.y2 + uy * e2); ctx.stroke();
+      seen.addPath(new Path2D(cablePath(s)));
+      const fwd = o.dir > 0, head = wrap(pos - (fwd ? o.off : o.off - s.len)), tap = s.a[0] === "g";
+      // treffen sich mehrere, teilen sie sich das Licht am Knoten (fa, fb: Anteil am Anfang und am Ende)
+      for (const [end, f] of [["a", "fa"], ["b", "fb"]]) { const n = s[end], role = s.from === n ? "from" : "to", part = 1 / Math.max(1, segs.filter(x => x.on && x[role] === n).length); o[f] = o[f] == null || fixed ? part : o[f] + (part - o[f]) * (1 - Math.exp(-dt / 0.3)); }
+      for (let k = Math.ceil((s.len - head) / PULSE); k >= 0; k--) for (let i = 0; i < DOTS; i++) {
+        const d = head + (k - i / DOTS) * PULSE; if (!TAIL[i] || d < 0 || d >= s.len) continue;
+        const x = fwd ? d : s.len - d, [px, py] = cablePoint(s, x);
+        ctx.globalAlpha = .3 * TAIL[i] * o.a * (tap ? soft(Math.min(1, x / FADE)) : 1) * (o.fa + (1 - o.fa) * Math.min(1, x / R / 1.5)) * (o.fb + (1 - o.fb) * Math.min(1, (s.len - x) / R / 1.5)); ctx.drawImage(dot(), px - R, py - R, 2 * R, 2 * R);
       }
     }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "destination-in"; ctx.lineWidth = thick; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#000"; ctx.stroke(seen);     // Licht nur in der Leitung
+    ctx.globalCompositeOperation = "source-over";
   };
   return html`<${Motion} w=${w} h=${h} still=${still} frame=${frame} />`;
 }
@@ -1221,8 +1249,12 @@ function HousePicture({ nodes, w, still, open, pick }) {
   // Ein Netz mit Sammelleitung unter dem Haus; die Farbe eines Kabels zeigt, woher sein Strom kommt
   const src = (id) => mix(color(id), "#ffffff", .22), taps = [["grid", P.grid, G, 1], ["battery", P.battery, G, -1], ["load", P.load, RB + (nar ? 74 : 80), -1], ["pv", mx, RB + 4, 1], ["heater", P.tx, G - 6, -1], ["ev", wx, G - 50, -1]]
     .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: Math.round(x * k), y: Math.round(y * k), p: id === "pv" ? Math.max(0, held(by[id])) : sign * held(by[id]), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
-  const hub = by.load ? "load" : "grid", root = `k:${Math.max(0, taps.findIndex(t => t.id === hub))}`, net = cableNet(taps, Math.round(BY * k), hub), thick = nar ? 7 : 10;                 // alle Kabel gleich stark, die Leistung steht als Zahl daneben
-  const cable = (s, cls, extra) => html`<path key=${cls + s.id} class=${`cb ${cls}`} d=${`M${s.x1},${s.y1}L${s.x2},${s.y2}`} style=${`stroke-width:${thick + extra}px${s.on ? `;stroke:${s.tint}` : ""}`} />`;
+  const hub = by.load ? "load" : "grid", root = `k:${Math.max(0, taps.findIndex(t => t.id === hub))}`, thick = nar ? 7 : 10, net = cableNet(taps, Math.round(BY * k), hub, thick * 1.8);                 // alle Kabel gleich stark, die Leistung steht als Zahl daneben
+  const pipe = net.map(s => cablePath(s, s.e0)).join(""), paint = (s) => `url(#cb-${s.id.replace(":", "-")})`, hue = useRef({});
+  const cable = (cls, extra) => net.map(s => html`<path key=${cls + s.id} class=${cls} d=${cablePath(s)} stroke=${paint(s)} style=${`stroke-width:${thick + extra}px;opacity:${s.on ? 1 : 0}`} />`);
+  // Verlauf je Teilstück: erst die eigene Farbe, zum Knoten hin die Farbe dahinter. Dunkle Teilstücke behalten ihre letzte Farbe zum Ausblenden
+  const blend = (s) => { const c = s.on ? hue.current[s.id] = [s.tint, s.tint2, s.dir] : hue.current[s.id] || ["#888888", "#888888", 1], from = 1 - Math.min(1, 170 * k / s.len), list = shades(c[0], c[1]), [a, b] = c[2] > 0 ? [1, 2] : [2, 1];
+    return html`<linearGradient key=${s.id} id=${`cb-${s.id.replace(":", "-")}`} gradientUnits="userSpaceOnUse" x1=${s[`x${a}`]} y1=${s[`y${a}`]} x2=${s[`x${b}`]} y2=${s[`y${b}`]}>${list.filter((_, i) => i % 3 === 0).map((v, i, l) => html`<stop key=${i} offset=${(from + (1 - from) * i / (l.length - 1)).toFixed(3)} style=${`stop-color:${v}`} />`)}</linearGradient>`; };
   const cols = ["grid", "battery", "load", "heater", "ev"].filter(id => by[id]), cap = nar ? 62 : 104;
   const spot = (id) => { const i = cols.indexOf(id), x = P[id], l = Math.max(x - cap, i ? (P[cols[i - 1]] + x) / 2 : 0), r = Math.min(x + cap, i < cols.length - 1 ? (P[cols[i + 1]] + x) / 2 : W), h = Math.min(x - l, r - x), y = id === "grid" ? G - 215 : id === "load" ? RB + 8 : G - 124; return `left:${(x - h) * k}px;width:${2 * h * k}px;top:${y * k}px;bottom:4px`; };
   const label = (n, style, cls = "") => { const id = n.id, name = id === "pv" ? "Sonne" : id === "load" ? "Haus" : id === "ev" ? (n.items.length > 1 ? "Wallboxen" : "Wallbox") : id === "heater" ? (n.items.length === 1 && n.items[0].dev?.kind === "heater" ? "Heizstab" : "Heizung")
@@ -1230,7 +1262,7 @@ function HousePicture({ nodes, w, still, open, pick }) {
     return html`<button type="button" key=${id} class=${`hl ${cls}${open === id ? " sel" : ""}`} style=${style} disabled=${!n.items.length} aria-expanded=${open === id} onClick=${() => pick(id)}><span>${name}</span><b>${PW(n.v == null ? null : Math.abs(n.v))}</b>${id !== "pv" && html`<small>${n.soc != null ? `${pct(n.soc)} voll` : "\u00a0"}</small>`}</button>`; };
   return html`<div class=${`house${scene.sun.el < 3 ? " night" : ""}`} style=${`height:${H * k}px`}>
     <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} /></svg>
-    <svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true">${net.filter(s => !s.on).map(s => cable(s, "off", 0))}<g opacity=".28">${net.filter(s => s.on).map(s => cable(s, "glow", 8))}</g>${net.filter(s => s.on).map(s => cable(s, "on", 0))}</svg>
+    <svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true"><defs>${net.map(blend)}</defs><path class="cb off" d=${pipe} style=${`stroke-width:${thick}px`} /><g class="cb-glow">${cable("cb", 6)}</g>${cable("cb", 0)}</svg>
     <${CableMotion} segs=${net} root=${root} thick=${thick} w=${w} h=${Math.round(H * k)} still=${still} />
     ${by.pv && label(by.pv, `left:${(mx - 130) * k}px;width:${260 * k}px;top:${RT * k - 62}px;height:${(RB - RT) * k + 62}px`, "top")}${cols.map(id => label(by[id], spot(id)))}</div>`;
 }
