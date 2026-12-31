@@ -51,6 +51,29 @@ def test_pv_redistributes_unused_share():
     assert a["b"] < 1500 and a["a"] > 7000
 
 
+def test_pv_unused_reserve_goes_to_the_braked_one():
+    # b ist verschattet und nutzt seine Reserve nicht: mit Netzzähler bekommt a sie dazu, ohne bleibt die Summe == total
+    units = [PvUnit("a", 10000, 8000, 8000), PvUnit("b", 5000, 500, 700)]
+    strict, meter = allocate_pv(8500, units), allocate_pv(8500, units, strict=False)
+    assert sum(strict.values()) == pytest.approx(8500) and strict["b"] == pytest.approx(700)
+    assert meter["b"] == strict["b"] and meter["a"] == pytest.approx(8000)
+    # beide gebremst oder beide im Hochfahren: keine Leistung über total hinaus
+    for u in ([PvUnit("a", 10000, 5000, 5000), PvUnit("b", 5000, 2500, 2500)], [PvUnit("a", 10000, 500, 6000), PvUnit("b", 5000, 300, 3000)]):
+        assert sum(allocate_pv(6000, u, strict=False).values()) == pytest.approx(6000)
+    # plötzlich viel weniger erlaubt: die Reserve ist dann nicht frei
+    assert sum(allocate_pv(1000, units, strict=False).values()) == pytest.approx(1000)
+
+
+def test_pv_allocation_does_not_jump():
+    # Der Anteil des Verschatteten bleibt von Zyklus zu Zyklus gleich (früher sprang er in jedem zweiten auf die volle Nennleistung)
+    lim, seen = {"a": 8000.0, "b": 700.0}, []
+    for _ in range(6):
+        actual = {"a": min(10000.0, lim["a"]), "b": min(500.0, lim["b"])}
+        lim = allocate_pv(sum(actual.values()), [PvUnit("a", 10000, actual["a"], lim["a"]), PvUnit("b", 5000, actual["b"], lim["b"])], strict=False)
+        seen.append(round(lim["b"]))
+    assert set(seen) == {700} and lim["a"] == pytest.approx(8000)
+
+
 def test_battery_soc_limits_and_balance():
     units = [BatteryUnit("full", 95, 10, 95, 5000, 5000), BatteryUnit("half", 50, 10, 95, 5000, 5000),
              BatteryUnit("low", 20, 10, 95, 5000, 5000)]

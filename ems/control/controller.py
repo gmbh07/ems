@@ -29,7 +29,7 @@ import time
 from .. import envelope
 from ..config import Config
 from ..device import Device
-from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv
+from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv, pv_at_limit
 from .flex import CONTROL_OF, FLEX_KINDS, FlexController, FlexResult
 from .gridop import GridOperator
 from ..tariff import Tariff
@@ -341,8 +341,8 @@ class Controller:
             lim, rated = d.pv_sp.value if d.can_limit_pv else None, d.rated_power or 0
             if lim is None or (rated and lim >= rated * 0.98):
                 continue
-            # Regelgenauigkeit des Geräts; bei kleinen Grenzen höchstens 10 %, sonst gälte die PV nachts als gebremst
-            if d.pv_basis >= lim - min(rated * 0.02 + 50, lim * 0.1):
+            # bei kleinen Grenzen höchstens 10 % Toleranz, sonst gälte die PV nachts als gebremst
+            if pv_at_limit(d.pv_basis, lim, rated) and d.pv_basis >= lim * 0.9:
                 return True
         return False
 
@@ -366,7 +366,8 @@ class Controller:
             rated = d.rated_power
             if lim is None or not rated or lim >= rated * 0.98:
                 continue
-            if d.pv_basis >= lim * 0.9 - 100:
+            # Liefert er kaum etwas von einer kleinen Grenze, fehlt die Sonne: nachts ist kein Überschuss da
+            if pv_at_limit(d.pv_basis, lim, rated) and d.pv_basis >= lim * 0.5:
                 total += max(0.0, rated - d.pv_basis)
         return total
 
@@ -1127,6 +1128,7 @@ class Controller:
                            if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids
                            and (gen_only or not d.island))
         limits: list[float] = []
+        by_meter = None             # Grenze, die der Netzzähler laufend nachregelt
 
         ext_w = self.external.get("pv_limit_w", ext_to)
         ext_pct = self.external.get("pv_limit_pct", ext_to)
@@ -1173,6 +1175,7 @@ class Controller:
             else:
                 cap = self._export_cap(ctrl, batt_delta, max_export)
                 limits.append(cap)
+                by_meter = cap
                 self._hold_pv = max(0.0, min(cap, rated_sum or float("inf")))
         if pc.mode != "export_limit":
             self._hold_pv = None
@@ -1197,7 +1200,7 @@ class Controller:
 
         total = max(0.0, min(min(limits), rated_sum or float("inf")))
         units = [PvUnit(d.id, d.rated_power or 0, d.pv_basis, d.pv_sp.value) for d in ctrl]
-        alloc = allocate_pv(total, units)
+        alloc = allocate_pv(total, units, strict=by_meter is None or min(limits) < by_meter)
         self.targets["pv_limit_total_w"] = round(total, 1)
         self._last_pv_total = total
         return {**release, **alloc}

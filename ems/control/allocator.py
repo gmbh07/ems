@@ -4,6 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 
+PV_MARGIN = 0.04      # Reserve je Wechselrichter, Anteil der Nennleistung
+
+
 def waterfill(total: float, weights: dict[str, float], caps: dict[str, float]) -> dict[str, float]:
     """Verteilt `total` (>= 0) proportional zu `weights`, jedes Gerät höchstens bis `caps`.
     Was ein Gerät wegen seines Caps nicht aufnehmen kann, geht an die anderen."""
@@ -37,30 +40,51 @@ class PvUnit:
     limit: float | None   # aktuell geschriebene Grenze (None = unbegrenzt)
 
 
-def allocate_pv(total: float, units: list[PvUnit], margin_pct: float = 10.0) -> dict[str, float]:
+def pv_margin(rated: float) -> float:
+    """Luft nach oben für einen Wechselrichter, der seine Grenze nicht ausschöpft (W)."""
+    return max(rated * PV_MARGIN, 100.0)
+
+
+def pv_at_limit(actual: float, limit: float | None, rated: float) -> bool:
+    """Bremst die Grenze diesen Wechselrichter? Die Toleranz deckt seine Regelgenauigkeit ab und bleibt kleiner als die Luft,
+    die ein nicht gebremster bekommt – sonst gälte er in jedem zweiten Zyklus als gebremst."""
+    return limit is None or actual >= limit - 0.75 * pv_margin(rated)
+
+
+def allocate_pv(total: float, units: list[PvUnit], strict: bool = True) -> dict[str, float]:
     """Teilt eine Gesamt-Wirkleistungsgrenze auf mehrere Wechselrichter auf.
 
-    1. Proportional zur Nennleistung.
+    1. Proportional zur Nennleistung, in kleinen Schritten vom Istwert aus.
     2. Ein Gerät, das seinen Anteil nicht ausschöpft (Verschattung, andere Ausrichtung),
        bekommt nur aktuelle Leistung + Reserve. Der Rest geht an Geräte, die an ihrer Grenze stehen.
-       Die Summe der Grenzen bleibt == total, die Gesamterzeugung kann total also nie überschreiten.
+
+    strict: Die Summe der Grenzen bleibt == total, die Gesamterzeugung kann total also nie überschreiten. Für feste Grenzen und
+    alles, was ohne Netzzähler gilt.
+    strict=False: Die gebremsten Geräte bekommen zusätzlich, was die anderen von ihrer Reserve nicht nutzen, sonst ginge es als
+    Ertrag verloren. Nur wenn der Netzzähler den Regelkreis schließt: Nutzt ein Gerät seine Reserve doch, korrigiert das der
+    nächste Zyklus.
     """
     if not units:
         return {}
     total = max(0.0, total)
     weights = {u.id: max(u.rated, 1.0) for u in units}
-    caps = {}
-    for u in units:
-        margin = max(u.rated * margin_pct / 100.0, 100.0)
-        at_limit = u.limit is None or u.actual >= u.limit - margin
-        caps[u.id] = u.rated if at_limit else min(u.rated, u.actual + margin)
+    braked = {u.id for u in units if pv_at_limit(u.actual, u.limit, u.rated)}
+    caps = {u.id: min(u.rated, u.actual + pv_margin(u.rated)) for u in units}
     alloc = waterfill(total, weights, caps)
-    leftover = total - sum(alloc.values())
-    if leftover > 1:
-        extra = waterfill(leftover, weights, {u.id: u.rated - alloc[u.id] for u in units})
-        for k, v in extra.items():
-            alloc[k] += v
+    for group in (braked, weights.keys() - braked):        # was übrig ist: zuerst an die gebremsten
+        _add(alloc, total - sum(alloc.values()), units, weights, group)
+    if not strict:
+        # Liegt die alte Grenze noch weit über dem Istwert, fährt das Gerät vielleicht erst hoch: dann bleibt die Reserve seine
+        _add(alloc, sum(max(0.0, alloc[u.id] - u.actual) for u in units
+                        if u.id not in braked and u.limit - u.actual <= 1.5 * pv_margin(u.rated)), units, weights, braked)
     return alloc
+
+
+def _add(alloc: dict[str, float], extra: float, units: list[PvUnit], weights: dict[str, float], group) -> None:
+    """Verteilt `extra` zusätzlich an die Geräte der Gruppe, höchstens bis zu ihrer Nennleistung."""
+    if extra > 1 and group:
+        for k, v in waterfill(extra, weights, {u.id: u.rated - alloc[u.id] if u.id in group else 0.0 for u in units}).items():
+            alloc[k] += v
 
 
 @dataclass

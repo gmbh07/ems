@@ -365,6 +365,11 @@ Die Übersicht zeigt „PV begrenzt auf …“ nur, wenn die Grenze die PV gerad
 EMS laufend aus, wie viel die PV höchstens erzeugen dürfte. Diese Obergrenze steht unter **Regelung** in der Kachel „PV-Begrenzung“,
 dort mit „bremst nicht“, solange die PV darunter bleibt.
 
+Bei mehreren Wechselrichtern richtet sich die Aufteilung nach der Nennleistung. Liefert einer weniger als seinen Anteil (Schatten, andere
+Dachrichtung), bekommen die anderen den Rest. Die Einspeisegrenze wird so auch bei ungleicher Sonne ausgenutzt. Kommt plötzlich mehr
+Sonne oder schaltet ein großer Verbraucher ab, kann die Einspeisung für einige Sekunden darüber liegen, bis die Wechselrichter
+nachgeregelt haben. Feste Grenzen überschreitet die Summe der Vorgaben nie.
+
 Es braucht beides: die Freigabe beim Gerät **und** eine Betriebsart. Ist ein Speicher freigegeben, die Betriebsart aber „Aus“, warnen
 die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerät den Haken „EMS darf den Speicher steuern“ entfernen.
 

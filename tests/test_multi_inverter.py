@@ -154,3 +154,27 @@ async def test_brake_notice_does_not_flicker(monkeypatch):
     assert [after(2, i % 2 == 0) for i in range(7)] == [False] * 5 + [True] * 2             # jeder zweite Zyklus: zählt
     assert after(10, False) and after(2, True) and after(29, False)                         # kurze Lücken ändern nichts
     assert after(1, False) is False and after(2, True) is False
+
+
+@pytest.mark.parametrize("sun_s,sun_h,export", [(1500, 10000, 9000), (6000, 2500, 6000), (4000, 5500, 9000), (6000, 10000, 9000)])
+async def test_no_yield_lost_with_uneven_sun(sun_s, sun_h, export):
+    """Verschattung oder verschiedene Dachrichtungen: eingespeist wird, was möglich und erlaubt ist – nicht mehr und kaum weniger."""
+    p = await Plant(soc_dc=100, load=1000, site={"control_point_w": 0, "max_export_w": export}).run(60, sun_s, sun_h)
+    reach = min(export, sun_s + sun_h - 1000)
+    for _ in range(20):
+        await p.run(1, sun_s, sun_h)
+        assert reach - 100 <= -p.grid <= export + 1
+
+
+async def test_fixed_limit_is_never_exceeded_by_the_sum_of_limits():
+    p = await Plant(soc_dc=100, pv_control={"mode": "fixed", "fixed_limit_w": 5000}).run(40, 1000, 10000)
+    assert sum(d.pv_sp.value for d in p.ctl.devices if d.pv_sp.value is not None) == pytest.approx(5000)
+
+
+@pytest.mark.parametrize("load", [40, 300, 1500])
+async def test_no_surplus_at_night_without_feed_in(load):
+    """Nulleinspeisung, nachts: die kleine PV-Grenze bremst nichts, Verbraucher dürfen nicht mit „abgeregelter“ PV starten."""
+    p = await Plant(soc_dc=5, soc_ac=5, load=load, site={"control_point_w": 0, "max_export_w": 0}).run(sun_s=0, sun_h=0)
+    assert p.ctl._curtailed() == 0 and p.ctl.flex.surplus_w <= 0
+    p = await Plant(soc_dc=100, load=load, site={"control_point_w": 0, "max_export_w": 0}).run(sun_s=6000, sun_h=10000)
+    assert p.ctl._curtailed() > 14000                           # mittags, Speicher voll: wirklich abgeregelt
