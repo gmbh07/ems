@@ -1246,9 +1246,11 @@ function HousePicture({ nodes, w, still, open, pick }) {
   const has = Object.fromEntries(["pv", "grid", "battery", "ev", "heater"].map(id => [id, !!by[id]])), wx = P.h1 + (nar ? 20 : 23), mx = P.h0 + hw / 2;
   const cars = (by.ev?.items || []).map(x => x.dev?.values.status), scene = { W, H, G, RT, RB, P, nar, sun: sunNow(now), has, soc: by.battery?.soc == null ? null : Math.max(0, Math.min(100, by.battery.soc)), heat: on("heater") ? color("heater") : null, car: on("ev") || !cars.length || cars.some(x => x !== 0), wbOn: on("ev") };
   const key = JSON.stringify([scene, color("battery")]), art = useMemo(() => houseScene(scene), [key]);
+  // Nach Sonnenuntergang melden Wechselrichter oft noch ein paar Watt: Die Leitung vom Dach bleibt dann dunkel (an ab 40 W, aus unter 20 W)
+  const roof = useRef(true), pvW = by.pv?.v || 0; roof.current = scene.sun.el >= 0 || pvW >= (roof.current ? 20 : 40);
   // Ein Netz mit Sammelleitung unter dem Haus; die Farbe eines Kabels zeigt, woher sein Strom kommt
   const src = (id) => mix(color(id), "#ffffff", .22), taps = [["grid", P.grid, G, 1], ["battery", P.battery, G, -1], ["load", P.load, RB + (nar ? 74 : 80), -1], ["pv", mx, RB + 4, 1], ["heater", P.tx, G - 6, -1], ["ev", wx, G - 50, -1]]
-    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: Math.round(x * k), y: Math.round(y * k), p: id === "pv" ? Math.max(0, held(by[id])) : sign * held(by[id]), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
+    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: Math.round(x * k), y: Math.round(y * k), p: id === "pv" ? (roof.current ? Math.max(0, held(by[id])) : 0) : sign * held(by[id]), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
   const hub = by.load ? "load" : "grid", root = `k:${Math.max(0, taps.findIndex(t => t.id === hub))}`, thick = nar ? 7 : 10, net = cableNet(taps, Math.round(BY * k), hub, thick * 1.8);                 // alle Kabel gleich stark, die Leistung steht als Zahl daneben
   const pipe = net.map(s => cablePath(s, s.e0)).join(""), paint = (s) => `url(#cb-${s.id.replace(":", "-")})`, hue = useRef({});
   const cable = (cls, extra) => net.map(s => html`<path key=${cls + s.id} class=${cls} d=${cablePath(s)} stroke=${paint(s)} style=${`stroke-width:${thick + extra}px;opacity:${s.on ? 1 : 0}`} />`);
