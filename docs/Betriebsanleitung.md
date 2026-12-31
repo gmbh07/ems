@@ -316,7 +316,7 @@ Kosten steht in [Kapitel 7.6](#76-ladevorgänge).
 Überschuss = Einspeisung (Netzbezug zählt negativ)
            + aktuelle Leistung der geregelten Verbraucher
            + Ladeleistung des Speichers         (erst ab Phase 2)
-           + abgeregelte PV-Leistung            (geschätzt)
+           + abgeregelte PV-Leistung            (geschätzt, nur bei Einspeisebegrenzung)
            − Regelpunkt                         (Standard 20 W)
            − Regel-Offset                       (erst ab Phase 2)
 ```

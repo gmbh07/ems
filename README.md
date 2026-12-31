@@ -478,7 +478,7 @@ auf die Einspeisung.
 
 **Überschuss** für Wallboxen, Heizstäbe und Schalter =
 Einspeisung + aktuelle Leistung der steuerbaren Verbraucher + Ladeleistung des Speichers (ab `priority_soc`)
-+ abgeregelte PV-Leistung − **Regel-Offset**. Verteilt wird nach Priorität (höher zuerst).
++ abgeregelte PV-Leistung (nur bei Einspeisebegrenzung, eine feste Grenze gibt nicht mehr her) − **Regel-Offset**. Verteilt wird nach Priorität (höher zuerst).
 
 **Wallboxen (Regelung → Wallboxen):** Alle Wallboxen auf einer Seite – Leistung, geplante Leistung, erkanntes Fahrzeug,
 Lademodus per Klick, Einstellungen (Strom, Phasen, Priorität, Start/Stopp-Schwellen und -Verzögerungen), Freigabe der

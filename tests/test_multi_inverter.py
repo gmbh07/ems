@@ -178,3 +178,30 @@ async def test_no_surplus_at_night_without_feed_in(load):
     assert p.ctl._curtailed() == 0 and p.ctl.flex.surplus_w <= 0
     p = await Plant(soc_dc=100, load=load, site={"control_point_w": 0, "max_export_w": 0}).run(sun_s=6000, sun_h=10000)
     assert p.ctl._curtailed() > 14000                           # mittags, Speicher voll: wirklich abgeregelt
+
+
+async def test_surplus_counts_only_pv_that_more_load_would_release():
+    """Eine Einspeisegrenze steigt mit dem Verbrauch, eine Grenze der Erzeugung nicht: dort käme der Strom aus dem Netz."""
+    full = {"soc_dc": 100, "load": 1000}
+    async def surplus(**kw):
+        ext = kw.pop("ext", None)
+        p = Plant(**full, **kw)
+        if ext:
+            p.ctl.external.set("pv_limit_w", ext)
+        await p.run(sun_s=6000, sun_h=10000)
+        return round(-p.grid), round(p.ctl.flex.surplus_w)
+    feed_in = {"site": {"control_point_w": 0, "max_export_w": 2000}}
+    assert await surplus(**feed_in) == (2000, 15000)                                # 16 kW Nennleistung − 1 kW Verbrauch
+    assert await surplus(pv_control={"mode": "fixed", "fixed_limit_w": 3000}) == (2000, 2000)
+    assert await surplus(pv_control={"mode": "external"}, ext=3000) == (2000, 2000)
+    assert await surplus(**feed_in, ext=5000) == (2000, 4000)                       # beides: frei werden nur 5 − 3 kW
+
+
+@pytest.mark.parametrize("target,more", [("feed_in", True), ("generation", False)])
+async def test_surplus_with_grid_operator_limit(target, more):
+    go = {"enabled": True, "target": target, "rated_w": 16000, "debounce_s": 0, "inputs": [{"source": "dev:e:kontakt"}],
+          "stages": [{"label": "20 %", "when": ["on"], "power_pct": 20}]}
+    p = Plant(soc_dc=100, load=1000, grid_operator=go)
+    p.e.raw["kontakt"] = 1.0
+    await p.run(sun_s=6000, sun_h=10000)
+    assert (p.ctl.flex.surplus_w > 10000) is more and p.ctl.flex.surplus_w >= -p.grid - 1

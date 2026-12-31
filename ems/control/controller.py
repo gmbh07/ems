@@ -120,6 +120,7 @@ class Controller:
         self.pv_braked = False            # die PV-Grenze bremst wirklich (nicht nur eine rechnerische Obergrenze)
         self._pv_at_limit_since: float | None = None
         self._pv_at_limit_last = 0.0
+        self._pv_gen_cap: float | None = None    # strengste Erzeugungsgrenze, die nicht vom Verbrauch abhängt
         self.flex = FlexResult()
         self.hooks: list = []             # Aufrufe nach jedem Zyklus: hook(ctrl, dt)
         self._last_cycle_ts: float | None = None
@@ -359,8 +360,11 @@ class Controller:
         self.pv_braked = self._pv_at_limit_since is not None and now - self._pv_at_limit_since >= PV_BRAKED_S
 
     def _curtailed(self) -> float:
-        """Geschätzte abgeregelte PV-Leistung (Wechselrichter, die an ihrer Vorgabe anliegen)."""
+        """Geschätzte abgeregelte PV-Leistung, die zusätzlicher Verbrauch freimachen würde (Wechselrichter an ihrer Vorgabe).
+        Eine Grenze der Erzeugung (fest, extern, Netzbetreiber) gibt auch bei mehr Verbrauch nicht mehr her."""
         total = 0.0
+        room = float("inf") if self._pv_gen_cap is None else \
+            max(0.0, self._pv_gen_cap - sum(d.pv_basis for d in self.flow_devices if d.can_limit_pv))
         for d in self.flow_devices:
             lim = d.pv_sp.value if d.can_limit_pv else None
             rated = d.rated_power
@@ -369,7 +373,7 @@ class Controller:
             # Liefert er kaum etwas von einer kleinen Grenze, fehlt die Sonne: nachts ist kein Überschuss da
             if pv_at_limit(d.pv_basis, lim, rated) and d.pv_basis >= lim * 0.5:
                 total += max(0.0, rated - d.pv_basis)
-        return total
+        return min(total, room)
 
     # ------------------------------------------------------------------ Anlagenwerte
     @property
@@ -1119,7 +1123,7 @@ class Controller:
         release = {d.id: None for d in all_pv}
         if (pc.mode == "off" and gl is None) or not ctrl:
             self.targets["pv_limit_total_w"] = None
-            self._last_pv_total = self._hold_pv = None
+            self._last_pv_total = self._hold_pv = self._pv_gen_cap = None
             return release
 
         rated_sum = sum(d.rated_power or 0 for d in ctrl)
@@ -1127,7 +1131,8 @@ class Controller:
         uncontrolled = sum(max(0.0, d.pv_basis) for d in self.flow_devices
                            if d.kind in ("inverter", "hybrid") and d.state.online and d.id not in ctrl_ids
                            and (gen_only or not d.island))
-        limits: list[float] = []
+        limits: list[float] = []    # Grenzen der Erzeugung: gelten unabhängig vom Verbrauch
+        feed_in: list[float] = []   # aus einer Einspeisegrenze: steigen mit dem Verbrauch
         by_meter = None             # Grenze, die der Netzzähler laufend nachregelt
 
         ext_w = self.external.get("pv_limit_w", ext_to)
@@ -1174,7 +1179,7 @@ class Controller:
                     self.meter_loss["pv"] = text
             else:
                 cap = self._export_cap(ctrl, batt_delta, max_export)
-                limits.append(cap)
+                feed_in.append(cap)
                 by_meter = cap
                 self._hold_pv = max(0.0, min(cap, rated_sum or float("inf")))
         if pc.mode != "export_limit":
@@ -1188,11 +1193,13 @@ class Controller:
                 # bei Einspeisegrenze 0 % darf trotzdem für den Eigenverbrauch erzeugt werden
             else:
                 go_cap = gen_cap            # Erzeugung bzw. Netzleistung unbekannt (sichere Seite)
-            limits.append(go_cap)
+            (feed_in if gl["target"] == "feed_in" and self._grid() is not None else limits).append(go_cap)
             self.targets["grid_operator_pv_w"] = round(go_cap, 1)
         else:
             self.targets.pop("grid_operator_pv_w", None)
 
+        self._pv_gen_cap = min(limits) if limits else None
+        limits += feed_in
         if not limits:
             self.targets["pv_limit_total_w"] = None
             self._last_pv_total = None
