@@ -478,7 +478,7 @@ button.bh:hover, .bh.sel { background: var(--surface-2); }
 .hl.top { justify-content: flex-start; color: #12263a !important; } .night .hl.top { color: #fff !important; } .hl.top b { font-size: 2.1rem; line-height: 1.05; }
 button.hl:hover, .hl.sel { background: rgba(255, 255, 255, .13); } .hl:disabled { cursor: default; background: none; }
 .hl:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
-.sb { position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 4px 16px; border: 0; background: var(--surface-2); color: var(--text-2); text-align: left; line-height: 1.2; overflow: hidden; transition: height .8s, top .8s; opacity: 1 !important; }
+.sb { position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 4px 16px; border: 0; background: var(--surface-2); color: var(--text-2); text-align: left; line-height: 1.2; overflow: hidden; transition: background-color .8s, color .8s; opacity: 1 !important; }
 .sb span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sb b { font-weight: 600; font-size: 1.1rem; white-space: nowrap; } .sb.on b { font-size: 1.4rem; font-variant-numeric: tabular-nums; } .sb small { font-size: .9rem; font-weight: 500; }
 .sb.sel { outline: 3px solid var(--text); outline-offset: -3px; }
 .motion-off { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 10px; font-size: .95rem; }

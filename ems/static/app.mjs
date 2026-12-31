@@ -1,5 +1,5 @@
 // EMS-Weboberfläche (Preact + htm, ohne Build-Schritt)
-import { html, render, useState, useEffect, useRef, useMemo, useCallback, createContext, useContext } from "./vendor/preact-htm.mjs";
+import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, createContext, useContext } from "./vendor/preact-htm.mjs";
 import uPlot from "./vendor/uplot.mjs";
 
 // ====================================================================== Hilfen
@@ -423,10 +423,10 @@ function flowGroups(site, devices) {
 // Die Punkte sind eine gestrichelte Linie mit runden Enden: je Bild ändert sich nur der Versatz (ein Wert je Linie), der
 // Farbverlauf blendet sie an beiden Enden ein und aus. Alle Linien teilen sich einen Takt; ruhende kosten nichts. Die Punkte
 // liegen in einer eigenen Ebene über dem Bild, damit der Browser nicht bei jedem Schritt alles neu zeichnet.
-const FLOW_DOTS = 4;
+const FLOW_DOTS = 4, FRAME_MS = 7;          // bis 120 Bilder/s, damit es auch auf Bildschirmen mit 90 oder 120 Hz gleichmäßig läuft
 const flowTick = { lines: new Set(), raf: 0, last: null };
 const flowStep = (now) => {
-  if (flowTick.last != null && now - flowTick.last < 12) { flowTick.raf = requestAnimationFrame(flowStep); return; }   // 60 Bilder/s genügen
+  if (flowTick.last != null && now - flowTick.last < FRAME_MS) { flowTick.raf = requestAnimationFrame(flowStep); return; }
   const dt = flowTick.last == null ? 0 : Math.min(0.1, (now - flowTick.last) / 1000); flowTick.last = now;
   for (const line of [...flowTick.lines]) if (!line(dt)) flowTick.lines.delete(line);
   flowTick.raf = flowTick.lines.size ? requestAnimationFrame(flowStep) : 0;
@@ -1012,8 +1012,29 @@ function usePoll(fn, ms, deps = []) {
 const PW = (v) => v == null ? "–" : Math.abs(v) >= 9995 ? `${nf1.format(v / 1000)}\u00a0kW` : Math.abs(v) >= 1000 ? `${nf2.format(v / 1000)}\u00a0kW` : `${nf0.format(v)}\u00a0W`;
 
 // Farben mischen (#rrggbb)
+const soft = (t) => t * t * (3 - 2 * t);                                   // weicher Übergang 0…1 ohne Knick
 const mix = (a, b, t) => /^#[0-9a-f]{6}$/i.test(a) && /^#[0-9a-f]{6}$/i.test(b) ? "#" + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, "0")).join("") : a;
 // Schriftfarbe auf einer Farbfläche
+// Farbverlauf zwischen zwei Farben über die benachbarten Farbtöne, als Liste gleichmäßig verteilter Farben. Gerade gemischt (RGB)
+// würde die Mitte zwischen Gelb und Blau grau. Liegen sich zwei Farben gegenüber, geht es über Violett statt über Oliv.
+const SHADES = 24, shadeCache = new Map();
+function shades(a, b) {
+  const key = a + b, hex = /^#[0-9a-f]{6}$/i, turn = 2 * Math.PI; if (shadeCache.has(key)) return shadeCache.get(key);
+  if (!hex.test(a) || !hex.test(b)) return [a, b];
+  const lch = (h) => {                                                  // OKLCH: Helligkeit, Buntheit, Farbton
+    const [r, g, bl] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+    const l = Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * bl), m = Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * bl), s = Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * bl);
+    const A = 1.9779984951 * l - 2.428592205 * m + .4505937099 * s, B = .0259040371 * l + .7827717662 * m - .808675766 * s;
+    return [.2104542553 * l + .793617785 * m - .0040720468 * s, Math.hypot(A, B), Math.atan2(B, A)];
+  };
+  const css = (L, A, B) => { const l = (L + .3963377774 * A + .2158037573 * B) ** 3, m = (L - .1055613458 * A - .0638541728 * B) ** 3, s = (L - .0894841775 * A - 1.291485548 * B) ** 3;
+    return `rgb(${[4.0767416621 * l - 3.3077115913 * m + .2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s, -.0041960863 * l - .7034186147 * m + 1.707614701 * s].map(c => Math.max(0, Math.min(1, c))).map(c => Math.round(255 * (c <= .0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - .055))).join()})`; };
+  const [L1, C1, h1] = lch(a), [L2, C2, h2] = lch(b), up = (((h2 - h1) % turn) + turn) % turn, viol = (((5.4 - h1) % turn) + turn) % turn;   // up: Weg mit steigendem Farbton
+  const dh = Math.abs(up - Math.PI) < .7 ? (viol < up ? up : up - turn) : up < Math.PI ? up : up - turn;
+  const out = Array.from({ length: SHADES + 1 }, (_, i) => { const t = soft(i / SHADES), to = (x, y) => x + (y - x) * t, C = to(C1, C2) * .55, h = h1 + dh * t;
+    return css(to(L1, L2) + .03 * Math.sin(Math.PI * t), .45 * to(C1 * Math.cos(h1), C2 * Math.cos(h2)) + C * Math.cos(h), .45 * to(C1 * Math.sin(h1), C2 * Math.sin(h2)) + C * Math.sin(h)); });
+  shadeCache.set(key, out); return out;
+}
 const inkOn = (c) => /^#[0-9a-f]{6}$/i.test(c) && [1, 3, 5].reduce((s, i, n) => s + [0.299, 0.587, 0.114][n] * parseInt(c.slice(i, i + 2), 16), 0) > 120 ? "#14181c" : "#fff";
 
 // Sonnenstand für den Himmel im Bild. Die Mitte Österreichs genügt, die Regelung rechnet nicht damit.
@@ -1068,7 +1089,7 @@ function Motion({ w, h, still, frame }) {
     const c = el.current, ctx = c.getContext("2d"), q = Math.min(2, window.devicePixelRatio || 1); let raf = 0, last = null, seen = true;
     c.width = Math.round(w * q); c.height = Math.round(h * q);
     const paint = (dt) => { ctx.setTransform(q, 0, 0, q, 0, 0); ctx.clearRect(0, 0, w, h); ctx.globalAlpha = 1; fn.current(ctx, dt, still); };
-    const step = (now) => { raf = seen ? requestAnimationFrame(step) : 0; if (last != null && now - last < 12) return; paint(last == null ? 0 : Math.min(0.1, (now - last) / 1000)); last = seen ? now : null; };
+    const step = (now) => { raf = seen ? requestAnimationFrame(step) : 0; if (last != null && now - last < FRAME_MS) return; paint(last == null ? 0 : Math.min(0.1, (now - last) / 1000)); last = seen ? now : null; };
     draw.current = () => still && paint(0);
     if (still) { paint(0); return; }
     const io = new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (seen && !raf) { last = null; raf = requestAnimationFrame(step); } }); io.observe(c);
@@ -1134,21 +1155,38 @@ function CableMotion({ segs, thick, w, h, still }) {
   return html`<${Motion} w=${w} h=${h} still=${still} frame=${frame} />`;
 }
 
-// Lichtwellen in den Bändern des Energiestroms, von der Quelle zum Verbraucher
-function BandMotion({ bands, x1, x2, w, h, still }) {
-  const mem = useRef({ pos: 0, m: new Map() });
+// Gleitet ohne Ruck und ohne Überschwingen zum neuen Wert (o: { x, v }). Gleichzeitig geänderte Werte bleiben dabei im
+// selben Verhältnis: Bänder und Kästen des Energiestroms hängen auch während der Bewegung zusammen.
+function glide(o, to, dt, jump) {
+  const W = 4.5, d = o.x - to, c = (o.v + W * d) * dt, e = Math.exp(-W * dt);
+  if (jump || Math.abs(d) + Math.abs(o.v) < .002) { o.x = to; o.v = 0; } else { o.x = to + (d + c) * e; o.v = (o.v - W * c) * e; }
+  return o.x;
+}
+
+// Energiestrom: Bänder im Farbverlauf mit weichen Lichtwellen von der Quelle zum Verbraucher. Neue Werte lassen Bänder und Kästen
+// (place) gemeinsam gleiten, neue Bänder wachsen und verblassen, statt zu springen. bands: { id, y1, y2 (Mitte), t (Stärke), a, b (Farben) }
+const WAVE = Array.from({ length: 25 }, (_, i) => { const u = i / 24; return soft(u < .44 ? u / .44 : (1 - u) / .56); });     // Helligkeit einer Welle vom Kopf nach hinten
+function BandMotion({ bands, x1, x2, w, h, still, place }) {
+  const mem = useRef({ pos: 0, n: 0, m: new Map() });
   const frame = (ctx, dt, fixed) => {
-    const { m } = mem.current, pos = mem.current.pos += 95 * dt, L = 210, span = x2 - x1;
-    for (const id of [...m.keys()]) if (!bands.some(b => b.id === id)) m.delete(id);
-    bands.forEach((b, n) => {
-      const a0 = m.get(b.id) ?? 0, a = fixed ? 1 : a0 + (1 - a0) * (1 - Math.exp(-dt / 0.4)), g = ctx.createLinearGradient(x1, 0, x2, 0), steps = 48; m.set(b.id, a);
-      for (let i = 0; i <= steps; i++) {
-        const u = ((((pos + n * 67 - span * i / steps) % L) + L) % L) / L;                              // 0 Kopf der Welle, dahinter klingt sie aus
-        const f = u > .93 ? (u - .93) / .07 : Math.max(0, 1 - u / .62) ** 1.8, edge = Math.min(1, i / 4, (steps - i) / 4);
-        g.addColorStop(i / steps, `rgba(255,255,255,${(.5 * a * f * edge).toFixed(3)})`);
-      }
-      ctx.fillStyle = g; ctx.fill(new Path2D(b.d));
-    });
+    const o = mem.current, span = x2 - x1, L = Math.max(160, Math.min(320, span * .4)), fade = Math.min(48, span * .2), now = new Map(bands.map(b => [b.id, b]));
+    o.pos += 95 * dt; place(dt, fixed);
+    for (const b of bands) if (!o.m.has(b.id)) o.m.set(b.id, { a: { x: 0, v: 0 }, t: { x: 0, v: 0 }, y1: { x: b.y1, v: 0 }, y2: { x: b.y2, v: 0 }, off: o.n++ * .37 % 1 });
+    for (const [id, s] of o.m) {
+      const b = now.get(id); if (b) s.b = b;
+      const a = Math.min(1, glide(s.a, b ? 1 : 0, dt, fixed)), t = Math.max(2, glide(s.t, b ? b.t : 0, dt, fixed)) / 2, y1 = glide(s.y1, s.b.y1, dt, fixed), y2 = glide(s.y2, s.b.y2, dt, fixed);
+      if (!b && a < .01) { o.m.delete(id); continue; }
+      const key = [s.b.a, s.b.b, x1, x2].join();
+      if (s.key !== key) { s.key = key; s.fill = ctx.createLinearGradient(x1, 0, x2, 0); shades(s.b.a, s.b.b).forEach((c, i, l) => s.fill.addColorStop(i / (l.length - 1), c)); }
+      ctx.beginPath(); ctx.moveTo(x1 - 1, y1 - t); ctx.lineTo(x1, y1 - t); ctx.bezierCurveTo(w / 2, y1 - t, w / 2, y2 - t, x2, y2 - t); ctx.lineTo(x2 + 1, y2 - t);          // 1 px unter die Kästen
+      ctx.lineTo(x2 + 1, y2 + t); ctx.lineTo(x2, y2 + t); ctx.bezierCurveTo(w / 2, y2 + t, w / 2, y1 + t, x1, y1 + t); ctx.lineTo(x1 - 1, y1 + t); ctx.closePath();
+      ctx.globalAlpha = .72 * a; ctx.fillStyle = s.fill; ctx.fill();
+      const g = ctx.createLinearGradient(x1, 0, x2, 0), head = (o.pos + s.off * L) % L, edge = (x) => soft(Math.max(0, Math.min(1, x / fade, (span - x) / fade)));
+      g.addColorStop(0, "rgba(255,255,255,0)");                          // Die Stützstellen wandern mit der Welle, ihre Form bleibt dadurch in jedem Bild gleich
+      for (let k = Math.ceil((span - head) / L); k >= 0; k--) WAVE.forEach((f, i) => { const x = head + k * L - i / 24 * L; if (x > 0 && x < span) g.addColorStop(x / span, `rgba(255,255,255,${(.27 * f * edge(x)).toFixed(4)})`); });
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.globalAlpha = a; ctx.fillStyle = g; ctx.fill();
+    }
   };
   return html`<${Motion} w=${w} h=${h} still=${still} frame=${frame} />`;
 }
@@ -1200,23 +1238,29 @@ function StreamPicture({ top, low, w, still, open, pick }) {
   const dst = [...low.map(n => ({ ...n, p: pos(n.v), c: { ev: "ev", heater: "heater" }[n.icon] || "home" })), by.battery && { ...by.battery, name: "Speicher", p: pos(by.battery.v), c: "battery" }, by.grid && { ...by.grid, name: "Einspeisung", p: pos(-by.grid.v), c: "grid" }].filter(Boolean);
   const MIN = nar ? 70 : 60, GAP = 12, rows = Math.max(src.length, dst.length), tot = Math.max(3000, sumBy(src, x => x.p), sumBy(dst, x => x.p)), H = Math.max(nar ? 420 : 460, rows * (MIN + GAP) + 110);
   const fit = (l, K) => l.reduce((a, x) => a + Math.max(MIN, x.p * K), 0) + GAP * (l.length - 1) <= H;
-  let K = H / tot; while (K > 1e-4 && !(fit(src, K) && fit(dst, K))) K *= .96;
+  let K = H / tot, lo = 0;                                               // größter Maßstab, der Platz hat – stufenlos, sonst springt das Bild
+  if (!(fit(src, K) && fit(dst, K))) { for (let i = 0; i < 24; i++) { const m = (lo + K) / 2; if (fit(src, m) && fit(dst, m)) lo = m; else K = m; } K = lo; }
   const lay = (l) => { const hs = l.map(x => Math.max(MIN, x.p * K)), sum = hs.reduce((a, b) => a + b, 0), gap = Math.min(28, (H - sum) / Math.max(1, l.length - 1)); let y = (H - sum - gap * (l.length - 1)) / 2;
     return l.map((n, i) => { const o = { n, y, h: hs[i], at: y + (hs[i] - n.p * K) / 2, left: n.p }; y += hs[i] + gap; return o; }); };
   const A = lay(src), B = lay(dst), bands = [];
   for (const a of A) for (const b of B) {
     const v = Math.min(a.left, b.left); if (v < LIVE_W || a.n.id === b.n.id) continue;
     const t = v * K, y1 = a.at + t / 2, y2 = b.at + t / 2; a.at += t; b.at += t; a.left -= v; b.left -= v;
-    bands.push({ id: `${a.n.id}-${b.n.id}`, v, t: Math.max(2, t), y1, y2, a: color(a.n.c), b: color(b.n.c) });
+    bands.push({ id: `${a.n.id}-${b.n.id}`, v, t, y1, y2, a: color(a.n.c), b: color(b.n.c) });
   }
-  const curve = (y1, y2) => `M${bw},${y1}C${w / 2},${y1} ${w / 2},${y2} ${w - bw},${y2}`,
-    area = (b) => `${curve(b.y1 - b.t / 2, b.y2 - b.t / 2)}V${b.y2 + b.t / 2}C${w / 2},${b.y2 + b.t / 2} ${w / 2},${b.y1 + b.t / 2} ${bw},${b.y1 + b.t / 2}Z`;
-  const box = ({ n, y, h }, right) => { const act = flows(n.p), c = color(n.c);
-    return html`<button type="button" key=${(right ? "r" : "l") + n.id} class=${`sb${act ? " on" : ""}${open === n.id ? " sel" : ""}`} disabled=${!n.items.length} aria-expanded=${open === n.id} onClick=${() => pick(n.id)} style=${`${right ? "right" : "left"}:0;top:${y}px;width:${bw}px;height:${h}px;${act ? `background:${c};color:${inkOn(c)}` : ""}`}>
+  // Höhe und Lage der Kästen setzt der Takt der Bänder, nicht das Neuzeichnen; neue Kästen stehen sofort richtig
+  const els = useRef({}), geo = useRef({}), spots = [...A.map(x => ["l" + x.n.id, x]), ...B.map(x => ["r" + x.n.id, x])];
+  const place = (dt, jump) => { for (const [id, { y, h }] of spots) {
+    const el = els.current[id]; if (!el) continue;
+    const g = geo.current[id]?.el === el ? geo.current[id] : geo.current[id] = { el, y: { x: y, v: 0 }, h: { x: h, v: 0 } }, top = `${glide(g.y, y, dt, jump).toFixed(2)}px`, high = `${glide(g.h, h, dt, jump).toFixed(2)}px`;
+    if (g.top !== top) el.style.top = g.top = top; if (g.high !== high) el.style.height = g.high = high;
+  } };
+  useLayoutEffect(() => place(0, false));
+  const box = ({ n }, right) => { const act = flows(n.p), c = color(n.c), id = (right ? "r" : "l") + n.id;
+    return html`<button type="button" key=${id} class=${`sb${act ? " on" : ""}${open === n.id ? " sel" : ""}`} disabled=${!n.items.length} aria-expanded=${open === n.id} onClick=${() => pick(n.id)}
+      ref=${(el) => { if (el) els.current[id] = el; else delete els.current[id]; }} style=${{ [right ? "right" : "left"]: "0px", width: `${bw}px`, ...(act ? { backgroundColor: c, color: inkOn(c) } : {}) }}>
       <span>${n.name}</span><b>${n.offline ? "offline" : act ? PW(n.p) : "ruht"}${n.soc != null && (!right || !nar) ? html`<small> ${pct(n.soc)}</small>` : ""}</b></button>`; };
-  return html`<div class="stream" style=${`height:${H}px`}><svg viewBox=${`0 0 ${w} ${H}`} aria-hidden="true">${bands.map(b => html`<g key=${b.id}><linearGradient id=${`sg-${b.id}`} gradientUnits="userSpaceOnUse" x1=${bw} x2=${w - bw}><stop stop-color=${b.a} /><stop offset="1" stop-color=${b.b} /></linearGradient>
-        <path d=${area(b)} fill=${`url(#sg-${b.id})`} opacity=".68" /></g>`)}</svg>
-    <${BandMotion} bands=${bands.map(b => ({ id: b.id, d: area(b) }))} x1=${bw} x2=${w - bw} w=${w} h=${Math.round(H)} still=${still} />
+  return html`<div class="stream" style=${`height:${H}px`}><${BandMotion} bands=${bands} x1=${bw} x2=${w - bw} w=${w} h=${Math.round(H)} still=${still} place=${place} />
     ${A.map(x => box(x, false))}${B.map(x => box(x, true))}</div>`;
 }
 
