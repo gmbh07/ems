@@ -96,6 +96,8 @@ BATT_LAG_S = 30.0       # so lange darf ein Speicher hinter seiner Vorgabe bleib
 PV_BRAKED_S = 10.0      # so lange muss ein Wechselrichter an seiner Grenze anliegen, bis die Übersicht „PV begrenzt“ zeigt
 PV_FREE_S = 30.0        # und so lange frei laufen, bis der Hinweis wieder verschwindet
 BATT_RETRY_S = 600.0    # danach bekommt ein Speicher, der gar nicht reagiert, wieder die volle Vorgabe
+SELF_CHARGE_S = 15.0    # so lange muss ein Speicher bei Netzbezug mehr laden als vorgegeben, bis er als „lädt von selbst“ gilt
+SELF_CHARGE_W = 500.0
 
 
 class Controller:
@@ -110,6 +112,8 @@ class Controller:
         self._last_pv_total: float | None = None
         self._last_batt_total: float | None = None
         self._batt_lag: dict[str, dict] = {}    # Speicher, die ihre Vorgabe nicht erreichen
+        self._batt_self: dict[str, dict] = {}   # Speicher, die von selbst aus dem Netz laden (Tiefentladeschutz)
+        self._batt_low: dict[str, bool] = {}    # Speicher knapp über ihrem Mindest-SOC: werden zuerst geladen
         self._last_mode_total: float | None = None
         self._batt_charge_reserve = 0.0   # freie Ladeleistung der Speicher (für die PV-Regelung)
         self._stop = asyncio.Event()
@@ -145,6 +149,7 @@ class Controller:
         self._island_since = 0.0
         self._island_reported = False
         self.on_island = None                                 # Meldung: Inselbetrieb beginnt/endet
+        self.on_self_charge = None                            # Meldung: Speicher lädt von selbst aus dem Netz
         self.meter_loss: dict | None = None                   # Ausfall des Netzzählers: {since, pv, battery}
         self._hold_pv: float | None = None                    # letzte Werte mit gültiger Netzleistung
         self._hold_batt: float | None = None
@@ -270,7 +275,9 @@ class Controller:
             return logic_targets
 
         self.flex = self.flex_ctl.compute(self.flow_devices, {**self.site, "grid_power": self._grid()}, self.cfg.site, self._curtailed(),
-                                          battery_headroom_w=self._batt_charge_reserve,
+                                          own_charge_w=sum(d.v("battery_power") or 0.0 for d in self.flow_devices if self._charges_itself(d)),
+                                          # ohne die Entladeleistung, die zieht flex schon selbst ab
+                                          battery_headroom_w=max(0.0, self._batt_charge_reserve + min(0.0, self._last_batt_total or 0.0)),
                                           exclude=set(logic.controlled) if logic else None,
                                           import_limit_w=flex_limit, ev_no_discharge=self.cfg.peak.enabled,
                                           battery_discharge_w=self._discharge_headroom(),
@@ -950,14 +957,18 @@ class Controller:
         self._shaving_w = 0.0
         self._dc_delta_w = 0.0
         if bc.mode == "off" or not ctrl:
+            self._batt_self = {}
             self.targets["battery_total_w"] = None
             self._last_batt_total = self._hold_batt = None
             if self.island and bc.mode != "off":
                 self.battery_note = "Inselbetrieb: Wechselrichter regelt den Speicher selbst"
             return release, 0.0
 
-        actual = sum(d.v("battery_power") or 0 for d in ctrl)
         grid = self._grid()
+        self._watch_self_charge(ctrl, grid)
+        own = [d for d in ctrl if self._charges_itself(d)]    # hört gerade nicht auf das EMS: zählt wie ein Verbraucher
+        ctrl = [d for d in ctrl if d not in own]
+        actual = sum(d.v("battery_power") or 0 for d in ctrl)
         if grid is not None:
             grid += flex_delta          # gleich wegfallende Last von Wallboxen/Heizstäben/Schaltern
         total: float | None
@@ -1030,7 +1041,8 @@ class Controller:
 
         self._battery_follow(ctrl)
         units = [BatteryUnit(d.id, d.v("battery_soc"), self._min_soc(d), d.cfg.battery.max_soc,
-                             self._battery_cap(d, 1), self._battery_cap(d, -1), d.cfg.battery.backup, d.max_charge) for d in ctrl]
+                             self._battery_cap(d, 1), self._battery_cap(d, -1), d.cfg.battery.backup, d.max_charge,
+                             self._is_low(d)) for d in ctrl]
         alloc = allocate_battery(total, units, bc.balance_soc, bc.backup_share_pct / 100,
                                  bc.backup_charge_pct / 100, bc.backup_charge_soc)
         held = [d for d in ctrl if d.backup_reserve is not None
@@ -1043,6 +1055,10 @@ class Controller:
                     and lag["act"] < 0.2 * lag["want"]:
                 self.battery_note = (f"{d.name} {'lädt' if lag['dir'] > 0 else 'entlädt'} nur mit {max(0.0, lag['act']):.0f} W statt "
                                      f"{lag['want']:.0f} W" + (" – der Rest geht an die anderen Speicher" if len(ctrl) > 1 else ""))
+        for d in own:
+            alloc[d.id] = 0.0
+            self.battery_note = (f"{d.name} lädt von selbst mit {_kw(d.v('battery_power') or 0)} aus dem Netz"
+                                 + (" – die anderen Speicher helfen aus" if ctrl else ""))
         alloc_total = sum(alloc.values())
         if bc.mode == "self_consumption":
             chargeable = sum(u.max_charge for u in units if (u.soc if u.soc is not None else 50) < u.max_soc)
@@ -1056,6 +1072,41 @@ class Controller:
         self._dc_delta_w = sum(alloc[d.id] - (d.v("battery_power") or 0) for d in ctrl if d.driver.limit_is_ac)
         targets: dict[str, float | None] = {**release, **alloc}
         return targets, alloc_total - actual
+
+    def _is_low(self, d: Device) -> bool:
+        """Fast leer? Dann wird der Speicher zuerst geladen. Beginnt auf halber Höhe, damit er nicht ständig umschaltet."""
+        lift, soc = self.cfg.battery_control.low_first_pct, d.v("battery_soc")
+        low = lift > 0 and soc is not None and soc < self._min_soc(d) + (lift if self._batt_low.get(d.id, True) else lift / 2)
+        self._batt_low[d.id] = low
+        return low
+
+    def _charges_itself(self, d: Device) -> bool:
+        return bool(self._batt_self.get(d.id, {}).get("on"))
+
+    def _watch_self_charge(self, ctrl: list[Device], grid: float | None) -> None:
+        """Erkennt Speicher, die bei Netzbezug deutlich mehr laden als vorgegeben (Tiefentladeschutz des Wechselrichters, Eingriff
+        über die Hersteller-App). Das EMS kann sie gerade nicht führen; ihre Ladung darf den Regler nicht mitziehen, sonst
+        verlangt er von den anderen Speichern ebenfalls Laden."""
+        now, ids = time.monotonic(), {d.id for d in ctrl}
+        self._batt_self = {k: v for k, v in self._batt_self.items() if k in ids}
+        for d in ctrl:
+            sp, power, s = d.batt_sp.value, d.v("battery_power"), self._batt_self.get(d.id)
+            if sp is None or power is None or power <= max(0.0, sp) + SELF_CHARGE_W:
+                self._batt_self.pop(d.id, None)
+            elif s is None or (not s["on"] and (grid is None or grid < 300)):
+                self._batt_self[d.id] = {"on": False, "since": now, "export": None}
+            elif not s["on"]:
+                if now - s["since"] >= SELF_CHARGE_S:
+                    s["on"] = True
+                    log.warning("%s lädt von selbst mit %.0f W aus dem Netz (SOC %s)", d.name, power, d.v("battery_soc"))
+                    if self.on_self_charge:
+                        self.on_self_charge(d, power)
+            elif grid is None or grid > -500:
+                s["export"] = None
+            else:                                             # es wird eingespeist: Überschuss ist da, wieder normal regeln
+                s["export"] = s["export"] or now
+                if now - s["export"] >= SELF_CHARGE_S:
+                    del self._batt_self[d.id]
 
     def _battery_follow(self, ctrl: list[Device]) -> None:
         """Merkt sich Speicher, die ihre Vorgabe dauerhaft nicht erreichen (eigene Grenze, fast voll, kalt, gesperrt).
@@ -1083,6 +1134,8 @@ class Controller:
                     continue
             else:
                 lag["since"] = None
+                if act >= 150:
+                    lag["want"] = want                        # kommt wieder mit: keine Meldung mit der alten Vorgabe
                 if lag["cap"] is not None:
                     lag["cap"] = max(lag["cap"], reach)
             if lag["cap"] is not None and act < 150 and now - lag["at"] >= BATT_RETRY_S:
@@ -1301,7 +1354,7 @@ class Controller:
                            "battery": self.meter_loss["battery"]} if self.meter_loss else None,
             "forecast": self.forecast_info,
             "tariff": self.tariff.to_dict() if self.cfg.battery_control.tariff != "none" else None,
-            "flex": {"surplus_w": self.flex.surplus_w, "delta_w": round(self.flex.delta_w),
+            "flex": {"surplus_w": self.flex.surplus_w, "pv_surplus_w": self.flex.pv_surplus_w, "delta_w": round(self.flex.delta_w),
                      "battery_first": self.flex.battery_first,
                      "reserve_w": round(self.flex.reserve_w), "limits": self.flex.limits},
             "cycle": {"count": self.cycle_count, "duration_ms": round(self.last_cycle_ms, 1)},

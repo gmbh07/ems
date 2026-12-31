@@ -100,7 +100,8 @@ class FlexResult:
     delta_w: float = 0.0           # erwartete Entlastung der Netzleistung (≤ 0), siehe expected_delta
     reserve_w: float = 0.0         # zusätzlicher Bedarf, den Verbraucher bei mehr PV aufnehmen könnten
     block_battery_discharge: bool = False
-    surplus_w: float | None = None
+    surplus_w: float | None = None             # für Verbraucher frei; negativ: so viel fehlt noch, z. B. bis der Speicher ausgelastet ist
+    pv_surplus_w: float | None = None          # PV über dem übrigen Verbrauch, egal ob sie in Speicher, Verbraucher oder Netz geht
     battery_first: bool = False    # Phase 1: Speicher lädt bis priority_soc allen Überschuss
     limits: dict = field(default_factory=dict)   # Lastmanagement-Status je Zähler
 
@@ -146,8 +147,9 @@ class FlexController:
     def compute(self, devices: list[Device], site: dict, site_cfg, curtailed_w: float = 0.0,
                 now: float | None = None, battery_headroom_w: float = 0.0,
                 exclude: set | None = None, import_limit_w: float | None = None, ev_no_discharge: bool = False,
-                battery_discharge_w: float = 0.0, logic=None) -> FlexResult:
+                battery_discharge_w: float = 0.0, logic=None, own_charge_w: float = 0.0) -> FlexResult:
         """battery_headroom_w: freie Ladeleistung der geregelten Speicher (letzter Zyklus).
+        own_charge_w: Leistung, mit der Speicher von selbst laden; sie lässt sich nicht zu Verbrauchern umleiten.
         exclude: Geräte, die die Logik steuert – sie nehmen an der Überschussverteilung nicht teil.
         logic: f(FlexResult) → Vorgaben der Logik {geräte-id: (befehl, parameter)}; wird nach der Überschussverteilung
         aufgerufen. Lastmanagement und Bezugsgrenze gelten auch für diese Geräte (Ergebnis in logic_plans)."""
@@ -179,6 +181,8 @@ class FlexController:
         surplus = None
         if grid is not None:
             surplus = -grid + flex_now
+            res.pv_surplus_w = max(0.0, surplus + batt + max(0.0, curtailed_w))
+            batt -= own_charge_w
             if batt > 0 and not res.battery_first:
                 surplus += batt
             if batt < 0 and (soc is None or soc < site_cfg.buffer_soc):

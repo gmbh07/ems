@@ -349,7 +349,7 @@ class OpenDTU(HttpDriver):
             await self._send_limits()
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
             log.warning("OpenDTU: Begrenzung nicht gesendet: %s", exc)
-        self._update_messages()
+        self._update_messages(out["ac_power"])
         self.last = dict(out)
         return out
 
@@ -380,7 +380,7 @@ class OpenDTU(HttpDriver):
                 st["since"] = now                  # Beginn des Wartens; schnelle Folgebefehle setzen es nicht zurück
             st["sent"] = self._want
 
-    def _update_messages(self) -> None:
+    def _update_messages(self, power: float | None = None) -> None:
         msgs = []
         if not self.options.get("password"):
             msgs.append({"level": "info", "text": "Nur Anzeige: Für die Leistungsbegrenzung das Admin-Passwort der OpenDTU eintragen."})
@@ -389,8 +389,10 @@ class OpenDTU(HttpDriver):
         elif not self._rated:
             msgs.append({"level": "info", "text": "Leistungsbegrenzung noch nicht möglich: Die OpenDTU kennt die Nennleistung der "
                                                   "Wechselrichter noch nicht (nach einem Neustart erst bei Tageslicht)."})
-        now = time.monotonic()
+        now, idle = time.monotonic(), power is not None and power < max(20.0, 0.01 * (self._rated or 0))
         for st in self._inv.values():
+            if idle:
+                st["since"] = now                  # in der Dämmerung bestätigen sie nichts mehr; ohne Leistung gibt es nichts zu begrenzen
             if self._want is not None and st["reachable"] and self._open(st) and now - st["since"] >= self.CONFIRM_S:
                 msgs.append({"level": "warn", "text": f"{st['name']} bestätigt die Leistungsbegrenzung nicht – Funkverbindung prüfen und "
                                                       "ob in der OpenDTU beim Wechselrichter das Senden von Befehlen erlaubt ist."})

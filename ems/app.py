@@ -80,6 +80,8 @@ class EmsApp:
         self.ctrl.gridop.on_change = self._grid_operator_changed
         self.ctrl.on_grid_violation = self._grid_operator_violation
         self.ctrl.on_island = self._island_changed
+        self.ctrl.on_self_charge = self._battery_self_charge
+        self._self_charge_at: dict[str, float] = {}
         from .modbus_scan import ModbusScanner
         self.discovery = Discovery(self.profile_dirs, self.db)
         self.scanner = ModbusScanner(lambda host, port: self.pool._conns.get((host, port)))
@@ -235,6 +237,17 @@ class EmsApp:
                                                  if self.cfg.site.island_shed_loads else "Überschussladen ist aus."))
         else:
             self.alerts.event("info", "Inselbetrieb beendet", "Die Regelung läuft wieder normal.")
+
+    def _battery_self_charge(self, d, power: float) -> None:
+        if time.monotonic() - self._self_charge_at.get(d.id, -1e9) < 6 * 3600:      # höchstens alle 6 Stunden melden
+            return
+        self._self_charge_at[d.id] = time.monotonic()
+        soc, low = d.v("battery_soc"), d.cfg.battery.min_soc
+        self.alerts.event("warning", f"{d.name} lädt von selbst aus dem Netz",
+                          f"{power / 1000:.1f} kW".replace(".", ",") + (f" bei {soc:.0f} % Ladestand" if soc is not None else "")
+                          + ". Das EMS hat das nicht vorgegeben" + (
+                              f", meist ist es der Tiefentladeschutz des Geräts. Abhilfe: „Speicher nicht entladen unter“ höher stellen, z. B. auf {low + 5:.0f} % "
+                              "(Geräte → Bearbeiten)." if soc is not None and soc < low + 10 else "."), d.id)
 
     def _grid_operator_violation(self, st: dict, measured: float | None) -> None:
         what = "Einspeisung" if st["target"] == "feed_in" else "Erzeugung"

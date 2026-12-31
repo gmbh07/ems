@@ -82,8 +82,9 @@ METRICS: dict[str, tuple] = {
 SITE_VALUES = {
     "grid_power": "Netzleistung", "pv_power": "PV-Leistung", "battery_power": "Speicherleistung",
     "load_power": "Hausverbrauch", "ev_power": "Wallboxen", "heater_power": "Heizstäbe",
-    "switch_power": "Schaltbare Verbraucher", "surplus_w": "PV-Überschuss",
+    "switch_power": "Schaltbare Verbraucher", "surplus_w": "PV-Überschuss für Verbraucher",
     "pv_limit_total_w": "PV-Grenze (Vorgabe)", "battery_total_w": "Speicher (Vorgabe)",
+    "pv_surplus_w": "PV-Überschuss gesamt",
 }
 SITE_ENERGY = {
     "grid_import": "Energie Netzbezug", "grid_export": "Energie Einspeisung", "pv": "Energie PV-Erzeugung",
@@ -154,6 +155,7 @@ def site_state(app: EmsApp) -> dict:
     out = {k: _r(site.get(k)) for k in SITE_VALUES if k in site}
     out["battery_soc"] = _r(site.get("battery_soc"), 1)
     out["surplus_w"] = _r(st["flex"].get("surplus_w"))
+    out["pv_surplus_w"] = _r(st["flex"].get("pv_surplus_w"))
     out["pv_limit_total_w"] = _r(st["targets"].get("pv_limit_total_w"))
     out["battery_total_w"] = _r(st["targets"].get("battery_total_w"))
     out["energy"] = {k: round(totals.get(f"site:{k}", 0.0) / 1000, 3) for k in SITE_ENERGY}

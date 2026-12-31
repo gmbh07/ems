@@ -346,7 +346,9 @@ class OpenDTUSunSpec(SunSpecDriver):
             start, _ = self.models[self.STATUS_MODEL]
             reachable, unconfirmed, disabled, _rest = await self.conn.read(start, 4, self.unit_id)
             out["inverters_online"] = float(reachable)
-            self._open_since = (self._open_since or now) if unconfirmed else None
+            # In der Dämmerung schalten sich die Wechselrichter ab und bestätigen nichts mehr. Ohne Leistung gibt es nichts zu begrenzen
+            idle = (out.get("ac_power") or 0) < max(20.0, 0.01 * (out.get("rated_power") or 0))
+            self._open_since = (self._open_since or now) if unconfirmed and not idle else None
             if disabled:
                 msgs.append({"level": "warn", "text": f"{disabled} Wechselrichter nicht regelbar: In der OpenDTU beim Wechselrichter "
                                                       "das Senden von Befehlen erlauben."})

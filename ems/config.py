@@ -241,6 +241,7 @@ class BatteryControlConfig(BaseModel):
     backup_share_pct: float = Field(20.0, ge=0, le=100)  # Anteil notstromfähiger Speicher am Entladen, solange andere können
     backup_charge_pct: float = Field(70.0, ge=0, le=100)  # über der Reserve: zuerst mit diesem Anteil der Ladeleistung laden …
     backup_charge_soc: float = Field(90.0, ge=0, le=100)  # … bis zu diesem Ladestand, danach alle Speicher gemeinsam
+    low_first_pct: float = Field(5.0, ge=0, le=50)       # fast leere Speicher zuerst laden: bis so viele %-Punkte über dem Mindest-SOC (0 = aus)
     # Netzdienliches Laden: morgens erst ab dieser Uhrzeit laden (Einspeisung zur Mittagsspitze in den Speicher)
     charge_delay_until: str | None = None    # "HH:MM", leer = aus
     charge_delay_min_soc: float = 20.0       # darunter normal laden

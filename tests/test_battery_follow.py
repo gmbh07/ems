@@ -84,3 +84,83 @@ async def test_slow_storages_settle(monkeypatch):
     for _ in range(20):
         await p.run(1, sun_s=0, sun_h=4500)
         assert abs(p.grid) < 150
+
+
+async def test_self_charging_storage_counts_as_load(monkeypatch):
+    """Speicher a lädt an seiner Untergrenze mit 6 kW aus dem Netz, egal was das EMS vorgibt."""
+    monkeypatch.setattr(controller, "SELF_CHARGE_S", 0)
+
+    class Own(Lazy):
+        own = 6000.0
+
+        def does(self, i, by):
+            return max(super().does(i, by), self.own) if i == "a" else super().does(i, by)
+
+    monkeypatch.setitem(globals(), "Lazy", Own)
+    told = []
+    p = lazy(soc_ac=10, load=1000)
+    p.ctl.on_self_charge = lambda d, w: told.append((d.id, w))
+    await p.run(sun_s=0, sun_h=6000)                        # 6 kW PV: 1 kW fehlt, den liefert der andere Speicher
+    assert p.h.values["battery_power"] == pytest.approx(-1000, abs=60) and abs(p.grid) < 100
+    assert told == [("a", 6000.0)] and "a lädt von selbst mit 6,0 kW" in p.ctl.battery_note
+    assert p.ctl.flex.pv_surplus_w == pytest.approx(5000, abs=60)
+    p.h.values["battery_soc"] = 0                           # leer: nicht tiefer entladen
+    await p.run(sun_s=0, sun_h=0)
+    assert p.h.values["battery_power"] == 0 and p.grid == pytest.approx(7000, abs=60) and p.ctl.flex.pv_surplus_w == 0
+    p.h.values["battery_soc"] = 60
+    await p.run(sun_s=6000, sun_h=9000)                     # viel Sonne: wieder normal regeln, der Rest lädt den anderen
+    assert not p.ctl._batt_self.get("a", {}).get("on") and p.h.values["battery_power"] > 1500
+    p.own = 0.0
+    await p.run(sun_s=0, sun_h=0)
+    assert not p.ctl._batt_self and abs(p.grid) < 100 and p.ctl.battery_note is None and len(told) == 1
+
+
+async def test_ordered_grid_charging_is_not_self_charging(monkeypatch):
+    monkeypatch.setattr(controller, "SELF_CHARGE_S", 0)
+    p = lazy(battery_control={"mode": "fixed", "fixed_power_w": 6000})
+    await p.run(sun_s=0, sun_h=5000)
+    assert p.grid > 300 and not p.ctl._batt_self
+
+
+async def test_nearly_empty_storage_is_charged_first():
+    p = lazy(share=70, soc_ac=11)
+    p.ctl.devices[2].cfg.battery.min_soc = 10
+    await p.run(sun_s=0, sun_h=4500)
+    assert p.a.values["battery_power"] == pytest.approx(4000, abs=60) and p.h.values["battery_power"] == pytest.approx(0, abs=60)
+    for soc, first in ((14.9, "a"), (15, "h"), (13, "h"), (12, "a"), (14, "a")):    # bis 5 % darüber, wieder ab der halben Höhe
+        p.a.values["battery_soc"] = soc
+        await p.run(sun_s=0, sun_h=4500)
+        assert (p.a.values["battery_power"] > 3900) == (first == "a") and (p.h.values["battery_power"] > 3400) == (first == "h"), soc
+    p.ctl.cfg.battery_control.low_first_pct = 0             # abgeschaltet
+    await p.run(sun_s=0, sun_h=4500)
+    assert p.h.values["battery_power"] == pytest.approx(3500, abs=20)
+
+
+async def test_shown_surplus_is_pv_above_consumption():
+    p = await lazy(soc_ac=20, site={"priority_soc": 90, "control_point_w": 0, "max_export_w": 9000}).run(sun_s=0, sun_h=4500)
+    f = p.ctl.status()["flex"]
+    assert f["battery_first"] and f["pv_surplus_w"] == pytest.approx(4000, abs=60) and f["surplus_w"] < -5000
+    await p.run(sun_s=0, sun_h=0)                           # Nacht: 500 W aus dem Speicher
+    f = p.ctl.status()["flex"]
+    assert f["pv_surplus_w"] == 0 and f["surplus_w"] == pytest.approx(-13500, abs=60)      # 13 kW frei, die Entladung nur einmal gezählt
+
+
+async def test_no_old_note_after_a_short_demand_peak(monkeypatch):
+    monkeypatch.setattr(controller, "BATT_LAG_S", 0)
+    p = await lazy(h=2000, a=0, load=8000).run(sun_s=0, sun_h=0)
+    p.load = 300                                            # die alte Spitze darf nicht mehr als „nur 300 W statt …“ dastehen
+    p.a.values["battery_soc"] = 0
+    await p.run(sun_s=0, sun_h=0)
+    assert p.h.values["battery_power"] == pytest.approx(-300, abs=60) and p.ctl.battery_note is None
+
+
+def test_self_charge_event_is_limited():
+    from types import SimpleNamespace as NS
+
+    from ems.app import EmsApp
+    got = []
+    app = NS(_self_charge_at={}, alerts=NS(event=lambda *a: got.append(a)))
+    d = NS(id="a", name="a", cfg=NS(battery=NS(min_soc=10)), v=lambda k: 10.0)
+    EmsApp._battery_self_charge(app, d, 6000)
+    EmsApp._battery_self_charge(app, d, 6000)
+    assert len(got) == 1 and got[0][0] == "warning" and "6,0 kW bei 10 %" in got[0][2] and "z. B. auf 15 %" in got[0][2]

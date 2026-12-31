@@ -100,6 +100,25 @@ async def test_unconfirmed_limit_is_repeated_and_reported(dtu):
     assert not drv.messages
 
 
+async def test_no_message_at_dusk(dtu):
+    drv = await driver(dtu)
+    await drv.read()
+    await drv.control("pv_limit", {"watts": 1000, "rated": 2000})
+    for i in dtu.inv.values():
+        i["power"] = 4                                                  # Dämmerung: Befehle werden nicht mehr bestätigt
+    dtu.now += 300
+    await drv.read()
+    assert not drv.messages
+    for i in dtu.inv.values():
+        i["power"] = 200
+    dtu.now += 5
+    await drv.read()
+    assert not drv.messages                                             # erst nach der vollen Wartezeit bei Tageslicht
+    dtu.now += 61
+    await drv.read()
+    assert len(drv.messages) == 2
+
+
 async def test_limit_is_sent_again_after_the_night(dtu):
     drv = await driver(dtu)
     await drv.read()
@@ -189,6 +208,10 @@ async def test_modbus_write_access_switched_on_and_off_later(monkeypatch):
     now[0] += 61
     await drv.read()
     assert any("bestätigen" in m["text"] for m in drv.messages)
+    conn.holding = with_control(opendtu_registers(8.0, 1234000.0, 8.5), status=(2, 1, 0, 0))   # Dämmerung: nichts zu begrenzen
+    now[0] += 61
+    await drv.read()
+    assert not drv.messages
     conn.holding = base
     now[0] += 61
     v = await drv.read()

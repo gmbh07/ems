@@ -97,6 +97,7 @@ class BatteryUnit:
     max_discharge: float
     backup: bool = False          # Notstromspeicher: min_soc enthält die Notstromreserve
     rated_charge: float | None = None     # Nennwert, falls max_charge gerade kleiner ist (Speicher nimmt weniger)
+    low: bool = False             # knapp über min_soc: zuerst laden, sonst lädt ihn sein Tiefentladeschutz aus dem Netz
 
 
 def allocate_battery(total: float, units: list[BatteryUnit], balance_soc: bool = True, backup_share: float = 0.2,
@@ -106,17 +107,19 @@ def allocate_battery(total: float, units: list[BatteryUnit], balance_soc: bool =
     Entladen: Notstromspeicher liefern nur backup_share, die übrigen den Rest. Was eine Gruppe nicht schafft (leer oder
     Leistungsgrenze), übernimmt die andere. Laden: Notstromspeicher unter ihrer Reserve zuerst mit voller Leistung, darüber
     bis charge_soc zuerst mit charge_share ihrer Ladeleistung; der Rest geht in die anderen. Ab charge_soc laden alle gemeinsam.
+    Fast leere Speicher (low) kommen gleich nach der Notstromreserve dran, vor allen anderen.
     """
     if total >= 0:
         caps = {}
         for u in units:
             if u.backup and u.soc is not None and u.soc < max(u.min_soc, min(charge_soc, u.max_soc)):
-                full = u.soc < u.min_soc
-                caps[u.id] = u.max_charge if full else min(u.max_charge, charge_share * (u.rated_charge or u.max_charge))
-        a = _allocate(total, [replace(u, max_charge=caps[u.id]) for u in units if u.id in caps], balance_soc)
-        out = {u.id: a.get(u.id, 0.0) for u in units}
-        for group in ([u for u in units if u.id not in caps], [u for u in units if u.id in caps]):   # zuletzt über den Anteil hinaus
-            rest = _allocate(total - sum(out.values()), [replace(u, max_charge=u.max_charge - out[u.id]) for u in group], balance_soc)
+                caps[u.id] = u.max_charge if u.soc < u.min_soc else min(u.max_charge, charge_share * (u.rated_charge or u.max_charge))
+        full = {u.id: u.max_charge for u in units}
+        low = {u.id: u.max_charge for u in units if u.low and not u.backup}
+        reserve = {u.id: caps[u.id] for u in units if u.id in caps and u.soc < u.min_soc}
+        out = dict.fromkeys(full, 0.0)
+        for limit in (*((reserve, low) if low else ()), caps, {k: v for k, v in full.items() if k not in caps}, full):   # zuletzt über den Anteil hinaus
+            rest = _allocate(total - sum(out.values()), [replace(u, max_charge=limit[u.id] - out[u.id]) for u in units if u.id in limit], balance_soc)
             out = {k: v + rest.get(k, 0.0) for k, v in out.items()}
         return out
     first, second = [u for u in units if not u.backup], [u for u in units if u.backup]

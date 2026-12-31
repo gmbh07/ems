@@ -698,6 +698,7 @@ const SETTINGS = {
     ["meter_loss_wait_s", "… Wartezeit davor", "num", { unit: "s", nullable: false, help: "so lange bleibt die letzte Leistung bestehen; 0 = sofort", show: d => d.mode === "self_consumption" && d.meter_loss_action !== "hold" }],
     ["meter_loss_power_w", "… Ersatzwert (+ laden / − entladen)", "num", { unit: "W", nullable: false, help: "0 = Speicher ruht", show: d => d.mode === "self_consumption" && d.meter_loss_action !== "hold" }],
     ["balance_soc", "Ladezustände mehrerer Speicher angleichen", "bool"],
+    ["low_first_pct", "Fast leeren Speicher zuerst laden bis", "num", { unit: "% über seiner Entladegrenze", nullable: false, help: "schützt ihn davor, sich selbst mit voller Leistung aus dem Netz zu laden; 0 = aus" }],
     ["backup_share_pct", "Anteil Notstromspeicher beim Entladen", "num", { unit: "%", nullable: false, help: "20 = 80 % kommen aus den anderen Speichern; 0 = die anderen zuerst ganz entladen" }],
     ["backup_charge_pct", "Notstromspeicher zuerst laden mit", "num", { unit: "%", nullable: false, help: "Anteil seiner Ladeleistung, sobald die Notstromreserve erreicht ist. Darunter lädt er mit voller Leistung. Der Rest geht in die anderen Speicher" }],
     ["backup_charge_soc", "… bis zum Ladestand", "num", { unit: "%", nullable: false, help: "danach verteilt das EMS die Leistung wieder dynamisch auf alle Speicher" }],
@@ -831,6 +832,7 @@ const FIELD_INFO = {
   "battery_control.gain": "Wie stark der Speicherregler je Durchlauf auf eine Abweichung reagiert. Kleiner = ruhiger, größer = schneller, kann pendeln.",
   "battery_control.backup_share_pct": "Gilt, wenn mehrere Speicher vom EMS geregelt werden und einer als „notstromfähig“ markiert ist (Geräte → Bearbeiten). Sind die anderen Speicher leer oder reicht ihre Leistung nicht, übernimmt der Notstromspeicher mehr – bis zu seiner Notstromreserve. Das Laden wird eigens eingestellt.",
   "battery_control.backup_charge_pct": "Gilt, wenn mehrere Speicher vom EMS geregelt werden und einer als „notstromfähig“ markiert ist. Beispiel mit 10 kW Ladeleistung und 70 %: Die ersten 7 kW Überschuss gehen in den Notstromspeicher, der Rest in die anderen. Sind die anderen voll oder an ihrer Grenze, bekommt er auch mehr.",
+  "battery_control.low_first_pct": "Gilt, wenn mehrere Speicher vom EMS geregelt werden. Fällt ein Speicher durch Eigenverbrauch unter die Grenze seines Wechselrichters, lädt dieser ihn zum Schutz aus dem Netz, oft mit voller Leistung. Darum bekommt ein fast leerer Speicher den PV-Überschuss zuerst, auch vor dem Notstromspeicher (außer der liegt unter seiner Reserve). Am besten hilft zusätzlich eine Entladegrenze im EMS, die einige Prozent über der Grenze im Wechselrichter liegt (Geräte → Bearbeiten → „Speicher nicht entladen unter“).",
   "battery_control.balance_soc": "Bei mehreren Speichern wird die Leistung so verteilt, dass sich ihre Ladezustände angleichen, statt nach Größe.",
   "battery_control.deadband_w": "Kleinere Änderungen der Speicherleistung werden nicht geschrieben – schont das Gerät.",
   "battery_control.refresh_s": "Die Vorgabe wird spätestens nach dieser Zeit erneut geschrieben, damit der Speicher nicht in seine eigene Regelung zurückfällt.",
@@ -2346,7 +2348,7 @@ function deviceFields(kind, entry, devices, selfId, missing) {
       ["battery.backup_auto_min", "Reserve mindestens", "num", { unit: "%", dflt: 30, nullable: false, show: d => d.battery?.backup && d.battery?.backup_auto }],
       ["battery.backup_auto_max", "Reserve höchstens", "num", { unit: "%", dflt: 80, nullable: false, show: d => d.battery?.backup && d.battery?.backup_auto, help: "darüber bleibt der Speicher für den Alltag frei" }],
       ["battery.backup_soc", "Notstromreserve (Ladestand)", "num", { unit: "%", nullable: true, show: d => d.battery?.backup && !d.battery?.backup_auto, help: "leer = keine eigene Reserve im EMS", info: "Unter diesen Ladestand entlädt das EMS den Speicher nicht, solange das Netz da ist. Liegt er darunter, wird er bei PV-Überschuss vor den anderen Speichern geladen (nicht aus dem Netz). Bei Stromausfall gibt das EMS den Speicher ganz frei. Ist die Reserve schon im Wechselrichter eingestellt (z. B. Fronius: Reservekapazität), hier denselben Wert eintragen – sonst rechnet das EMS mit Leistung, die der Wechselrichter nicht mehr liefert." }],
-      ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W", required: reqBatt("max_charge_w"), help: own.includes("max_charge_w") ? "leer = Wert des Geräts bzw. Profils" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }],
+      ["battery.capacity_wh", "Speicherkapazität", "num", { unit: "Wh" }], ["battery.max_charge_w", "Max. Ladeleistung", "num", { unit: "W", required: reqBatt("max_charge_w"), help: own.includes("max_charge_w") ? "leer = Wert des Geräts bzw. Profils. Viele Wechselrichter melden nur ihre eigene Grenze: Nimmt der Speicher weniger, seinen Wert eintragen" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }],
       ["battery.max_discharge_w", "Max. Entladeleistung", "num", { unit: "W", required: reqBatt("max_discharge_w"), help: own.includes("max_discharge_w") ? "leer = Wert des Geräts bzw. Profils" : "laut Datenblatt von Wechselrichter und Speicher – der kleinere Wert" }]],
     ems: [["grid_meter", "Netzleistung dieses Geräts als Netzanschlusspunkt verwenden", "bool", { help: "nur, wenn kein eigener Netzzähler im EMS eingebunden ist" }],
       ["battery.capacity_wh", "Speicherkapazität gesamt", "num", { unit: "Wh", help: "für die PV-Prognose und die Speicherplanung" }],
@@ -3534,6 +3536,9 @@ const ControlTabs = ({ active }) => html`<${SubTabs} tabs=${CONTROL_TABS} active
 function useSettings() { return usePoll(() => api("/api/settings"), 0); }
 
 const FLEX_KIND = ["wallbox", "heater", "switch", "heatpump"];
+// Text unter „PV-Überschuss“: wohin er geht. surplus_w ist, was für Verbraucher frei ist (negativ: der Speicher könnte noch mehr aufnehmen)
+const surplusNote = (f) => f.pv_surplus_w == null ? "" : f.pv_surplus_w < 50 ? "der Verbrauch ist höher als die PV" : f.battery_first
+  ? (f.surplus_w > 50 ? `Speicher zuerst, ${W(f.surplus_w)} frei für Verbraucher` : "geht zuerst in den Speicher") : "für Verbraucher verfügbar";
 const FLEX_MODE = { off: "aus", pv: "PV-Überschuss", minpv: "Min + PV", now: "Sofort", on: "Ein", threshold: "Schwellwert", auto: "Automatik", logic: "Logik" };
 
 function Control() {
@@ -3548,7 +3553,7 @@ function Control() {
   const tile = (href, label, value, sub) => html`<a class="tile link" href=${href}><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></a>`;
   return html`<h1>Regelung</h1><${ControlTabs} active="control" />
     <div class="tiles">
-      ${tile("#/control-loads", "PV-Überschuss", W(f.surplus_w), f.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar")}
+      ${tile("#/control-loads", "PV-Überschuss", W(f.pv_surplus_w), surplusNote(f))}
       ${tile("#/control-pv", "PV-Begrenzung", t.pv_limit_total_w == null ? "keine" : st.pv_braked ? W(t.pv_limit_total_w) : "bremst nicht", (SETTINGS.pv_control.fields[0][3].options.find(o => o[0] === m.pv_mode)?.[1] || m.pv_mode || "").split(" (")[0]
         + (t.pv_limit_total_w != null && !st.pv_braked ? ` · derzeit bis ${PW(t.pv_limit_total_w)} möglich` : ""))}
       ${tile("#/control-battery", "Speicher-Vorgabe", t.battery_total_w == null ? "frei" : W(t.battery_total_w), st?.battery_note || "")}
@@ -3729,7 +3734,7 @@ function ControlWallbox({ user }) {
     ${!devs ? html`<p class="muted">Lade …</p>` : !wbs.length ? html`<div class="card"><p class="muted">Noch keine Wallbox eingerichtet. Unter Geräte → Gerät hinzufügen eine Wallbox anlegen (Modbus, HTTP, MQTT oder OCPP).</p></div>` : html`
       <div class="tiles">
         <div class="tile"><div class="label">Wallboxen gesamt</div><div class="value">${W(total)}</div><div class="sub">${wbs.filter(d => live(d.id)?.values?.status === 2).length} von ${wbs.length} laden</div></div>
-        <div class="tile"><div class="label">PV-Überschuss</div><div class="value">${W(st?.flex?.surplus_w)}</div><div class="sub">${st?.flex?.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar"}</div></div>
+        <div class="tile"><div class="label">PV-Überschuss</div><div class="value">${W(st?.flex?.pv_surplus_w)}</div><div class="sub">${surplusNote(st?.flex || {})}</div></div>
         <a class="tile link" href="#/vehicles"><div class="label">Fahrzeuge & Ladekarten</div><div class="value">🚗</div><div class="sub">Profile, Karten, Ladevorgänge</div></a>
       </div>
       <div class="grid g2">${wbs.map(d => html`<${WallboxControlCard} key=${d.id} dev=${d} live=${live(d.id)} admin=${admin} onSaved=${reload} />`)}</div>

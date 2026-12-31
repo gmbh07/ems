@@ -328,6 +328,9 @@ Kosten steht in [Kapitel 7.6](#76-ladevorgänge).
 
 Zurück in Phase 1 geht es erst, wenn der Ladestand um die Hysterese (2 %) unter den Wert fällt.
 
+Die Kachel **PV-Überschuss** zeigt die PV-Leistung über dem übrigen Verbrauch. Darunter steht, ob sie zuerst in den Speicher geht und
+wie viel davon für Verbraucher frei ist.
+
 **Reihenfolge nach Standard-Priorität:** Wallbox (5), Heizstab (3), Wärmepumpe (2), Schalter (1). Pflichtanteile (Sofort,
 Min+PV, Ein) kommen immer zuerst. Wallboxen mit gleicher Priorität teilen sich den Überschuss gleichmäßig.
 
@@ -398,6 +401,7 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 | Netzregelpunkt | −20 W | negativ = kleine Einspeisung |
 | Bei Ausfall des Netzzählers | Ersatzwert 0 W | oder letzten Wert halten, dazu eine Wartezeit |
 | Ladezustände mehrerer Speicher angleichen | ein | |
+| Fast leeren Speicher zuerst laden bis | 5 % über seiner Entladegrenze | bei mehreren Speichern: bekommt den Überschuss vor allen anderen, nur eine unterschrittene Notstromreserve geht vor. Beginnt wieder, wenn er unter die halbe Höhe fällt. 0 = aus |
 | Notstromspeicher zuerst laden mit | 70 % | Anteil seiner Ladeleistung, sobald die Reserve erreicht ist; darunter volle Leistung. Der Rest geht in die anderen Speicher |
 | … bis zum Ladestand | 90 % | danach verteilt das EMS dynamisch auf alle Speicher |
 | Anteil Notstromspeicher beim Entladen | 20 % | 80 % kommen aus den anderen Speichern. 0 = die anderen zuerst ganz entladen |
@@ -413,6 +417,12 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 **Speicher nimmt weniger als vorgegeben** (eigene Leistungsgrenze, fast voll, kalt, gesperrt): Nach 30 s rechnet das EMS mit der
 wirklichen Leistung und gibt den Rest an die anderen Speicher. Reagiert ein Speicher gar nicht, steht das unter dem Bild der Übersicht, und
 er bekommt alle 10 Minuten einen neuen Versuch.
+
+**Speicher, die von selbst aus dem Netz laden:** Viele Wechselrichter laden einen fast leeren Speicher zum Schutz aus dem Netz, manche mit
+voller Leistung. Das kann das EMS nicht verhindern. Lädt ein Speicher bei Netzbezug 15 s lang deutlich mehr als vorgegeben, behandelt es
+ihn wie einen Verbraucher: Die anderen Speicher senken den Bezug, statt mitzuladen (bis zu ihrer Entladegrenze bzw. Notstromreserve). Es
+erscheint eine Meldung, höchstens alle 6 Stunden. Damit es gar nicht dazu kommt, unter *Geräte → Bearbeiten* „Speicher nicht entladen
+unter“ einige Prozent höher einstellen als die Grenze im Wechselrichter, z. B. 15 % statt 10 %.
 
 **Notstrom-Empfehlung:** Das EMS rechnet aus, welcher Ladestand das Haus ab dem ungünstigsten Zeitpunkt 24 Stunden versorgt.
 Grundlage sind der gemessene Verbrauch der Jahreszeit plus 10 % und die PV an einem eher trüben Tag. Mit der Automatik hebt es die
@@ -575,14 +585,15 @@ Zählern bis zu eine Minute fehlen. Um einen Zähler auf null zu setzen, den Bau
 
 | Gruppe | Beispiele |
 |---|---|
-| **Anlage** | PV-Überschuss, PV-Überschuss nach automatischer Verteilung, Einspeisung (Netzbezug negativ), Netz-, PV- und Speicherleistung, Ladestand, Verbrauch |
+| **Anlage** | PV-Überschuss (für Verbraucher verfügbar), PV-Überschuss nach automatischer Verteilung, PV-Überschuss gesamt, Einspeisung (Netzbezug negativ), Netz-, PV- und Speicherleistung, Ladestand, Verbrauch |
 | **Geräte** | alle Messwerte jedes Geräts, Online-Status |
 | **Zeit** | Stunde, Minute, Minute des Tages, Wochentag (0 = Montag), Tag, Monat |
 | **Preise** | Strompreis Bezug jetzt, Einspeisevergütung jetzt (aus „Strompreise“) |
 | **Logik-Bausteine** | Ausgänge aller anderen Bausteine |
 
-**Welcher Überschuss?** „PV-Überschuss“ rechnet geregelte Verbraucher und den Speicher ein (Kapitel 5.1). „Einspeisung“ ist nur
-das, was gerade wirklich ins Netz geht. Soll ein Gerät erst nach allen anderen kommen, „nach automatischer Verteilung“ wählen.
+**Welcher Überschuss?** „PV-Überschuss (für Verbraucher verfügbar)“ rechnet geregelte Verbraucher und den Speicher ein (Kapitel 5.1).
+Er wird negativ, solange der Speicher Vorrang hat und noch mehr aufnehmen könnte. „PV-Überschuss gesamt“ ist die PV-Leistung über dem
+übrigen Verbrauch, egal ob sie in den Speicher, zu Verbrauchern oder ins Netz geht. „Einspeisung“ ist nur das, was gerade wirklich ins Netz geht. Soll ein Gerät erst nach allen anderen kommen, „nach automatischer Verteilung“ wählen.
 
 ### 6.3 Vergleich & Logik
 
@@ -1276,6 +1287,7 @@ Während eines Updates ist das EMS 1 bis 3 Minuten nicht erreichbar. Die Geräte
 |---|---|
 | **Gerät antwortet nicht** | nach 3 Versuchen offline. Neuer Versuch alle 5–15 s, danach wird die Vorgabe erneut geschrieben |
 | **Netzzähler fällt aus** | PV geht auf die sichere Grenze, Speicher auf den Ersatzwert. Automatisch geregelte Überschussverbraucher schalten ab, der Logik-Überschuss-Schalter hält seinen Zustand |
+| **Speicher lädt von selbst aus dem Netz** (Tiefentladeschutz) | Die anderen Speicher senken den Bezug, eine Meldung erscheint ([Kapitel 5.4](#54-speicher)) |
 | **Externe Vorgabe bleibt aus** | nach 120 s gilt das Rückfallverhalten |
 | **Eingang des Netzbetreibers nicht lesbar** | letzte Stufe bleibt, auch über einen Neustart des EMS hinweg |
 | **Unmögliche Messwerte** (z. B. 9 GW) | werden wie eine fehlende Antwort behandelt: nicht geregelt, nicht aufgezeichnet |

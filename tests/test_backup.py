@@ -35,6 +35,18 @@ def test_charge_backup_first():
     assert allocate_battery(3000, units(soc_b=100)) == {"a": pytest.approx(3000), "b": 0}          # voll: die anderen
 
 
+def test_nearly_empty_goes_first():
+    def low(**kw):
+        a, b = units(soc_a=11, **kw)
+        a.low = True
+        return [a, b]
+    ab = lambda a, b: {"a": pytest.approx(a), "b": pytest.approx(b)}                   # noqa: E731
+    assert allocate_battery(3000, low()) == ab(3000, 0)
+    assert allocate_battery(7000, low()) == ab(5000, 2000)
+    assert allocate_battery(7000, low(soc_b=30)) == ab(2000, 5000)                     # unter der Notstromreserve: der geht vor
+    assert allocate_battery(20000, low()) == ab(5000, 5000)
+
+
 def test_charge_above_reserve_with_share_until_soc():
     ab = lambda a, b: {"a": pytest.approx(a), "b": pytest.approx(b)}                   # noqa: E731
     for soc in (40, 60, 89.9):                                                         # Reserve erreicht: 70 % von 5 kW zuerst
