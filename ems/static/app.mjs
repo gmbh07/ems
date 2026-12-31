@@ -1231,7 +1231,7 @@ function Busbar({ st, devs, loads, admin, view }) {
   const s = st.site, groups = flowGroups(s, devs), by = Object.fromEntries(groups.map(g => [g.id, g]));
   const rail = view === "schiene", single = view === "haus" ? false : view === "strom" ? loads.length <= 6 : loads.length + 1 <= (w < 600 ? 3 : Math.min(7, Math.floor(w / 165))), under = rail && single && w >= (loads.length + 1) * 245;
   const top = ["pv", "grid", "battery"].map(k => by[k]).filter(Boolean).map(g => ({ ...g, down: (g.v || 0) * g.dir > 0,
-    note: g.id === "pv" ? (st.targets.pv_limit_total_w != null ? `begrenzt auf ${PW(st.targets.pv_limit_total_w)}` : null) : g.id === "battery" ? st.battery_note : null }));
+    note: g.id === "pv" ? (st.pv_braked ? `begrenzt auf ${PW(st.targets.pv_limit_total_w)}` : null) : g.id === "battery" ? st.battery_note : null }));
   let low = groups.filter(g => !["pv", "grid", "battery"].includes(g.id));
   if (single) {
     const own = new Set(loads.map(d => d.id)), rest = by.load && by.load.items.filter(x => !own.has(x.id));
@@ -1252,7 +1252,7 @@ function Busbar({ st, devs, loads, admin, view }) {
   const sel = all.find(n => n.id === open), items = sel?.items || [], cur = items.length === 1 ? items[0] : items.find(x => x.id === dev);
   const icon = (k) => html`<svg class="bi" viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d=${FLOW_ICON[k]} /></svg>`;
   const pick = (id) => { setOpen(open === id ? null : id); setDev(null); }, still = reduced && !forced;
-  const notes = [st.targets.pv_limit_total_w != null && by.pv && `PV begrenzt auf ${PW(st.targets.pv_limit_total_w)}`, by.battery && st.battery_note && `Speicher: ${st.battery_note}`].filter(Boolean);
+  const notes = [st.pv_braked && by.pv && `PV begrenzt auf ${PW(st.targets.pv_limit_total_w)}`, by.battery && st.battery_note && `Speicher: ${st.battery_note}`].filter(Boolean);
   const head = (n, up) => {
     const can = n.items.length > 0, txt = html`<span class="bn">${n.name}</span><b>${n.offline ? "offline" : PW(n.v == null ? null : Math.abs(n.v))}</b>
       ${n.soc != null && html`<span class="bs"><span class="meter"><i style=${`width:${Math.max(0, Math.min(100, n.soc))}%`}></i></span>${pct(n.soc)}</span>`}${n.note && html`<span class="bx">${n.note}</span>`}`;
@@ -1381,7 +1381,7 @@ function Overview({ user }) {
   return html`${alerts}
     <div class="tiles">
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("pv")}`}></i>PV-Erzeugung</div><div class="value">${W(s.pv_power)}</div>
-        <div class="sub">${st.targets.pv_limit_total_w != null ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
+        <div class="sub">${st.pv_braked ? `begrenzt auf ${W(st.targets.pv_limit_total_w)}` : "unbegrenzt"}</div></div>
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("grid")}`}></i>${s.grid_power != null && s.grid_power < 0 ? "Einspeisung" : "Netzbezug"}</div>
         <div class="value">${W(s.grid_power == null ? null : Math.abs(s.grid_power))}</div><div class="sub">${st.modes.max_export_w != null ? `Einspeisegrenze ${W(st.modes.max_export_w)}` : ""}</div></div>
       <div class="tile"><div class="label"><i class="key" style=${`background:${color("battery")}`}></i>Speicher</div><div class="value">${pct(s.battery_soc)}</div>
@@ -3502,7 +3502,8 @@ function Control() {
   return html`<h1>Regelung</h1><${ControlTabs} active="control" />
     <div class="tiles">
       ${tile("#/control-loads", "PV-Überschuss", W(f.surplus_w), f.battery_first ? "Speicher wird zuerst geladen" : "für Verbraucher verfügbar")}
-      ${tile("#/control-pv", "PV-Begrenzung", t.pv_limit_total_w == null ? "keine" : W(t.pv_limit_total_w), (SETTINGS.pv_control.fields[0][3].options.find(o => o[0] === m.pv_mode)?.[1] || m.pv_mode || "").split(" (")[0])}
+      ${tile("#/control-pv", "PV-Begrenzung", t.pv_limit_total_w == null ? "keine" : st.pv_braked ? W(t.pv_limit_total_w) : "bremst nicht", (SETTINGS.pv_control.fields[0][3].options.find(o => o[0] === m.pv_mode)?.[1] || m.pv_mode || "").split(" (")[0]
+        + (t.pv_limit_total_w != null && !st.pv_braked ? ` · derzeit bis ${PW(t.pv_limit_total_w)} möglich` : ""))}
       ${tile("#/control-battery", "Speicher-Vorgabe", t.battery_total_w == null ? "frei" : W(t.battery_total_w), st?.battery_note || "")}
       ${st?.peak && tile("#/control-peak", "Netzspitze", `max. ${nf1.format(st.peak.limit_w / 1000)} kW`, st.peak.shaving_w > 20 ? `Speicher deckt ${W(st.peak.shaving_w)}` : PEAK_STATE[st.peak.state] || "wartet")}
       ${tile("#/control-wallbox", "Wallboxen", W(flexDevs.filter(d => d.kind === "wallbox").reduce((a, d) => a + (d.values?.power || 0), 0)), `${flexDevs.filter(d => d.kind === "wallbox" && d.values?.status === 2).length} von ${flexDevs.filter(d => d.kind === "wallbox").length} laden`)}

@@ -2,6 +2,7 @@
 import pytest
 
 from ems.config import Config, DeviceConfig
+from ems.control import controller
 from ems.control.controller import Controller
 from ems.device import Device
 from ems.drivers.base import Driver
@@ -110,3 +111,46 @@ async def test_meter_loss_counts_uncontrolled_generation():
     await p.run()
     assert p.ctl.targets["pv_limit_total_w"] == pytest.approx(7500)
     assert p.s.values["ac_power"] + p.h.values["ac_power"] + p.other <= 9001
+
+
+async def test_braked_only_when_pv_is_at_its_limit(monkeypatch):
+    """Die Einspeisegrenze ergibt immer eine rechnerische PV-Obergrenze; „begrenzt“ heißt es erst, wenn sie bremst."""
+    monkeypatch.setattr(controller, "PV_BRAKED_S", 0)
+    monkeypatch.setattr(controller, "PV_FREE_S", 0)
+    def state(p):
+        st = p.ctl.status()
+        return st["pv_braked"], st["targets"]["pv_limit_total_w"]
+    p = await Plant(soc_dc=100, load=1200).run(sun_s=60, sun_h=50)             # Morgen: kaum Sonne
+    assert state(p)[0] is False and state(p)[1] > 5000
+    await p.run(sun_s=0, sun_h=0)                                              # Nacht
+    assert state(p)[0] is False
+    await p.run(sun_s=3000, sun_h=4500)                                        # 7,5 kW von erlaubten 9 kW
+    assert state(p)[0] is False
+    await p.run(sun_s=6000, sun_h=10000)                                       # mehr Sonne als erlaubt
+    assert state(p)[0] is True and p.grid > -9100
+    await p.run(sun_s=3000, sun_h=4500)
+    assert state(p)[0] is False
+    p.e.raw["kontakt"] = 1.0                                                   # Netzbetreiber: 0 %, auch ohne Verbrauch
+    p.load = 0
+    await p.run()
+    assert state(p)[0] is True
+
+
+async def test_no_false_brake_at_night_without_feed_in(monkeypatch):
+    monkeypatch.setattr(controller, "PV_BRAKED_S", 0)
+    p = await Plant(soc_dc=5, soc_ac=5, load=40, site={"control_point_w": 0, "max_export_w": 0}).run(sun_s=0, sun_h=0)
+    assert p.ctl.status()["pv_braked"] is False
+
+
+async def test_brake_notice_does_not_flicker(monkeypatch):
+    p, t = Plant(), [1000.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: t[0])
+    def after(s, at_limit):
+        t[0] += s
+        p.ctl._pv_at_limit = lambda: at_limit
+        p.ctl._watch_pv_limit()
+        return p.ctl.pv_braked
+    assert [after(s, x) for s, x in ((2, True), (2, False), (10, False), (2, False))] == [False] * 4       # nur kurz angelegen
+    assert [after(2, i % 2 == 0) for i in range(7)] == [False] * 5 + [True] * 2             # jeder zweite Zyklus: zählt
+    assert after(10, False) and after(2, True) and after(29, False)                         # kurze Lücken ändern nichts
+    assert after(1, False) is False and after(2, True) is False

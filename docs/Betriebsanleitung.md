@@ -361,6 +361,10 @@ Min+PV, Ein) kommen immer zuerst. Wallboxen mit gleicher Priorität teilen sich 
 | **Feste Grenze** | Gesamtgrenze für alle steuerbaren Wechselrichter |
 | **Externe Vorgabe** | Wert kommt über REST, MQTT oder Modbus |
 
+Die Übersicht zeigt „PV begrenzt auf …“ nur, wenn die Grenze die PV gerade wirklich bremst. Bei der Einspeisebegrenzung rechnet das
+EMS laufend aus, wie viel die PV höchstens erzeugen dürfte. Diese Obergrenze steht unter **Regelung** in der Kachel „PV-Begrenzung“,
+dort mit „bremst nicht“, solange die PV darunter bleibt.
+
 Es braucht beides: die Freigabe beim Gerät **und** eine Betriebsart. Ist ein Speicher freigegeben, die Betriebsart aber „Aus“, warnen
 die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerät den Haken „EMS darf den Speicher steuern“ entfernen.
 

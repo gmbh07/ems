@@ -93,6 +93,8 @@ def _kw(w: float) -> str:
 
 
 BATT_LAG_S = 30.0       # so lange darf ein Speicher hinter seiner Vorgabe bleiben, bis das EMS mit dem Istwert rechnet
+PV_BRAKED_S = 10.0      # so lange muss ein Wechselrichter an seiner Grenze anliegen, bis die Übersicht „PV begrenzt“ zeigt
+PV_FREE_S = 30.0        # und so lange frei laufen, bis der Hinweis wieder verschwindet
 BATT_RETRY_S = 600.0    # danach bekommt ein Speicher, der gar nicht reagiert, wieder die volle Vorgabe
 
 
@@ -115,6 +117,9 @@ class Controller:
         self.flex_ctl = FlexController()
         self.tariff = Tariff()
         self.battery_note: str | None = None
+        self.pv_braked = False            # die PV-Grenze bremst wirklich (nicht nur eine rechnerische Obergrenze)
+        self._pv_at_limit_since: float | None = None
+        self._pv_at_limit_last = 0.0
         self.flex = FlexResult()
         self.hooks: list = []             # Aufrufe nach jedem Zyklus: hook(ctrl, dt)
         self._last_cycle_ts: float | None = None
@@ -281,6 +286,7 @@ class Controller:
         self.flex.delta_w = self.flex_ctl.expected_delta(self.flex.plans)
         batt_targets, batt_delta = self._battery_targets(self.flex.delta_w, self.flex.block_battery_discharge)
         mode_targets = self._battery_mode_targets(self.flex.block_battery_discharge)
+        self._watch_pv_limit()
         pv_targets = self._pv_targets(batt_delta + self.flex.delta_w)
         pc, bc = self.cfg.pv_control, self.cfg.battery_control
         jobs = []
@@ -328,6 +334,29 @@ class Controller:
                 hook(self, dt)
             except Exception as exc:
                 self._report(f"Fehler in {getattr(hook, '__qualname__', hook)}", exc)
+
+    def _pv_at_limit(self) -> bool:
+        """Liegt mindestens ein Wechselrichter an der Grenze an, die er gerade vom EMS hat?"""
+        for d in self.flow_devices:
+            lim, rated = d.pv_sp.value if d.can_limit_pv else None, d.rated_power or 0
+            if lim is None or (rated and lim >= rated * 0.98):
+                continue
+            # Regelgenauigkeit des Geräts; bei kleinen Grenzen höchstens 10 %, sonst gälte die PV nachts als gebremst
+            if d.pv_basis >= lim - min(rated * 0.02 + 50, lim * 0.1):
+                return True
+        return False
+
+    def _watch_pv_limit(self) -> None:
+        """Hinweis „PV begrenzt“ nur, wenn die Grenze wirklich bremst; träge, damit er nicht flackert. Bei ungleich
+        ausgelasteten Wechselrichtern liegt die Grenze nur in jedem zweiten Zyklus an, kurze Lücken zählen darum nicht."""
+        now = time.monotonic()
+        if self._pv_at_limit():
+            self._pv_at_limit_last = now
+            if self._pv_at_limit_since is None:
+                self._pv_at_limit_since = now
+        elif now - self._pv_at_limit_last >= (PV_FREE_S if self.pv_braked else PV_BRAKED_S):
+            self._pv_at_limit_since = None
+        self.pv_braked = self._pv_at_limit_since is not None and now - self._pv_at_limit_since >= PV_BRAKED_S
 
     def _curtailed(self) -> float:
         """Geschätzte abgeregelte PV-Leistung (Wechselrichter, die an ihrer Vorgabe anliegen)."""
@@ -1253,6 +1282,7 @@ class Controller:
             "envelope": self.envelope,
             "peak": self.peak_status(),
             "flow_warnings": self.flow_warnings(),
+            "pv_braked": self.pv_braked and self.targets.get("pv_limit_total_w") is not None,
             "battery_note": self.battery_note,
             "battery_idle": self.battery_idle(),
             "island": self.island_names if self.island else None,
