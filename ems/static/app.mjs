@@ -1246,11 +1246,9 @@ function HousePicture({ nodes, w, still, open, pick }) {
   const has = Object.fromEntries(["pv", "grid", "battery", "ev", "heater"].map(id => [id, !!by[id]])), wx = P.h1 + (nar ? 20 : 23), mx = P.h0 + hw / 2;
   const cars = (by.ev?.items || []).map(x => x.dev?.values.status), scene = { W, H, G, RT, RB, P, nar, sun: sunNow(now), has, soc: by.battery?.soc == null ? null : Math.max(0, Math.min(100, by.battery.soc)), heat: on("heater") ? color("heater") : null, car: on("ev") || !cars.length || cars.some(x => x !== 0), wbOn: on("ev") };
   const key = JSON.stringify([scene, color("battery")]), art = useMemo(() => houseScene(scene), [key]);
-  // Nach Sonnenuntergang melden Wechselrichter oft noch ein paar Watt: Die Leitung vom Dach bleibt dann dunkel (an ab 40 W, aus unter 20 W)
-  const roof = useRef(true), pvW = by.pv?.v || 0; roof.current = scene.sun.el >= 0 || pvW >= (roof.current ? 20 : 40);
   // Ein Netz mit Sammelleitung unter dem Haus; die Farbe eines Kabels zeigt, woher sein Strom kommt
   const src = (id) => mix(color(id), "#ffffff", .22), taps = [["grid", P.grid, G, 1], ["battery", P.battery, G, -1], ["load", P.load, RB + (nar ? 74 : 80), -1], ["pv", mx, RB + 4, 1], ["heater", P.tx, G - 6, -1], ["ev", wx, G - 50, -1]]
-    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: Math.round(x * k), y: Math.round(y * k), p: id === "pv" ? (roof.current ? Math.max(0, held(by[id])) : 0) : sign * held(by[id]), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
+    .filter(([id]) => by[id]).map(([id, x, y, sign]) => ({ id, x: Math.round(x * k), y: Math.round(y * k), p: id === "pv" ? (by.pv.dark ? 0 : Math.max(0, held(by[id]))) : sign * held(by[id]), c: ["grid", "battery", "pv"].includes(id) ? src(id) : null }));
   const hub = by.load ? "load" : "grid", root = `k:${Math.max(0, taps.findIndex(t => t.id === hub))}`, thick = nar ? 7 : 10, net = cableNet(taps, Math.round(BY * k), hub, thick * 1.8);                 // alle Kabel gleich stark, die Leistung steht als Zahl daneben
   const pipe = net.map(s => cablePath(s, s.e0)).join(""), paint = (s) => `url(#cb-${s.id.replace(":", "-")})`, hue = useRef({});
   const cable = (cls, extra) => net.map(s => html`<path key=${cls + s.id} class=${cls} d=${cablePath(s)} stroke=${paint(s)} style=${`stroke-width:${thick + extra}px;opacity:${s.on ? 1 : 0}`} />`);
@@ -1264,7 +1262,8 @@ function HousePicture({ nodes, w, still, open, pick }) {
     return html`<button type="button" key=${id} class=${`hl ${cls}${open === id ? " sel" : ""}`} style=${style} disabled=${!n.items.length} aria-expanded=${open === id} onClick=${() => pick(id)}><span>${name}</span><b>${PW(n.v == null ? null : Math.abs(n.v))}</b>${id !== "pv" && html`<small>${n.soc != null ? `${pct(n.soc)} voll` : "\u00a0"}</small>`}</button>`; };
   return html`<div class=${`house${scene.sun.el < 3 ? " night" : ""}`} style=${`height:${H * k}px`}>
     <svg viewBox=${`0 0 ${W} ${H}`} aria-hidden="true"><g dangerouslySetInnerHTML=${{ __html: art }} /></svg>
-    <svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true"><defs>${net.map(blend)}</defs><path class="cb off" d=${pipe} style=${`stroke-width:${thick}px`} /><g class="cb-glow">${cable("cb", 6)}</g>${cable("cb", 0)}</svg>
+    <svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true"><defs>${net.map(blend)}</defs><path class="cb off" d=${pipe} style=${`stroke-width:${thick}px`} /></svg>
+    <svg class="cb-glow" viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true">${cable("cb", 6)}</svg><svg viewBox=${`0 0 ${w} ${H * k}`} aria-hidden="true">${cable("cb", 0)}</svg>
     <${CableMotion} segs=${net} root=${root} thick=${thick} w=${w} h=${Math.round(H * k)} still=${still} />
     ${by.pv && label(by.pv, `left:${(mx - 130) * k}px;width:${260 * k}px;top:${RT * k - 62}px;height:${(RB - RT) * k + 62}px`, "top")}${cols.map(id => label(by[id], spot(id)))}</div>`;
 }
@@ -1273,7 +1272,7 @@ function HousePicture({ nodes, w, still, open, pick }) {
 // bekommt, ist gerechnet: zuerst die Sonne, dann Speicher, dann Netz – der Reihe nach an Haus, Geräte, Speicher, Einspeisung.
 function StreamPicture({ top, low, w, still, open, pick }) {
   const nar = w < 620, bw = nar ? Math.min(118, w * .32) : 200, pos = (x) => Math.max(0, x || 0), by = Object.fromEntries(top.map(n => [n.id, n]));
-  const src = [by.pv && { ...by.pv, name: "Sonne", p: pos(by.pv.v), c: "pv" }, by.battery && { ...by.battery, name: "Speicher", p: pos(-by.battery.v), c: "battery" }, by.grid && { ...by.grid, name: "Netz", p: pos(by.grid.v), c: "grid" }].filter(Boolean);
+  const src = [by.pv && { ...by.pv, name: "Sonne", p: by.pv.dark ? 0 : pos(by.pv.v), c: "pv" }, by.battery && { ...by.battery, name: "Speicher", p: pos(-by.battery.v), c: "battery" }, by.grid && { ...by.grid, name: "Netz", p: pos(by.grid.v), c: "grid" }].filter(Boolean);
   const dst = [...low.map(n => ({ ...n, p: pos(n.v), c: { ev: "ev", heater: "heater" }[n.icon] || "home" })), by.battery && { ...by.battery, name: "Speicher", p: pos(by.battery.v), c: "battery" }, by.grid && { ...by.grid, name: "Einspeisung", p: pos(-by.grid.v), c: "grid" }].filter(Boolean);
   const MIN = nar ? 70 : 60, GAP = 12, rows = Math.max(src.length, dst.length), tot = Math.max(3000, sumBy(src, x => x.p), sumBy(dst, x => x.p)), H = Math.max(nar ? 420 : 460, rows * (MIN + GAP) + 110);
   const fit = (l, K) => l.reduce((a, x) => a + Math.max(MIN, x.p * K), 0) + GAP * (l.length - 1) <= H;
@@ -1298,7 +1297,7 @@ function StreamPicture({ top, low, w, still, open, pick }) {
   const box = ({ n }, right) => { const act = flows(n.p), c = color(n.c), id = (right ? "r" : "l") + n.id;
     return html`<button type="button" key=${id} class=${`sb${act ? " on" : ""}${open === n.id ? " sel" : ""}`} disabled=${!n.items.length} aria-expanded=${open === n.id} onClick=${() => pick(n.id)}
       ref=${(el) => { if (el) els.current[id] = el; else delete els.current[id]; }} style=${{ [right ? "right" : "left"]: "0px", width: `${bw}px`, ...(act ? { backgroundColor: c, color: inkOn(c) } : {}) }}>
-      <span>${n.name}</span><b>${n.offline ? "offline" : act ? PW(n.p) : "ruht"}${n.soc != null && (!right || !nar) ? html`<small> ${pct(n.soc)}</small>` : ""}</b></button>`; };
+      <span>${n.name}</span><b>${n.offline ? "offline" : act ? PW(n.p) : n.dark && flows(n.v) ? PW(n.v) : "ruht"}${n.soc != null && (!right || !nar) ? html`<small> ${pct(n.soc)}</small>` : ""}</b></button>`; };
   return html`<div class="stream" style=${`height:${H}px`}><${BandMotion} bands=${bands} x1=${bw} x2=${w - bw} w=${w} h=${Math.round(H)} still=${still} place=${place} />
     ${A.map(x => box(x, false))}${B.map(x => box(x, true))}</div>`;
 }
@@ -1313,7 +1312,9 @@ function Busbar({ st, devs, loads, admin, view }) {
   const [open, setOpen] = useState(null), [dev, setDev] = useState(null);
   const s = st.site, groups = flowGroups(s, devs), by = Object.fromEntries(groups.map(g => [g.id, g]));
   const rail = view === "schiene", single = view === "haus" ? false : view === "strom" ? loads.length <= 6 : loads.length + 1 <= (w < 600 ? 3 : Math.min(7, Math.floor(w / 165))), under = rail && single && w >= (loads.length + 1) * 245;
-  const top = ["pv", "grid", "battery"].map(k => by[k]).filter(Boolean).map(g => ({ ...g, down: (g.v || 0) * g.dir > 0,
+  // Nach Sonnenuntergang melden Wechselrichter oft noch ein paar Watt: Die Leitung der PV bleibt dann in allen Bildern dunkel (an ab 40 W, aus unter 20 W)
+  const sunny = useRef(true); sunny.current = sunNow().el >= 0 || (by.pv?.v || 0) >= (sunny.current ? 20 : 40);
+  const top = ["pv", "grid", "battery"].map(k => by[k]).filter(Boolean).map(g => ({ ...g, down: (g.v || 0) * g.dir > 0, dark: g.id === "pv" && !sunny.current,
     note: g.id === "pv" ? (st.pv_braked ? `begrenzt auf ${PW(st.targets.pv_limit_total_w)}` : null) : g.id === "battery" ? st.battery_note : null }));
   let low = groups.filter(g => !["pv", "grid", "battery"].includes(g.id));
   if (single) {
@@ -1327,7 +1328,7 @@ function Busbar({ st, devs, loads, admin, view }) {
   const all = [...top, ...low], max = Math.max(5000, ...all.map(n => Math.abs(n.v || 0)));
   const H = 176, by0 = H / 2, X = (i, n) => w * (i + 0.5) / n, xs = [...top.map((_, i) => X(i, top.length)), ...low.map((_, i) => X(i, low.length))];
   const line = (n, i, list, up) => {
-    const x = X(i, list.length), a = Math.abs(n.v || 0), on = flows(a) && !(n.id === "pv" && n.v < 0), b = on ? 3 + 33 * a / max : 2, y0 = up ? 4 : by0 + 7, y1 = up ? by0 - 7 : H - 4;
+    const x = X(i, list.length), a = Math.abs(n.v || 0), on = flows(a) && !n.dark && !(n.id === "pv" && n.v < 0), b = on ? 3 + 33 * a / max : 2, y0 = up ? 4 : by0 + 7, y1 = up ? by0 - 7 : H - 4;
     const q = Math.max(9, b / 2 + 6), tip = n.down ? y1 : y0, k = n.down ? -1 : 1;                     // Pfeilspitze am Ziel
     return { n, x, b, on, y0, y1, arrow: `M${x - q},${tip + k * 15}H${x + q}L${x},${tip}Z`, s0: n.down ? y0 : tip + 14, s1: n.down ? tip - 14 : y1 };
   };
