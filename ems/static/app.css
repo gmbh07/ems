@@ -215,12 +215,20 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; font-size: .88rem; }
 .kv dt { color: var(--text-2); } .kv dd { margin: 0; font-variant-numeric: tabular-nums; }
 dialog { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); max-width: min(900px, 96vw); width: 100%; padding: 0; }
+/* Kopf und Knöpfe stehen immer, nur der Inhalt rollt. dvh: am Handy ohne die Leisten des Browsers */
+dialog[open] { display: flex; flex-direction: column; overflow: hidden; max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .dlg-h { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .dlg-h h2 { margin: 0; flex: 1; }
-.dlg-b { padding: 18px; max-height: 75vh; overflow-y: auto; }
+.dlg-b { flex: 1 1 auto; min-height: 0; padding: 18px; overflow-y: auto; overscroll-behavior: contain; }
 .dlg-f { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-@media (max-width: 480px) { .dlg-b { max-height: calc(100vh - 230px); } }
+@media (max-width: 640px) {
+  .dlg-f { padding: 12px 14px; background: var(--surface); box-shadow: 0 -6px 16px rgba(0, 0, 0, .12); }
+  .dlg-f > :is(button, .btn) { flex: 1 1 calc(50% - 4px); justify-content: center; min-height: 48px; padding-inline: 4px; font-size: .94rem; line-height: 1.2; }
+  .dlg-f > .primary { font-size: 1.05rem; font-weight: 600; }
+  .dlg-f > span:empty { display: none; } .dlg-f > span { flex: 1 1 100%; text-align: center; }
+}
+@media (max-height: 480px) { .dlg-h, .dlg-f { padding-block: 6px; } .dlg-b { padding-block: 10px; } .dlg-f > :is(button, .btn) { min-height: 40px; } }
 @media (forced-colors: active) { .key, .dot { forced-color-adjust: none; } }
 
 pre.log { max-height: 260px; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
