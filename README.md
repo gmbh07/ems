@@ -1284,6 +1284,11 @@ Messungen des EMS werden nie überschrieben; „Import entfernen“ löscht die 
    das EMS schlägt sie anhand der Namen vor. Ohne Verbrauchszähler wird der Verbrauch berechnet.
 4. „Importieren ab“ wählen (leer = letzte 365 Tage) und importieren. Danach lädt das EMS alle 6 h nach.
 
+**Unvollständige Tage:** Wurde ein Speicher oder Wechselrichter im smart1 erst später angelegt, stimmt seine Bilanz davor nicht
+(nachts kein Verbrauch, zu wenig PV). Das EMS erkennt solche Tage und behält dort die Tageswerte eines Datei-Imports, z. B. aus
+Solar.web. Gibt es keine, verteilt es den Verbrauch des Tages gleichmäßig auf die Stunden. Wie viele Tage das betrifft, steht beim
+smart1-Portal unter **API**.
+
 ## Modbus-Server – das EMS als zentrales Modbus-Relay (API → Modbus-Server)
 
 Alle Werte, die das EMS einliest, stellt es anderen Systemen per **Modbus TCP** bereit – z. B. Loxone, ioBroker,

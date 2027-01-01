@@ -1,5 +1,5 @@
 """smart1-Portal (CSV-Export-API): Anlagen, Zähler-Zuordnung, Import der 5-Minuten-Werte – gegen ein simuliertes Portal."""
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -154,6 +154,58 @@ async def test_import_over_daily_history_but_not_over_meter_data(tmp_path, porta
     s.remove_imported()
     assert db.one("SELECT wh FROM energy WHERE key='site:grid_import' AND bucket=?", (h,))["wh"] == 55.0
     assert db.one("SELECT wh FROM energy WHERE key='site:pv' AND bucket=?", (h,)) is None
+
+
+def test_incomplete_smart1_days_keep_daily_values(tmp_path):
+    """Kennt der smart1 den Speicher oder einen Wechselrichter erst später, stimmt seine Bilanz nicht: Tageswerte eines
+    Imports bleiben, sonst wird der Tagesverbrauch gleichmäßig verteilt. Vollständige Tage übernimmt er stundengenau."""
+    from ems import history_import as hi
+    from ems.smart1 import day_hours
+    db = Database(tmp_path / "ems.db")
+    s = Smart1Service(db, lambda: TZ)
+    tz = ZoneInfo(TZ)
+    hi.ensure_schema(db)
+    db.execute("INSERT INTO imports(id, ts, name, info) VALUES(1, 0, 'tage.csv', '{\"interval_s\": 86400}')")
+    mapping = {"p": "pv", "i": "grid_import", "e": "grid_export", "c": "battery_charge", "d": "battery_discharge"}
+    hourly = {k: {} for k in mapping}
+
+    def put(day, pv, storage):
+        """Haus 500 W, PV 9–15 Uhr, Speicher lädt am Tag 1,5 kW und versorgt die Nacht; Netz nachts nur Spuren."""
+        for h in day_hours(day, tz):
+            sun = 9 <= datetime.fromtimestamp(h, tz).hour < 15
+            hourly["i"][h] = 0.4
+            if sun:
+                hourly["p"][h], hourly["e"][h] = pv, 3000.0
+            if storage:
+                hourly["c" if sun else "d"][h] = 1500.0 if sun else 500.0
+
+    def daily(day, **kwh):
+        for k, v in kwh.items():
+            for h in day_hours(day, tz):
+                db.execute("INSERT INTO energy(key,bucket,wh) VALUES(?,?,?)", (f"site:{k}", h, v * 1000 / 24))
+                db.execute("INSERT INTO import_rows(import_id, tbl, key, ts, old) VALUES(1,'energy',?,?,NULL)", (f"site:{k}", h))
+
+    d = [date(2026, 7, n) for n in range(1, 7)]
+    put(d[0], 5000, True)                                    # alles da
+    put(d[1], 5000, False)                                   # Speicher fehlt, Tageswerte vorhanden
+    put(d[2], 5000, False)                                   # Speicher fehlt, keine Tageswerte
+    put(d[3], 3500, False)                                   # Speicher und ein Wechselrichter fehlen, Tageswerte vorhanden
+    put(d[4], 1000, False)                                   # mehr Einspeisung als Erzeugung, keine Tageswerte
+    for x in (d[0], d[1], d[3]):
+        daily(x, pv=30, home=11)
+    imported = set()
+    _, fine, coarse = s._sources(tz, imported)
+    s._store(hourly, mapping, tz, date(2026, 7, 1), date(2026, 7, 1), date(2026, 7, 20), set(), imported, fine, coarse)
+
+    def day(key, x):
+        v = {r["bucket"]: r["wh"] for r in db.query("SELECT bucket, wh FROM energy WHERE key=?", (f"site:{key}",))}
+        return [v.get(h) for h in day_hours(x, tz)]
+    assert day("home", d[0]) == pytest.approx([500.4] * 24) and day("pv", d[0])[12] == 5000
+    assert day("home", d[1]) == pytest.approx([11000 / 24] * 24) and day("pv", d[1])[12] == 5000
+    assert day("home", d[2]) == pytest.approx([(6 * 2000 + 24 * 0.4) / 24] * 24)
+    assert day("home", d[3]) == pytest.approx([11000 / 24] * 24) and day("pv", d[3]) == pytest.approx([1250] * 24)
+    assert day("home", d[4]) == [None] * 24 and day("pv", d[4])[12] == 1000
+    assert imported == {x.isoformat() for x in d[:5]} and s.status["kept"] == 2
 
 
 async def test_mapping_change_refetches_and_sums_counters(tmp_path, portal):

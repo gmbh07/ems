@@ -40,6 +40,8 @@ ROLES = {
 }
 MAX_GAP_S = 900          # längere Lücken zählen höchstens 15 min (Datenlücken nicht hochrechnen)
 FIRST_GAP_S = 300
+NIGHT_H = (22, 23, 0, 1, 2, 3, 4)
+PV_MISSING = 0.97        # smart1 meldet weniger als diesen Anteil der importierten Tagessumme → ihm fehlt ein Wechselrichter
 
 
 class Smart1Error(RuntimeError):
@@ -117,6 +119,26 @@ def hourly_wh(rows: list[dict], tz: ZoneInfo) -> dict[str, dict[int, float]]:
                 acc[int(t // 3600) * 3600] += w * dt / 3600
         out[lid] = dict(acc)
     return out
+
+
+def day_hours(d: date, tz: ZoneInfo) -> list[int]:
+    a, b = (int(datetime(x.year, x.month, x.day, tzinfo=tz).timestamp()) for x in (d, d + timedelta(days=1)))
+    return list(range(a, b, 3600))
+
+
+def balance_ok(raw: dict[int, float], tz: ZoneInfo) -> bool:
+    """Ist der aus PV, Bezug, Einspeisung (und Speicher) gerechnete Verbrauch eines Tages glaubhaft? Nachts kein Verbrauch:
+    dem smart1 fehlt der Speicher. Deutlich negativ: ihm fehlt Erzeugung."""
+    if sum(-w for w in raw.values() if w < 0) > max(2000.0, 0.1 * sum(w for w in raw.values() if w > 0)):
+        return False
+    if len(raw) < 12:                                       # nur ein Teil des Tages: nicht beurteilbar
+        return True
+    night = {h: 0.0 for h in NIGHT_H}
+    for h, w in raw.items():
+        hour = datetime.fromtimestamp(h, tz).hour
+        if hour in night:
+            night[hour] += w
+    return sum(w < 1 for w in night.values()) < 2
 
 
 class PortalClient:
@@ -326,6 +348,7 @@ class Smart1Service:
                     months.append(m)
                 m = nxt
             written = 0
+            st["kept"] = 0
             try:
                 async with self.http_factory() as http:
                     cl = PortalClient(http, key, self.pause)
@@ -356,17 +379,14 @@ class Smart1Service:
             acc = by_role.setdefault(role, {})
             for h, wh in hourly.get(lid, {}).items():
                 acc[h] = acc.get(h, 0.0) + wh
-        if "home" not in by_role and {"pv", "grid_import", "grid_export"} <= by_role.keys():
-            hours = set().union(*(by_role[r].keys() for r in by_role))
-            def g(r, h):
-                return by_role.get(r, {}).get(h, 0.0)
-            by_role["home"] = {h: max(0.0, g("pv", h) + g("grid_import", h) - g("grid_export", h)
-                                      + g("battery_discharge", h) - g("battery_charge", h)) for h in hours}
-        rows, days = [], set()
+
+        def wanted(d: date) -> bool:
+            return d.replace(day=1) == month and start <= d < today and d.isoformat() not in own
+        rows, days = [], self._check_days(by_role, tz, coarse, wanted)
         for role, vals in by_role.items():
             for h, wh in vals.items():
                 d = datetime.fromtimestamp(h, tz).date()
-                if d.replace(day=1) != month or not (start <= d < today) or d.isoformat() in own:
+                if not wanted(d):
                     continue
                 if (f"site:{role}", h) in fine:
                     continue
@@ -381,6 +401,52 @@ class Smart1Service:
                                 "ON CONFLICT(key,bucket) DO UPDATE SET wh = excluded.wh", rows)
         imported |= days
         return len(rows)
+
+    def _check_days(self, by_role: dict[str, dict[int, float]], tz: ZoneInfo, coarse: set, wanted) -> set[str]:
+        """Verbrauch aus der Bilanz ergänzen und dabei Tage erkennen, für die der smart1 nicht alles kennt (Speicher oder
+        Wechselrichter erst später angelegt). Dort bleiben die Tageswerte eines Datei-Imports; gibt es keine, wird der
+        Verbrauch des ganzen Tages gleichmäßig verteilt, statt ihn den falschen Stunden zuzurechnen.
+        Liefert die Tage, an denen Tageswerte bleiben (gelten trotzdem als übernommen)."""
+        days = defaultdict(set)
+        for vals in by_role.values():
+            for h in vals:
+                if wanted(d := datetime.fromtimestamp(h, tz).date()):
+                    days[d].add(h)
+        derived = "home" not in by_role and {"pv", "grid_import", "grid_export"} <= by_role.keys()
+        home: dict[int, float] = {}
+        kept: set[str] = set()
+        for d, hours in days.items():
+            span = day_hours(d, tz)
+            have = {k: {r["bucket"]: r["wh"] for r in self.db.query(
+                "SELECT bucket, wh FROM energy WHERE key=? AND bucket>=? AND bucket<=?", (k, span[0], span[-1]))
+                if (k, r["bucket"]) in coarse} for k in ("site:pv", "site:home")} if coarse else {}
+            full = {k.split(":")[1]: v for k, v in have.items() if len(v) >= len(span) - 1}     # ganzer Tag importiert
+            pv = {h: by_role["pv"][h] for h in hours if h in by_role.get("pv", {})}
+            low = "pv" in full and sum(pv.values()) < PV_MISSING * sum(full["pv"].values())
+            if low:
+                for h in pv:
+                    del by_role["pv"][h]
+                pv = full["pv"]
+                kept.add(d.isoformat())
+            if not derived:
+                continue
+
+            def g(r, h):
+                return by_role[r].get(h, 0.0) if r in by_role else 0.0
+            raw = {h: (pv.get(h, 0.0) if not low else 0.0) + g("grid_import", h) - g("grid_export", h)
+                   + g("battery_discharge", h) - g("battery_charge", h) for h in hours}
+            if not low and balance_ok(raw, tz):
+                home.update({h: max(0.0, w) for h, w in raw.items()})
+            elif "home" in full:
+                kept.add(d.isoformat())
+            elif (total := sum(raw.values()) + (sum(pv.values()) if low else 0.0)) > 0:
+                home.update(dict.fromkeys(span, total / len(span)))
+        if derived:
+            by_role["home"] = home
+        if kept:
+            self.status["kept"] = self.status.get("kept", 0) + len(kept)
+            log.info("smart1: %d Tage im Monat unvollständig, Tageswerte aus dem Datei-Import bleiben", len(kept))
+        return kept
 
     async def run(self):
         await asyncio.sleep(120)
