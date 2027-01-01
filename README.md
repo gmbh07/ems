@@ -822,11 +822,13 @@ Speicher senken den Bezug, statt mitzuladen, und es erscheint eine Meldung.
   Vorher kommen nur andere Speicher dran, die fast leer sind (bis 5 % über ihrer Entladegrenze, einstellbar): So lädt sie ihr
   Tiefentladeschutz nicht aus dem Netz.
 - **Notstromreserve (Ladestand):** Darunter entlädt ihn das EMS bei vorhandenem Netz nicht. Ist die Reserve schon im Wechselrichter eingestellt, im EMS denselben Wert eintragen.
-- **Empfehlung:** Energie, mit der das Haus ab dem ungünstigsten Zeitpunkt 24 Stunden auskommt – aus dem gemessenen Verbrauch
-  der Jahreszeit (ohne Wallboxen und Heizstäbe, wenn sie im Inselbetrieb abgeschaltet werden, plus 10 %) und der PV dieses
-  Wechselrichters an einem eher trüben Tag. Ohne genug Messwerte wird aus Sonnenstand, Dachflächen und Leistung
-  geschätzt. Schlechtes Wetter laut Prognose erhöht die Empfehlung. Dazu gibt es eine Übersicht je Monat. Der eingetragene Wert
-  ändert sich nicht von selbst.
+- **Empfehlung:** Verbrauch der nächsten Nacht von Sonnenuntergang bis Sonnenaufgang – aus den Messwerten der Jahreszeit (ohne
+  Wallboxen und Heizstäbe, wenn sie im Inselbetrieb abgeschaltet werden, plus 10 %). Am Tag danach versorgt die PV dieses
+  Wechselrichters das Haus und lädt den Speicher wieder auf; wie gut, sagt die Wetterprognose (mit Sicherheitsanteil). Was bis dahin
+  oder den ganzen Tag fehlt, kommt dazu. Ohne Prognose gilt ein eher trüber Tag, aus Messwerten oder aus Sonnenstand, Dachflächen
+  und Leistung geschätzt. Importierte Tagessummen bekommen den Tagesverlauf der letzten Messwochen; Tage ohne jeden
+  Nachtverbrauch gelten als unvollständig. Dazu gibt es eine Übersicht je Monat (nur die Nacht). Der eingetragene Wert ändert sich
+  nicht von selbst.
 - **Automatik:** Mit „Reserve automatisch der Empfehlung anpassen“ übernimmt das EMS die Empfehlung innerhalb der Grenzen
   „mindestens“ und „höchstens“ (Standard 30 und 80 %). Es rechnet stündlich, hebt sofort an und senkt höchstens einmal am Tag ab;
   Änderungen stehen in den Ereignissen. Die Reserve im Wechselrichter ändert das EMS nicht – sie darf nicht über „mindestens“ liegen.

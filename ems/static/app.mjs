@@ -2443,9 +2443,9 @@ function deviceFields(kind, entry, devices, selfId, missing) {
     ...(kind === "meter" ? [] : [["min_write_s", "Mindestabstand Regelbefehle", "num", { unit: "s", help: "leer = Vorgabe des Geräts (Wallboxen 5 s, KEBA P40 5,5 s, OCPP 10 s, sonst jeder Durchlauf). Abschalten und Drosseln zum Schutz gehen sofort" }]])] };
 }
 
-// Empfehlung für die Notstromreserve aus Verbrauch, PV des Geräts, Prognose und Jahreszeit
-const BK_LOAD = { season: "gemessener Verbrauch in dieser Jahreszeit", recent: "gemessener Verbrauch der letzten 30 Tage", base: "eingestellte Grundlast (noch zu wenig Messwerte)" };
-const BK_PV = { measured: "gemessene Erzeugung in dieser Jahreszeit (eher trüber Tag)", model: "geschätzte Erzeugung aus Sonnenstand, Dachflächen und Leistung" };
+// Empfehlung für die Notstromreserve: Nacht von Sonnenuntergang bis Sonnenaufgang, dazu die Fehlmenge am Tag danach laut Prognose
+const BK_LOAD = { season: "gemessener Verbrauch in dieser Jahreszeit", daily: "Tagesverbrauch dieser Jahreszeit aus dem Import, Tagesverlauf der letzten Wochen", recent: "gemessener Verbrauch der letzten 30 Tage", base: "eingestellte Grundlast (noch zu wenig Messwerte)" };
+const BK_PV = { forecast: "Wetterprognose mit Sicherheitsabschlag", measured: "gemessene Erzeugung in dieser Jahreszeit an einem eher trüben Tag, weil für diesen Tag keine Prognose vorliegt", model: "geschätzte Erzeugung an einem eher trüben Tag, weil für diesen Tag keine Prognose vorliegt" };
 const MONTHS_SHORT = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
 function BackupAdvice({ id, battery, onTake, title, live }) {
   const src = battery || {}, auto = !!src.backup_auto, [r, setR] = useState(null), [err, setErr] = useState(null);
@@ -2460,20 +2460,22 @@ function BackupAdvice({ id, battery, onTake, title, live }) {
   }, [id, b.capacity_wh, b.max_soc, b.backup_soc]);
   if (err) return html`<div class="alert warn small">Empfehlung nicht verfügbar: ${err}</div>`;
   if (!r) return html`<p class="muted small">Empfehlung wird berechnet …</p>`;
-  const now = new Date().getMonth(), hrs = (h) => h >= r.cover_max_h ? `über ${r.cover_max_h} h` : `rund ${h} h`;
+  const now = new Date().getMonth(), hrs = (h) => h >= r.cover_max_h ? `über ${r.cover_max_h} h` : h < 1 ? "nicht einmal 1 h" : `rund ${h} h`, sun = `${r.pv_source === "forecast" ? "laut Prognose" : "ohne Prognose, eher trüber Tag:"} ${kWh(r.pv_day_wh)} bei ${kWh(r.load_day_wh)} Verbrauch`;
   const low = r.soc != null && b.backup_soc != null && b.backup_soc < r.soc - 5;
   return html`<div class="alert small" style="margin-top:12px">
     ${title && html`<div><strong>${title}</strong></div>`}
     ${r.soc == null ? html`<strong>Empfehlung Notstromreserve:</strong> Bedarf rund ${kWh(r.need_wh)}. Für den Ladestand bitte die Speicherkapazität eintragen.` : html`
-      <div class="row" style="align-items:center"><span style="flex:1"><strong>Empfehlung Notstromreserve: ${r.soc} %</strong> – Bedarf rund ${kWh(r.need_wh)}, reicht ${hrs(r.cover_h)}</span>
+      <div class="row" style="align-items:center"><span style="flex:1"><strong>Empfehlung Notstromreserve: ${r.soc} %</strong> – für die Nacht von ${r.sunset} bis ${r.sunrise} Uhr rund ${kWh(r.night_wh)}${r.extra_wh >= 50 ? `, für den Morgen und Tag danach ${kWh(r.extra_wh)}` : ""}</span>
         ${onTake && !auto && b.backup_soc !== r.soc && html`<button class="small" onClick=${() => onTake(r.soc)}>${r.soc} % übernehmen</button>`}</div>
-      ${!r.enough && html`<div>Der Speicher ist zu klein für ${r.horizon_h} Stunden in dieser Jahreszeit. Ein niedrigerer Wert lässt mehr für den Alltag übrig.</div>`}
-      ${r.cover_set_h != null && b.backup_soc != null && html`<div>${low ? "⚠ " : ""}${auto ? (live != null ? "Automatisch, derzeit gilt:" : "Automatisch, mit diesen Grenzen gilt:") : "Eingetragen:"} ${b.backup_soc} % – reicht ab dem ungünstigsten Zeitpunkt ${hrs(r.cover_set_h)}.</div>`}
-      <div class="row" style="gap:4px 12px;margin:8px 0" role="list" aria-label="Empfehlung je Monat">${r.months.map((v, i) => html`<span role="listitem" key=${i} style=${i === now ? "font-weight:700" : ""}>${MONTHS_SHORT[i]} ${v} %</span>`)}</div>`}
+      <div>Am Tag danach ${r.left_wh <= 0.05 * r.need_wh ? `lädt die PV dieses Wechselrichters den Speicher wieder auf (${sun}).`
+        : r.pv_day_wh >= r.load_day_wh ? `deckt die PV dieses Wechselrichters den Verbrauch, lädt den Speicher aber nur zum Teil wieder auf (${sun}).`
+        : `reicht die PV dieses Wechselrichters nicht für den Verbrauch (${sun}). Die Fehlmenge ist eingerechnet.`}</div>
+      ${!r.enough && html`<div>Der Speicher ist dafür zu klein: Voll reicht er ab Sonnenuntergang ${hrs(r.cover_h)}. ${r.night_enough ? `Für die Nacht allein genügen ${r.night_soc} %. ` : ""}Ein niedrigerer Wert lässt mehr für den Alltag übrig.</div>`}
+      ${r.cover_set_h != null && b.backup_soc != null && html`<div>${low ? "⚠ " : ""}${auto ? (live != null ? "Automatisch, derzeit gilt:" : "Automatisch, mit diesen Grenzen gilt:") : "Eingetragen:"} ${b.backup_soc} % – reicht ab Sonnenuntergang ${hrs(r.cover_set_h)}.</div>`}
+      <div class="row" style="gap:4px 12px;margin:8px 0" role="list" aria-label="Empfehlung je Monat, nur die Nacht"><span class="muted">Nur die Nacht, je Monat:</span>${r.months.map((v, i) => html`<span role="listitem" key=${i} style=${i === now ? "font-weight:700" : ""}>${MONTHS_SHORT[i]} ${v} %</span>`)}</div>`}
     <details><summary class="muted">So wird gerechnet</summary><div class="muted" style="margin-top:6px">
-      Gesucht ist die Energie, mit der das Haus ab dem ungünstigsten Zeitpunkt (derzeit ${r.start_hour} Uhr) ${r.horizon_h} Stunden auskommt. Tagsüber hilft nur die PV dieses Wechselrichters.
-      Grundlage: ${BK_LOAD[r.load_source]} (${kWh(r.load_day_wh)} je Tag, mit 10 % Zuschlag${r.shed ? ", ohne Wallboxen und Heizstäbe" : ""}) und ${BK_PV[r.pv_source]} (${kWh(r.pv_day_wh)} je Tag).${" "}
-      ${r.forecast_need_wh == null ? "Ohne Wetterprognose." : r.forecast_need_wh > r.season_need_wh ? "Die Wetterprognose ist schlechter als üblich und erhöht die Empfehlung." : "Die Wetterprognose ändert die Empfehlung derzeit nicht."}${" "}
+      Die Reserve überbrückt die Nacht von Sonnenuntergang bis Sonnenaufgang. Danach versorgt die PV dieses Wechselrichters das Haus und lädt den Speicher wieder auf. Bis sie den Verbrauch deckt, und wenn sie ihn den ganzen Tag nicht deckt, kommt die Fehlmenge dazu.
+      Verbrauch: ${BK_LOAD[r.load_source]}, mit 10 % Zuschlag${r.shed ? ", ohne Wallboxen und Heizstäbe, soweit sie eigens gemessen sind" : ""}. PV am Tag danach: ${BK_PV[r.pv_source]}.${" "}
       ${auto ? "Das EMS übernimmt die Empfehlung innerhalb der Grenzen: Anheben sofort, Absenken höchstens einmal am Tag." : "Der eingetragene Wert ändert sich nicht von selbst – im Herbst und Frühjahr anpassen oder die Automatik einschalten."}</div></details></div>`;
 }
 

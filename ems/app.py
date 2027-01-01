@@ -802,10 +802,11 @@ class EmsApp:
         cap = capacity_wh or dc.battery.capacity_wh or (
             (rt.v("battery_capacity_wh") or rt.driver.last.get("battery_capacity_wh")) if rt else None)
         top = max_soc if max_soc is not None else dc.battery.max_soc
-        out = {**base, "capacity_wh": cap, "soc": None, "horizon_h": bk.HORIZON_H, "cover_max_h": bk.COVER_MAX_H,
+        out = {**base, "capacity_wh": cap, "soc": None, "cover_max_h": bk.COVER_MAX_H,
                "battery_soc": rt.v("battery_soc") if rt else None, "shed": self.cfg.site.island_shed_loads}
         if cap:
             out["soc"], out["enough"] = bk.recommend(base["need_wh"], cap, top)
+            out["night_soc"], out["night_enough"] = bk.recommend(base["night_wh"], cap, top)
             out["months"] = [bk.recommend(n, cap, top)[0] for n in base["months"]]
             out["cover_h"] = bk.cover_hours(out["soc"], cap, hours, base["start_hour"])
             set_soc = soc if soc is not None else rt.backup_reserve if rt else dc.battery.backup_reserve()

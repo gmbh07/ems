@@ -424,9 +424,19 @@ ihn wie einen Verbraucher: Die anderen Speicher senken den Bezug, statt mitzulad
 erscheint eine Meldung, höchstens alle 6 Stunden. Damit es gar nicht dazu kommt, unter *Geräte → Bearbeiten* „Speicher nicht entladen
 unter“ einige Prozent höher einstellen als die Grenze im Wechselrichter, z. B. 15 % statt 10 %.
 
-**Notstrom-Empfehlung:** Das EMS rechnet aus, welcher Ladestand das Haus ab dem ungünstigsten Zeitpunkt 24 Stunden versorgt.
-Grundlage sind der gemessene Verbrauch der Jahreszeit plus 10 % und die PV an einem eher trüben Tag. Mit der Automatik hebt es die
-Reserve sofort an und senkt sie höchstens einmal am Tag ab. Die Reserve im Wechselrichter selbst ändert das EMS nicht.
+**Notstrom-Empfehlung:** Das EMS rechnet aus, welcher Ladestand das Haus durch die nächste Nacht bringt:
+
+- **Nacht:** Verbrauch von Sonnenuntergang bis Sonnenaufgang, aus den Messwerten der Jahreszeit plus 10 %.
+- **Tag danach:** Die PV des Notstrom-Wechselrichters versorgt das Haus und lädt den Speicher wieder auf. Dafür zählt die Wetterprognose
+  mit dem Sicherheitsanteil aus den Prognose-Einstellungen. Bei schönem Wetter kommt nur der Morgen dazu, bis die PV den Verbrauch
+  deckt. Reicht die PV den ganzen Tag nicht (Nebel, Schnee auf den Modulen), kommt die Fehlmenge dazu.
+- **Ohne Prognose** gilt ein eher trüber Tag der Jahreszeit.
+
+Die Übersicht je Monat zeigt nur den Bedarf der Nacht, weil das Wetter dafür nicht bekannt ist. Dauert ein Stromausfall mehrere trübe
+Tage, reicht die Reserve nicht: Sie ist für eine Nacht und den Tag danach gerechnet.
+
+Mit der Automatik hebt das EMS die Reserve sofort an und senkt sie höchstens einmal am Tag ab. Die Reserve im Wechselrichter selbst
+ändert es nicht.
 
 ### 5.5 Netzspitze 2027
 

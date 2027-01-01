@@ -1,5 +1,5 @@
 """Notstromspeicher: Aufteilung beim Laden/Entladen, Reserve und empfohlener Ladestand."""
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -125,11 +125,35 @@ async def test_controller_uses_share_and_reserve():
     assert h.batt_sp.value is None
 
 
+def _t(*a):
+    return datetime(*a, tzinfo=TZ).timestamp()
+
+
+def test_night_from_sunset_to_sunrise():
+    def clock(day, lat=48.21, lon=16.37):
+        return [datetime.fromtimestamp(t, TZ) for t in bk.night(day, TZ, lat, lon)]
+    a, b = clock(date(2026, 6, 21))
+    assert abs((a - datetime(2026, 6, 21, 20, 58, tzinfo=TZ)).total_seconds()) < 120
+    assert abs((b - datetime(2026, 6, 22, 4, 54, tzinfo=TZ)).total_seconds()) < 120
+    a, b = clock(date(2026, 12, 21))
+    assert abs((a - datetime(2026, 12, 21, 16, 3, tzinfo=TZ)).total_seconds()) < 120
+    assert abs((b - datetime(2026, 12, 22, 7, 43, tzinfo=TZ)).total_seconds()) < 120
+    a, b = bk.night(date(2026, 6, 21), TZ, 70.0, 25.0)             # Mitternachtssonne: keine Nacht
+    assert a == b
+
+
 def test_requirement_and_soc():
-    night = [(500.0, 2000.0 if 8 <= h < 18 else 0.0) for h in range(24)]
-    need, start = bk.requirement(night)
-    assert need == pytest.approx(14 * 500) and start == 18
-    assert bk.requirement([(500.0, 0.0)] * 24)[0] == pytest.approx(12000)
+    sunset, sunrise, sunset2 = _t(2026, 3, 2, 17, 30), _t(2026, 3, 3, 6, 30), _t(2026, 3, 3, 17, 30)
+    load = [500.0] * 24
+    hour = lambda b: datetime.fromtimestamp(b, TZ).hour            # noqa: E731
+    def need(pv):
+        return bk.requirement(load, lambda b: pv.get(hour(b), 0.0), sunset, sunrise, sunset2, TZ)
+    sunny = {h: 2000.0 for h in range(8, 17)}
+    assert need(sunny) == pytest.approx((13 * 500, 14.5 * 500, 250))                     # Nacht, dann 1,5 h bis die PV reicht
+    dark, peak, left = need({})
+    assert dark == pytest.approx(6500) and peak == left == pytest.approx(24 * 500)       # keine PV: auch der ganze Tag
+    dark, peak, left = need({h: 500.0 for h in range(6, 18)})
+    assert peak == pytest.approx(6500) and 5500 < left <= 6500                           # deckt den Verbrauch, lädt kaum
     assert bk.recommend(4750, 10000) == (55, True) and bk.recommend(20000, 10000, 95) == (95, False)
     assert bk.cover_hours(55, 10000, [(500.0, 0.0)] * 24, 0) == 9 and bk.cover_hours(100, 10000, [(0.0, 0.0)] * 24, 0) == 72
 
@@ -146,44 +170,99 @@ def _cfg(**site):
 
 
 def test_seasons_without_measurements(tmp_path):
-    now = datetime(2026, 6, 20, 12, tzinfo=TZ).timestamp()
+    now = _t(2026, 6, 20, 12)
     r = bk.BackupPlanner(Database(tmp_path / "a.db"), _cfg()).compute("h", 10000, 10000, now)
     m = r["months"]
-    assert r["load_source"] == "base" and r["pv_source"] == "model" and r["forecast_need_wh"] is None
-    assert m[11] > 1.3 * m[5] and m[0] > m[3] and 0 < m[5] < 300 * 1.1 * 14 and 15 < r["pv_day_wh"] / 1000 < 45
+    assert r["load_source"] == "base" and r["pv_source"] == "model" and 15 < r["pv_day_wh"] / 1000 < 45
+    assert m[11] > 1.7 * m[5] and m[0] > m[3] and m[5] == pytest.approx(300 * 1.1 * 8, rel=0.05)
+    assert r["night_wh"] == pytest.approx(m[5], rel=0.01) and r["night_wh"] <= r["need_wh"] < r["night_wh"] + 700
+    assert r["left_wh"] < 400                                      # am Tag fast ganz wieder geladen
 
 
 def test_measured_consumption_without_shed_loads(tmp_path):
     db = Database(tmp_path / "b.db")
-    now = datetime(2026, 6, 20, 12, tzinfo=TZ).timestamp()
-    t0 = int(datetime(2026, 5, 25, tzinfo=TZ).timestamp())
+    now, t0 = _t(2026, 6, 20, 12), int(_t(2026, 5, 25))
     _fill(db, "site:home", t0, 26, lambda t: 1500 if t.hour in (1, 2) else 500)
     _fill(db, "site:ev", t0, 26, lambda t: 1000 if t.hour in (1, 2) else 0)
-    _fill(db, "dev:h:pv", t0, 26, lambda t: 3000 if 7 <= t.hour < 19 else 0)
-    _fill(db, "site:pv", t0, 26, lambda t: 6000 if 7 <= t.hour < 19 else 0)
+    _fill(db, "dev:h:pv", t0, 26, lambda t: 3000 if 5 <= t.hour < 21 else 0)
+    _fill(db, "site:pv", t0, 26, lambda t: 6000 if 5 <= t.hour < 21 else 0)
     r = bk.BackupPlanner(db, _cfg()).compute("h", 10000, 20000, now)
-    assert r["load_source"] == "season" and r["pv_source"] == "measured" and r["start_hour"] == 19
-    assert r["need_wh"] == pytest.approx(12 * 500 * 1.1)
+    # ohne Wallbox bleibt jede Stunde gleich – das ist trotzdem eine Messung, keine verteilte Tagessumme
+    assert r["load_source"] == "season" and r["pv_source"] == "measured" and r["start_hour"] == 21
+    assert r["night_wh"] == pytest.approx(8 * 500 * 1.1, rel=0.03) and r["sunset"] == "20:57" and r["sunrise"] in ("05:02", "05:03")
     more = bk.BackupPlanner(db, _cfg(island_shed_loads=False)).compute("h", 10000, 20000, now)
-    assert more["need_wh"] == pytest.approx(r["need_wh"] + 2 * 1000 * 1.1)
+    assert more["night_wh"] == pytest.approx(r["night_wh"] + 2 * 1000 * 1.1)
 
 
-def test_bad_forecast_raises_need(tmp_path):
-    now = datetime(2026, 6, 20, 12, tzinfo=TZ).timestamp()
+def test_daily_sums_get_measured_course(tmp_path):
+    """Importierte Tagessummen sind gleichmäßig verteilt: Die Menge zählt, der Tagesverlauf kommt aus echten Messungen."""
+    db, now = Database(tmp_path / "d.db"), _t(2026, 6, 20, 12)
+    _fill(db, "site:home", int(_t(2025, 6, 10)), 20, lambda t: 1000)                     # 24 kWh je Tag
+    _fill(db, "site:home", int(_t(2026, 4, 1)), 20, lambda t: 200 if t.hour < 6 or t.hour >= 20 else 800)
+    r = bk.BackupPlanner(db, _cfg()).compute("h", 10000, 10000, now)
+    share = 200 / (10 * 200 + 14 * 800)
+    assert r["load_source"] == "daily" and r["night_wh"] == pytest.approx(8 * 24000 * share * 1.1, rel=0.03)
 
-    class Fc:
-        active = True
 
-        def __init__(self, w):
-            self.raw = {int(now) + i * 3600: w for i in range(48)}
+def test_days_with_missing_night_values_do_not_count(tmp_path):
+    """Fehlt im Import der Netzbezug, ist der Verbrauch nachts 0 – solche Tage würden die Reserve viel zu klein machen."""
+    db, now = Database(tmp_path / "e.db"), _t(2026, 6, 20, 12)
+    _fill(db, "site:home", int(_t(2026, 6, 1)), 10, lambda t: 0 if t.hour < 6 or t.hour >= 20 else 3000)
+    planner = bk.BackupPlanner(db, _cfg())
+    assert planner.compute("h", 10000, 10000, now)["load_source"] == "base"
+    _fill(db, "site:home", int(_t(2026, 6, 11)), 8, lambda t: 700 if t.hour < 6 else 900)
+    r = planner.compute("h", 10000, 10000, now)
+    assert r["load_source"] == "season" and r["night_wh"] > 8 * 700
+    spread = {h: 500.0 for h in range(24)}
+    assert bk._spread(spread) and bk._spread({**spread, 2: 1000.0}) and not bk._spread({**spread, 2: 900, 9: 700, 18: 800})
 
-        def hours(self, now, span):
-            return [(b, w, 0.0) for b, w in self.raw.items()]
 
-        def band_at(self, b):
-            return None
-    db = Database(tmp_path / "c.db")
-    dark = bk.BackupPlanner(db, _cfg(), Fc(0.0)).compute("h", 10000, 10000, now)
-    assert dark["need_wh"] == pytest.approx(300 * 1.1 * 24) and dark["need_wh"] > dark["season_need_wh"]
-    sunny = bk.BackupPlanner(db, _cfg(), Fc(5000.0)).compute("h", 10000, 10000, now)
-    assert sunny["need_wh"] == sunny["season_need_wh"]
+class Fc:
+    active = True
+
+    def __init__(self, t0, w, hours=72, band=None):
+        self.raw, self.band = {int(t0) + i * 3600: w(datetime.fromtimestamp(t0 + i * 3600, TZ)) for i in range(hours)}, band
+
+    def hours(self, now, span):
+        b0 = int(now) // 3600 * 3600
+        return [(b, self.raw.get(b, 0.0), 0.0) for b in range(b0, b0 + span * 3600, 3600)]
+
+    def band_at(self, b):
+        return self.band
+
+
+def test_forecast_decides_what_the_day_after_needs(tmp_path):
+    now, db = _t(2026, 12, 20, 12), Database(tmp_path / "c.db")
+    def run(w, t=now, **kw):
+        return bk.BackupPlanner(db, _cfg(), Fc(_t(2026, 12, 20), w, **kw)).compute("h", 10000, 10000, t)
+    day = lambda w: lambda t: w if 8 <= t.hour < 16 else 0.0       # noqa: E731
+    usual = bk.BackupPlanner(db, _cfg()).compute("h", 10000, 10000, now)
+    dark, sunny = run(day(0.0)), run(day(5000.0))
+    assert dark["pv_source"] == sunny["pv_source"] == "forecast" and usual["pv_source"] == "model"
+    assert dark["night_wh"] == sunny["night_wh"] == usual["night_wh"] == pytest.approx(15.65 * 330, rel=0.02)
+    assert dark["need_wh"] == pytest.approx(24 * 330, rel=0.01) and dark["left_wh"] == dark["need_wh"]
+    assert sunny["extra_wh"] < 200 and sunny["left_wh"] < 200      # schönes Wetter: nur die Nacht zählt
+    # nur der Tag nach der Nacht zählt, nicht der heutige
+    assert run(lambda t: 5000.0 if t.day == 20 else 0.0)["need_wh"] == pytest.approx(dark["need_wh"])
+    # unsicheres Wetter: unterer Wert der Modelle statt des Sicherheitsanteils
+    assert run(day(450.0))["pv_day_wh"] == pytest.approx(8 * 450 * 0.8) and run(day(450.0), band=[0.5, 1.4])["pv_day_wh"] == pytest.approx(8 * 450 * 0.5)
+    # Prognose endet vor dem nächsten Sonnenuntergang: übliches Wetter
+    assert run(day(5000.0), hours=34)["pv_source"] == "model"
+    # nach Mitternacht gilt noch dieselbe Nacht, nach Sonnenaufgang die nächste
+    assert run(day(5000.0), _t(2026, 12, 21, 3))["need_wh"] == pytest.approx(sunny["need_wh"])
+    assert run(lambda t: 5000.0 if t.day == 21 else 0.0, _t(2026, 12, 21, 9))["extra_wh"] > 2000
+
+
+async def test_advice_for_a_small_storage(tmp_path):
+    from ems.app import EmsApp
+    raw = {"database": str(tmp_path / "ems.db"), "site": {"timezone": "Europe/Vienna"}, "devices": [
+        {"id": "h", "name": "Hybrid", "kind": "hybrid", "driver": "solinteg_hybrid", "host": "192.0.2.1", "rated_power_w": 10000,
+         "battery": {"min_soc": 10, "capacity_wh": 10000, "backup": True, "backup_soc": 30}}]}
+    app = EmsApp(Config.model_validate(raw), raw)
+    app._first_start_import()
+    app.forecast.raw = {}
+    big, small = await app.backup_advice("h", 60000), await app.backup_advice("h", 2000)
+    assert big["enough"] and big["night_enough"] and 5 < big["night_soc"] <= big["soc"] < 60 and big["cover_h"] >= 7
+    assert not small["enough"] and not small["night_enough"] and small["soc"] == 100 and len(small["months"]) == 12
+    assert big["cover_set_h"] > small["cover_set_h"] and ":" in big["sunset"]
+    app.db.close()
