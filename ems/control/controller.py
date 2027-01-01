@@ -116,6 +116,7 @@ class Controller:
         self._batt_loop = StorageLoop()
         self._batt_lag: dict[str, dict] = {}    # Speicher, die ihre Vorgabe nicht erreichen
         self._batt_self: dict[str, dict] = {}   # Speicher, die von selbst aus dem Netz laden (Tiefentladeschutz)
+        self._batt_told: dict[str, list[tuple[float, float]]] = {}  # Vorgaben der letzten SELF_CHARGE_S: (Zeit, W)
         self._batt_low: dict[str, bool] = {}    # Speicher knapp über ihrem Mindest-SOC: werden zuerst geladen
         self._last_mode_total: float | None = None
         self._batt_charge_reserve = 0.0   # freie Ladeleistung der Speicher (für die PV-Regelung)
@@ -991,7 +992,7 @@ class Controller:
             grid += flex_delta          # gleich wegfallende Last von Wallboxen/Heizstäben/Schaltern
             grid -= rising
             self._batt_loop.update(self._batt_ordered, {d.id: d.v("battery_power") or 0.0 for d in ctrl}, grid,
-                                   self.cfg.site.control_interval_s, max(bc.track_w, 0.0))
+                                   self.cfg.site.control_interval_s, max(bc.track_w, 0.0), self.site.get("pv_power"))
         else:
             self._batt_loop.reset()
         steer = self._batt_loop.steer   # Vorgabe, die am Zähler den Zielwert ergibt (nur mit gültigem Netzwert)
@@ -1103,12 +1104,15 @@ class Controller:
     def _watch_self_charge(self, ctrl: list[Device], grid: float | None) -> None:
         """Erkennt Speicher, die bei Netzbezug deutlich mehr laden als vorgegeben (Tiefentladeschutz des Wechselrichters, Eingriff
         über die Hersteller-App). Das EMS kann sie gerade nicht führen; ihre Ladung darf den Regler nicht mitziehen, sonst
-        verlangt er von den anderen Speichern ebenfalls Laden."""
+        verlangt er von den anderen Speichern ebenfalls Laden. Verglichen wird mit der höchsten Vorgabe der letzten SELF_CHARGE_S:
+        Zieht eine Wolke auf, sinkt die Vorgabe laufend, und ein träger Speicher liegt die ganze Zeit darüber."""
         now, ids = time.monotonic(), {d.id for d in ctrl}
         self._batt_self = {k: v for k, v in self._batt_self.items() if k in ids}
         for d in ctrl:
             sp, power, s = d.batt_sp.value, d.v("battery_power"), self._batt_self.get(d.id)
-            if sp is None or power is None or power <= max(0.0, sp) + SELF_CHARGE_W:
+            told = self._batt_told[d.id] = [(t, w) for t, w in self._batt_told.get(d.id, ()) if now - t <= SELF_CHARGE_S]
+            told.append((now, sp or 0.0))
+            if sp is None or power is None or power <= max(0.0, *(w for _, w in told)) + SELF_CHARGE_W:
                 self._batt_self.pop(d.id, None)
             elif s is None or (not s["on"] and (grid is None or grid < 300)):
                 self._batt_self[d.id] = {"on": False, "since": now, "export": None}

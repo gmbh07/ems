@@ -17,7 +17,7 @@ with socket.socket() as _s:                      # freier Port, damit Testläufe
 @pytest.fixture(autouse=True)
 def _zeitraffer(monkeypatch):
     """Die Regelung läuft hier mit 0,3 s statt 2 s Takt: Die Zeiten des Speicherreglers laufen ebenso schneller."""
-    for name in ("WINDOW_S", "DAMP_S", "LEARN_S"):
+    for name in ("WINDOW_S", "DAMP_S", "LEARN_S", "LEAD_S", "TREND_S"):
         monkeypatch.setattr(storage_loop, name, getattr(storage_loop, name) * 0.15)
 
 

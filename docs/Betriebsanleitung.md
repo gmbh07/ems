@@ -418,7 +418,8 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 **Regelung bei trägen Speichern:** Ein Speicher setzt eine Vorgabe erst nach einigen Sekunden um, und die Messwerte von Zähler und
 Wechselrichter sind verschieden alt. Das EMS merkt sich, was schon vorgegeben, aber noch nicht ausgeführt ist, und gibt dieselbe
 Änderung nicht noch einmal vor. Ein großer Sprung (Wolke, Herd) wird sofort mit der vollen Reglerverstärkung ausgeglichen, der Rest
-gedämpft. Das dauert meist 5 bis 15 s; so lange fließt kurz Strom aus dem oder ins Netz. Leistet ein Speicher dauerhaft etwas weniger als
+gedämpft. Zieht eine Wolke auf, rechnet das EMS den Verlauf der PV-Leistung einige Sekunden voraus. Das Ausregeln dauert meist 5 bis
+15 s; so lange fließt kurz Strom aus dem oder ins Netz, bei schnellen Wolken auch mehrere kW. Leistet ein Speicher dauerhaft etwas weniger als
 vorgegeben (Verluste, Messfehler), gleicht das EMS bis zu 1.500 W aus.
 
 **Speicher nimmt weniger als vorgegeben** (eigene Leistungsgrenze, fast voll, kalt, gesperrt): Nach 30 s rechnet das EMS mit der

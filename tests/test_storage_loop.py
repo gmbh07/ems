@@ -1,9 +1,11 @@
 """Speicherregler mit Totzeit und verschieden alten Messwerten: nicht pendeln, trotzdem schnell ausregeln."""
+import time
 from collections import deque
+from types import SimpleNamespace
 
 import pytest
 
-from ems.control import controller
+from ems.control import controller, storage_loop
 from test_multi_inverter import Plant
 
 
@@ -81,3 +83,48 @@ async def test_storage_follows_pv_that_is_released_again():
         await p.run(1, sun_s=6000, sun_h=0)
         seen.append(p.grid)
     assert p.a.values["battery_power"] > 4800 and min(seen[5:]) > -300 and abs(p.grid) < 20, seen
+
+
+async def test_slow_cloud_is_anticipated(monkeypatch):
+    """Die PV fällt 20 s lang um 500 W/s: Ohne Vorausrechnen käme der Speicher die ganze Zeit zu spät."""
+    async def cloud(lead):
+        monkeypatch.setattr(storage_loop, "LEAD_S", lead)
+        p = await Late(1, 0, 0, gain=0.7, load=1000).run(40, sun_s=0, sun_h=12000)
+        p.trace = []
+        for i in range(25):
+            await p.run(1, sun_s=0, sun_h=max(2000, 12000 - 1000 * i))
+            p.trace.pop()
+        return p
+    with_lead, without = await cloud(storage_loop.LEAD_S), await cloud(0.0)
+    late = lambda p: sum(max(0.0, g) for g in p.trace)          # noqa: E731
+    assert late(with_lead) < 0.6 * late(without) and abs(with_lead.grid) < 100
+    assert min(with_lead.trace) > -2600                         # am Ende der Wolke nur kurz zu viel
+
+
+def test_single_step_is_no_trend():
+    loop = storage_loop.StorageLoop()
+    for pv, ahead in ((5000, 0), (5000, 0), (9000, 0), (9000, 0), (8000, 0), (7000, -2500), (6500, -1250), (6500, 0), (7000, 0)):
+        loop.update({}, {"a": 0.0}, 0.0, 2.0, 1500.0, pv)
+        assert loop.ahead == ahead, pv
+    loop.update({}, {"a": 0.0}, 0.0, 2.0, 1500.0, None)
+    assert loop.ahead == 0 and not loop.pv
+
+
+async def test_lagging_storage_is_not_taken_for_self_charging(monkeypatch):
+    """Die Vorgabe sinkt bei einer langen Wolke laufend, der träge Speicher liegt die ganze Zeit darüber: keine Falschmeldung."""
+    clock = [1000.0]
+    monkeypatch.setattr(controller, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    p, told = Late(4, 1, load=1000), []
+    p.ctl.on_self_charge = lambda d, w: told.append(d.id)
+
+    async def go(n, sun):
+        for i in range(n):
+            clock[0] += 2
+            await p.run(1, sun_s=0, sun_h=sun(i))
+    await go(40, lambda i: 12000)
+    await go(50, lambda i: max(500, 12000 - 300 * i))
+    assert not told
+    p.eff, p.own = 1.0, 3000.0                                  # lädt wirklich von selbst: wird weiterhin erkannt
+    p.step = lambda s, h, step=p.step: (step(s, h), p.a.values.update(battery_power=p.own), p.m.values.update(power=p.load - h + p.own))
+    await go(30, lambda i: 500)
+    assert told == ["a"]

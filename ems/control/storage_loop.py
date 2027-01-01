@@ -9,6 +9,9 @@ schon ausgeführt hat, steckt in beiden Messwerten und hebt sich auf.
 Sind die beiden Messwerte verschieden alt, heben sie sich während einer Bewegung nicht ganz auf. Dieser Fehler ist höchstens
 so groß wie die letzten Änderungen der Vorgabe; bis zu dieser Größe wird eine Abweichung daher nur gedämpft ausgeregelt.
 Was darüber hinausgeht (Wolke, Kochfeld), wird sofort mit der vollen Verstärkung ausgeregelt.
+
+Zieht eine Wolke auf, fällt die PV über viele Sekunden, und der Speicher käme die ganze Zeit zu spät. Darum wird der Verlauf der
+PV-Leistung ein paar Sekunden weitergerechnet. Der Speicher beeinflusst sie nicht, das kann sich also nicht aufschaukeln.
 """
 from __future__ import annotations
 
@@ -16,9 +19,11 @@ import math
 from collections import deque
 
 WINDOW_S = 15.0         # so lange kann eine Vorgabe unterwegs sein (Totzeit, Rampe, Alter der Messwerte)
-DAMP_S = 3.0            # Zeitkonstante beim Nachregeln, solange sich der Speicher noch bewegt …
+DAMP_S = 4.0            # Zeitkonstante beim Nachregeln, solange sich der Speicher noch bewegt …
 DAMP_MAX = 0.5          # … und höchster Anteil je Zyklus
 LEARN_S = 15.0          # Zeitkonstante, mit der die bleibende Abweichung Vorgabe <-> Messung gelernt wird
+LEAD_S = 5.0            # so weit wird der Verlauf der PV weitergerechnet …
+TREND_S = 2.0           # … wenn sie sich zweimal so lange in dieselbe Richtung ändert (ein einzelner Sprung zählt nicht)
 
 
 class StorageLoop:
@@ -28,6 +33,8 @@ class StorageLoop:
     def reset(self) -> None:
         self.ids: frozenset[str] = frozenset()
         self.hist: deque[float] = deque()           # Vorgaben der letzten WINDOW_S
+        self.pv: deque[float] = deque()             # PV-Leistung der letzten 2 × TREND_S
+        self.ahead = 0.0                            # so viel mehr PV kommt voraussichtlich in LEAD_S
         self.last = self.actual = self.grid = 0.0
         self.moving = 0.0                           # Spanne der letzten Vorgaben
         self.damp = DAMP_MAX
@@ -39,8 +46,8 @@ class StorageLoop:
         self._learned = self._at = 0.0              # gelernt: diese Abweichung bei dieser Vorgabe
 
     def update(self, ordered: dict[str, float], measured: dict[str, float], grid: float, interval_s: float,
-               track_w: float) -> None:
-        """Werte dieses Zyklus: letzte Vorgabe und Messung je Speicher (+ = Laden), Netz (+ = Bezug)."""
+               track_w: float, pv: float | None = None) -> None:
+        """Werte dieses Zyklus: letzte Vorgabe und Messung je Speicher (+ = Laden), Netz (+ = Bezug), PV-Leistung."""
         ids = frozenset(measured)
         last = sum(ordered.get(i, w) for i, w in measured.items())
         if ids != self.ids:                         # Speicher ausgefallen oder dazugekommen
@@ -64,8 +71,24 @@ class StorageLoop:
             self.bias = self._learned = max(-track_w, min(track_w, learned))
             self._at = last
 
+        self._trend(pv, interval_s)
+
+    def _trend(self, pv: float | None, interval_s: float) -> None:
+        self.ahead = 0.0
+        if pv is None:
+            self.pv.clear()
+            return
+        n = max(1, round(TREND_S / interval_s))
+        self.pv.append(pv)
+        while len(self.pv) > 2 * n + 1:
+            self.pv.popleft()
+        if len(self.pv) == 2 * n + 1:
+            before, now = self.pv[n] - self.pv[0], self.pv[-1] - self.pv[n]
+            if before * now > 0:
+                self.ahead = min(before, now, key=abs) * LEAD_S / (n * interval_s)
+
     def steer(self, target: float, gain: float = 1.0) -> float:
         """Nächste Gesamtvorgabe, damit sich am Zähler target einstellt."""
-        err = self.actual + self.bias - (self.grid - target) - self.last
+        err = self.actual + self.bias - (self.grid - target) + self.ahead - self.last
         unsure = max(-self.moving, min(self.moving, err))       # kann noch von der laufenden Bewegung stammen
         return self.last + min(gain, self.damp) * unsure + gain * (err - unsure)
