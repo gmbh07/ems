@@ -405,7 +405,8 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 | Notstromspeicher zuerst laden mit | 70 % | Anteil seiner Ladeleistung, sobald die Reserve erreicht ist; darunter volle Leistung. Der Rest geht in die anderen Speicher |
 | … bis zum Ladestand | 90 % | danach verteilt das EMS dynamisch auf alle Speicher |
 | Anteil Notstromspeicher beim Entladen | 20 % | 80 % kommen aus den anderen Speichern. 0 = die anderen zuerst ganz entladen |
-| Reglerverstärkung / Totband / Auffrischen | 0,7 / 50 W / 30 s | |
+| Reglerverstärkung | 0,7 | Reaktion auf eine neue Abweichung: 1 = sofort ganz ausgleichen, kleiner = ruhiger |
+| Totband / Auffrischen | 50 W / 30 s | |
 | Netzdienliches Laden: nicht laden vor | leer | Uhrzeit, z. B. 11:00. Davor geht der Überschuss an Verbraucher und ins Netz |
 | … nur verzögern ab SOC | 20 % | darunter wird sofort geladen |
 | … Einspeisung über | Einspeisegrenze | nur was darüber liegt, geht vorher in den Speicher |
@@ -413,6 +414,12 @@ die Übersicht und diese Seite. Soll sich der Speicher selbst regeln, beim Gerä
 | Aus dem Netz laden in den günstigsten | 0 h | Anzahl der billigsten Stunden der nächsten 24 h |
 | … oder wenn Preis höchstens | leer | in ct/kWh |
 | Netzladen bis SOC / Ladeleistung | 50 % / 3.000 W | |
+
+**Regelung bei trägen Speichern:** Ein Speicher setzt eine Vorgabe erst nach einigen Sekunden um, und die Messwerte von Zähler und
+Wechselrichter sind verschieden alt. Das EMS merkt sich, was schon vorgegeben, aber noch nicht ausgeführt ist, und gibt dieselbe
+Änderung nicht noch einmal vor. Ein großer Sprung (Wolke, Herd) wird sofort mit der vollen Reglerverstärkung ausgeglichen, der Rest
+gedämpft. Das dauert meist 5 bis 15 s; so lange fließt kurz Strom aus dem oder ins Netz. Leistet ein Speicher dauerhaft etwas weniger als
+vorgegeben (Verluste, Messfehler), gleicht das EMS bis zu 1.500 W aus.
 
 **Speicher nimmt weniger als vorgegeben** (eigene Leistungsgrenze, fast voll, kalt, gesperrt): Nach 30 s rechnet das EMS mit der
 wirklichen Leistung und gibt den Rest an die anderen Speicher. Reagiert ein Speicher gar nicht, steht das unter dem Bild der Übersicht, und

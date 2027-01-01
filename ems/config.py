@@ -230,7 +230,7 @@ class BatteryControlConfig(BaseModel):
     fixed_power_w: float = 0.0           # Modus "fixed": + laden / - entladen
     grid_target_w: float = 0.0           # Modus self_consumption: Ziel-Netzleistung
     gain: float = 0.7
-    track_w: float = 1500.0              # Anti-Windup: max. Abweichung Vorgabe <-> Messung
+    track_w: float = 1500.0              # bleibende Abweichung Vorgabe <-> Messung, die höchstens ausgeglichen wird
     deadband_w: float = 50.0
     refresh_s: float = 30.0
     # Ausfall des Netzzählers (Eigenverbrauch): Wartezeit mit letztem Wert, danach Ersatzwert oder weiter halten

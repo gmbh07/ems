@@ -4,7 +4,7 @@ Ablauf pro Zyklus:
   1. Alle Geräte parallel lesen (Geräte an einer gemeinsamen Verbindung werden serialisiert).
      Ausgefallene Geräte werden im Hintergrund weiter versucht und halten den Zyklus nicht auf
   2. Anlagenwerte bilden (Netz, PV, Batterie, Verbrauch)
-  3. Batterie-Gesamtvorgabe nach Modus (off | self_consumption | fixed | external),
+  3. Batterie-Gesamtvorgabe nach Modus (off | self_consumption | fixed | external; storage_loop.py),
      plus Bezugsgrenze (Peak Shaving), dann Aufteilung auf alle steuerbaren Speicher
   4. PV-Gesamtgrenze nach Modus (off | fixed | external | export_limit). Die erwartete
      Batterieänderung wird berücksichtigt, damit Batterie und PV-Regelung nicht gegeneinander arbeiten.
@@ -32,6 +32,7 @@ from ..device import Device
 from .allocator import BatteryUnit, PvUnit, allocate_battery, allocate_pv, pv_at_limit
 from .flex import CONTROL_OF, FLEX_KINDS, FlexController, FlexResult
 from .gridop import GridOperator
+from .storage_loop import StorageLoop
 from ..tariff import Tariff
 
 log = logging.getLogger(__name__)
@@ -111,6 +112,8 @@ class Controller:
         self.last_cycle_ms = 0.0
         self._last_pv_total: float | None = None
         self._last_batt_total: float | None = None
+        self._batt_ordered: dict[str, float] = {}   # letzte Vorgabe je Speicher
+        self._batt_loop = StorageLoop()
         self._batt_lag: dict[str, dict] = {}    # Speicher, die ihre Vorgabe nicht erreichen
         self._batt_self: dict[str, dict] = {}   # Speicher, die von selbst aus dem Netz laden (Tiefentladeschutz)
         self._batt_low: dict[str, bool] = {}    # Speicher knapp über ihrem Mindest-SOC: werden zuerst geladen
@@ -365,6 +368,18 @@ class Controller:
         elif now - self._pv_at_limit_last >= (PV_FREE_S if self.pv_braked else PV_BRAKED_S):
             self._pv_at_limit_since = None
         self.pv_braked = self._pv_at_limit_since is not None and now - self._pv_at_limit_since >= PV_BRAKED_S
+
+    def _pv_rising(self) -> float:
+        """Leistung, um die die PV-Regelung abgeregelte Wechselrichter in diesem Zyklus hochfährt, damit der Speicher laden kann
+        (siehe _export_cap). Der Speicher nimmt sie vorweg, sonst hinkt er der freigegebenen PV hinterher und sie geht ins Netz."""
+        pc = self.cfg.pv_control
+        if pc.mode != "export_limit" or not self._batt_charge_reserve:
+            return 0.0
+        for d in self.flow_devices:
+            lim, rated = d.pv_sp.value if d.can_limit_pv and d.state.online else None, d.rated_power
+            if lim is not None and rated and lim < rated * 0.98 and pv_at_limit(d.pv_basis, lim, rated):
+                return pc.gain * min(self._batt_charge_reserve, pc.ramp_up_w)
+        return 0.0
 
     def _curtailed(self) -> float:
         """Geschätzte abgeregelte PV-Leistung, die zusätzlicher Verbrauch freimachen würde (Wechselrichter an ihrer Vorgabe).
@@ -743,7 +758,7 @@ class Controller:
             return "hold"
         return "normal"
 
-    def _peak_reserve(self, total: float, base: float, grid: float) -> float:
+    def _peak_reserve(self, total: float) -> float:
         """Reserve halten bzw. nachladen: Das Haus wird bis zur Grenze aus dem Netz versorgt, der Speicher bekommt beim
         Nachladen höchstens Grenze − Verbrauch. Spitzen darüber zieht danach die Bezugsgrenze ab."""
         if self.peak_state not in ("hold", "recharge"):
@@ -754,7 +769,7 @@ class Controller:
                 self.battery_note = f"Reserve für Netzspitzen ({p.reserve_soc:g} %) – Verbrauch aus dem Netz"
             return max(0.0, total)
         limit = self._min_none(p.limit_w, self.import_limit_w)
-        fill = max(0.0, base + self.cfg.battery_control.gain * (limit - grid))
+        fill = max(0.0, self._batt_loop.steer(limit, self.cfg.battery_control.gain))
         if fill > total:
             self.battery_note = f"Nachladen für Netzspitzen bis {p.reserve_soc:g} % (höchstens {p.limit_w:.0f} W Netzbezug)"
         return max(total, fill)
@@ -907,7 +922,7 @@ class Controller:
         return (f"Laden verzögert: Prognose {plan['remaining_surplus'] / 1000:.1f} kWh Überschuss, "
                 f"Speicher braucht {free / 1000:.1f} kWh")
 
-    def _tariff_and_delay(self, total: float, grid: float, actual: float) -> float:
+    def _tariff_and_delay(self, total: float) -> float:
         """Eigenverbrauch ergänzen: Netzladen in günstigen Stunden, verzögertes Laden am Morgen."""
         bc = self.cfg.battery_control
         soc = self.site.get("battery_soc")
@@ -937,8 +952,7 @@ class Controller:
         if total > 0 and (self._charge_delayed(soc) or fc_delay):
             self._delay_active = True
             limit = bc.charge_delay_export_w if bc.charge_delay_export_w is not None else self.export_p_limit(self.site_export_limit())
-            export_without = -grid + actual          # Einspeisung, wenn der Speicher nicht lädt
-            allowed = max(0.0, export_without - limit) if limit is not None else 0.0
+            allowed = max(0.0, self._batt_loop.steer(-limit)) if limit is not None else 0.0    # nur, was über limit ins Netz ginge
             note = fc_delay if fc_delay and not self._charge_delayed(soc) else f"Laden verzögert bis {bc.charge_delay_until}"
             self.battery_note = note + (f" (lädt nur Einspeisung über {limit:.0f} W)" if limit is not None else "")
             return min(total, allowed)
@@ -950,6 +964,7 @@ class Controller:
         ctrl = [d for d in self.flow_devices if d.can_control_battery and not d.island]   # Insel: regelt selbst
         all_batt = [d for d in self.flow_devices if "battery_power" in d.driver.capabilities and d.cfg.control.battery]
         release = {d.id: None for d in all_batt}
+        rising = self._pv_rising()
         self._batt_charge_reserve = 0.0
         self.battery_note = None
         self.forecast_info = None
@@ -960,6 +975,8 @@ class Controller:
             self._batt_self = {}
             self.targets["battery_total_w"] = None
             self._last_batt_total = self._hold_batt = None
+            self._batt_ordered = {}
+            self._batt_loop.reset()
             if self.island and bc.mode != "off":
                 self.battery_note = "Inselbetrieb: Wechselrichter regelt den Speicher selbst"
             return release, 0.0
@@ -968,9 +985,16 @@ class Controller:
         self._watch_self_charge(ctrl, grid)
         own = [d for d in ctrl if self._charges_itself(d)]    # hört gerade nicht auf das EMS: zählt wie ein Verbraucher
         ctrl = [d for d in ctrl if d not in own]
+        self._battery_follow(ctrl)
         actual = sum(d.v("battery_power") or 0 for d in ctrl)
         if grid is not None:
             grid += flex_delta          # gleich wegfallende Last von Wallboxen/Heizstäben/Schaltern
+            grid -= rising
+            self._batt_loop.update(self._batt_ordered, {d.id: d.v("battery_power") or 0.0 for d in ctrl}, grid,
+                                   self.cfg.site.control_interval_s, max(bc.track_w, 0.0))
+        else:
+            self._batt_loop.reset()
+        steer = self._batt_loop.steer   # Vorgabe, die am Zähler den Zielwert ergibt (nur mit gültigem Netzwert)
         total: float | None
 
         if bc.mode == "fixed":
@@ -988,31 +1012,26 @@ class Controller:
             if grid is None:
                 total = self._battery_without_meter()
             else:
-                # Inkrementell auf der letzten Vorgabe aufbauen (träge Speicher würden sonst die eigene
-                # Vorgabe zurücknehmen). Anti-Windup: höchstens track_w von der Messung entfernt.
-                base = actual
-                if self._last_batt_total is not None:
-                    track = max(bc.track_w, 0.0)
-                    base = min(max(self._last_batt_total, actual - track), actual + track)
-                total = base - bc.gain * (grid - target)
+                total = steer(target, bc.gain)
                 # Regel-Offset: beim Laden aus Überschuss die Mindesteinspeisung nicht in den Speicher laden
                 offset = 0.0 if self.flex.battery_first else max(0.0, self.cfg.site.surplus_offset_w or 0.0)
                 if offset and total > 0:
-                    total = min(total, max(0.0, base - bc.gain * (grid - (target - offset))))
-                total = self._tariff_and_delay(total, grid, actual)
-                total = self._peak_reserve(total, base, grid)
+                    total = min(total, max(0.0, steer(target - offset, bc.gain)))
+                total = self._tariff_and_delay(total)
+                total = self._peak_reserve(total)
 
         if total is None:
             self.targets["battery_total_w"] = None
             self._last_batt_total = None
+            self._batt_ordered = {}
             return release, 0.0
 
         # Bezugsgrenze (Peak Shaving): bei zu hohem Netzbezug Batterie entladen bzw. weniger laden
         # (auch Netzladen des Speichers wird so begrenzt)
         if self.import_limit_w is not None and grid is not None:
-            excess = grid + (total - actual) - self.import_limit_w
-            if excess > 0:
-                total -= excess
+            most = steer(self.import_limit_w)
+            if total > most:
+                total = most
                 if self.peak_state in ("hold", "recharge") and total < 0:
                     self._shaving_w = -total
                     self.battery_note = f"Netzspitze: Speicher deckt {-total:.0f} W über der Bezugsgrenze"
@@ -1021,25 +1040,22 @@ class Controller:
                              and any(d.can_limit_pv for d in self.flow_devices))
         if (self.site_export_limit() is not None and grid is not None
                 and bc.mode != "self_consumption" and not pv_handles_export):
-            over = -(grid + (total - actual)) - self.export_p_limit(self.site_export_limit())
-            if over > 0:
-                total += over
+            total = max(total, steer(-self.export_p_limit(self.site_export_limit())))
 
         if block_discharge and total < 0:
             total = 0.0                 # Hausspeicher nicht in das Elektroauto entladen (buffer_soc)
             if self.peak_base_w is not None and self.import_limit_w is not None and grid is not None:
                 # Vorlage „Netzspitze“: was nach dem Drosseln der Verbraucher über der Grenze bleibt, deckt der Speicher
-                total = min(0.0, self.import_limit_w - (grid - actual))
+                total = min(0.0, steer(self.import_limit_w))
 
         # Netzbetreibervorgabe (Einspeisung): Speicher darf nicht über die Grenze ins Netz entladen;
         # ohne steuerbare Wechselrichter nimmt er zusätzlich Überschuss auf
         go_export = self._grid_export_limit()
         if go_export is not None and grid is not None:
-            over = -(grid + (total - actual)) - go_export
+            over = steer(-go_export) - total
             if over > 0:
                 total += over if not any(d.can_limit_pv for d in self.flow_devices) else min(over, max(0.0, -total))
 
-        self._battery_follow(ctrl)
         units = [BatteryUnit(d.id, d.v("battery_soc"), self._min_soc(d), d.cfg.battery.max_soc,
                              self._battery_cap(d, 1), self._battery_cap(d, -1), d.cfg.battery.backup, d.max_charge,
                              self._is_low(d)) for d in ctrl]
@@ -1066,6 +1082,7 @@ class Controller:
             self._batt_charge_reserve = 0.0 if self._delay_active else max(0.0, chargeable - alloc_total)
         self.targets["battery_total_w"] = round(alloc_total, 1)
         self._last_batt_total = alloc_total
+        self._batt_ordered = alloc
         if grid is not None:
             self._hold_batt = alloc_total if bc.mode == "self_consumption" else None
         # DC-gekoppelte Speicher ändern die AC-Abgabe ihres Wechselrichters selbst (für die PV-Grenze herausrechnen)
@@ -1113,7 +1130,8 @@ class Controller:
 
         Sie werden mit dem gerechnet, was sie wirklich leisten, damit der Rest an die anderen Speicher geht statt ins Netz.
         Etwas Spielraum bleibt: nimmt der Speicher wieder mehr, wächst die Grenze mit. Wer gar nichts leistet, bekommt nach
-        BATT_RETRY_S einen neuen Versuch mit voller Vorgabe.
+        BATT_RETRY_S einen neuen Versuch mit voller Vorgabe. Bleibt das Verhältnis auch bei kleinerer Vorgabe gleich, ist es
+        keine Grenze, sondern ein Verlust oder Messfehler (loss): Dann wird nicht gebremst, das gleicht der Regler aus.
         """
         now = time.monotonic()
         self._batt_lag = {d.id: self._batt_lag[d.id] for d in ctrl if d.id in self._batt_lag}
@@ -1124,13 +1142,20 @@ class Controller:
             sign, want = (1 if sp > 0 else -1), abs(sp)
             lag = self._batt_lag.get(d.id)
             if lag is None or lag["dir"] != sign:
-                lag = self._batt_lag[d.id] = {"dir": sign, "since": None, "cap": None, "want": 0.0, "act": 0.0, "at": now}
+                lag = self._batt_lag[d.id] = {"dir": sign, "since": None, "cap": None, "want": 0.0, "act": 0.0, "at": now,
+                                               "at_want": 0.0, "ratio": 0.0, "loss": None}
             act = lag["act"] = power * sign
             reach = max(0.0, act) + max(150.0, 0.05 * act)
-            if want - act > max(200.0, 0.08 * want):
+            if want * (lag["loss"] or 1.0) - act > max(200.0, 0.08 * want):
                 lag["since"] = now if lag["since"] is None else lag["since"]
                 if now - lag["since"] >= BATT_LAG_S:
-                    lag.update(cap=reach, want=want, at=now)
+                    ratio = act / want
+                    if (lag["loss"] is None and lag["cap"] is not None and ratio >= 0.8 and abs(ratio - lag["ratio"]) < 0.03
+                            and want < 0.97 * lag["at_want"]):
+                        lag.update(loss=ratio, cap=None, since=None)
+                    else:
+                        lag.update(cap=reach, want=want, at=now, at_want=want, ratio=ratio, loss=None)
+                        self._batt_loop.forget()              # die Abweichung ist jetzt erklärt
                     continue
             else:
                 lag["since"] = None

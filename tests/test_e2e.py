@@ -2,13 +2,23 @@
 import asyncio
 import socket
 
+import pytest
+
 from ems.config import Config
+from ems.control import storage_loop
 from ems.__main__ import build
 from sim.simulator import Plant, serve
 
 with socket.socket() as _s:                      # freier Port, damit Testläufe nebeneinander möglich sind
     _s.bind(("127.0.0.1", 0))
     PORT = _s.getsockname()[1]
+
+
+@pytest.fixture(autouse=True)
+def _zeitraffer(monkeypatch):
+    """Die Regelung läuft hier mit 0,3 s statt 2 s Takt: Die Zeiten des Speicherreglers laufen ebenso schneller."""
+    for name in ("WINDOW_S", "DAMP_S", "LEARN_S"):
+        monkeypatch.setattr(storage_loop, name, getattr(storage_loop, name) * 0.15)
 
 
 def make_cfg(**over):
