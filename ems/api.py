@@ -2476,6 +2476,12 @@ def create_app(ems: EmsApp) -> FastAPI:
         await ems.recorder.save()
         return {"checks": peakplan.checks(ems), **await db.read(peakplan.report, ems, db)}
 
+    @app.get("/api/peak/history", dependencies=[Depends(admin)])
+    async def peak_history(month: str | None = Query(None, pattern=r"^20\d\d-(0[1-9]|1[0-2])$")):
+        """Übersicht der Netzspitzen: je Monat, mit month=JJJJ-MM je Tag und die höchsten Viertelstunden."""
+        from . import peakplan
+        return await (db.read(peakplan.day_peaks, ems, db, month) if month else db.read(peakplan.month_peaks, ems, db))
+
     @app.get("/api/gridfees/months", dependencies=[Depends(viewer)])
     async def gridfees_months(months: int = Query(13, ge=1, le=60)):
         await ems.recorder.save()

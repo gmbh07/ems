@@ -874,6 +874,9 @@ für Lastspitzen. Vorgabewerte (alle änderbar): Grenze 2 kW, Reserve ab 15 %, N
   aber nicht begrenzt nach.
 - **Welche Grenze passt?** rechnet mit den gemessenen Viertelstunden Ersparnis und Reichweite der Reserve je Grenze aus
   (`GET /api/peak`, Einstellungen `PUT /api/settings/peak`).
+- **Netzspitzen im Überblick** zeigt die höchste Viertelstunde je Jahr, Monat (mit Vorjahr) und Tag sowie die zehn höchsten
+  eines Monats mit Verbrauch und Speicherleistung (`GET /api/peak/history`, je Monat mit `?month=JJJJ-MM`). Gerechnet wird nur
+  mit Viertelstundenwerten (eigene Messung oder Smart-Meter-Import), nicht mit Stunden- oder Tageswerten.
 
 ### Netzbetreibervorgaben (Regelung → Netzbetreiber)
 

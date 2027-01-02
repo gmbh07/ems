@@ -1,4 +1,4 @@
-"""Vorlage „Netzspitze 2027“: Auswertung und Prüfung.
+"""Vorlage „Netzspitze 2027“: Auswertung und Prüfung. Dazu die Übersicht der gemessenen Netzspitzen je Jahr, Monat und Tag.
 
 Rechnet aus den gespeicherten Viertelstunden des Netzbezugs aus, was eine Bezugsgrenze beim Leistungspreis bringt und ob
 die Speicherreserve gereicht hätte. Angenommen wird der ungünstige Fall, dass der Speicher bei jeder Spitze nur die
@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .gridfees import Q15_IMPORT
+from .gridfees import Q15_HOME, Q15_IMPORT
 
 LIMITS_KW = (2.0, 3.0, 4.0, 5.0, 6.0, 8.0)
 
@@ -124,6 +124,71 @@ def checks(ems) -> list[dict]:
     return out
 
 
+def future_tariff(ems, today: date) -> dict | None:
+    """Tarifwerte mit Leistungspreis auf die höchste Viertelstunde (None: kein Netzbereich gewählt)."""
+    fees = future_fees(ems.cfg)
+    nf = ems.gridfees.new_from(fees) if fees.area else None
+    tf = ems.gridfees.tariff(max(nf, today), fees) if nf else None
+    return tf if tf and tf["system"] == "new" else None
+
+
+def _max(db, a: datetime, b: datetime):
+    """Höchste Viertelstunde in [a, b): (Anzahl Werte, kW, Beginn)."""
+    r = db.one("SELECT ts, MAX(avg) AS kw, COUNT(avg) AS n FROM series WHERE key=? AND ts>=? AND ts<?",
+               (Q15_IMPORT, int(a.timestamp()), int(b.timestamp())))
+    return (r["n"], max(0.0, r["kw"]), r["ts"]) if r and r["n"] else (0, None, None)
+
+
+def month_peaks(ems, db, now: float | None = None) -> dict:
+    """Je Monat die höchste Viertelstunde des Netzbezugs und was sie mit den neuen Netzentgelten kosten würde.
+
+    Nur aus Viertelstundenwerten: Stunden- oder Tageswerte alter Importe sagen nichts über eine Spitze aus.
+    share: Anteil der vorhandenen Viertelstunden (laufender Monat: bis jetzt)."""
+    tz = ZoneInfo(ems.cfg.site.timezone)
+    end = datetime.fromtimestamp(now, tz) if now else datetime.now(tz)
+    tf = future_tariff(ems, end.date())
+    first = db.one("SELECT MIN(ts) AS ts FROM series WHERE key=?", (Q15_IMPORT,))
+    out = []
+    if first and first["ts"] is not None:
+        a = datetime.fromtimestamp(first["ts"], tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        while a <= end:
+            b = a.replace(year=a.year + a.month // 12, month=a.month % 12 + 1)
+            n, kw, ts = _max(db, a, b)
+            if n:
+                want = max(1, int((min(b, end).timestamp() - a.timestamp()) // 900))
+                cost = round(ems.gridfees.power_cost(tf, kw)[0] / 100 * (1 + tf["vat_pct"] / 100), 2) if tf else None
+                out.append({"month": a.strftime("%Y-%m"), "kw": round(kw, 3), "ts": ts, "share": round(min(1.0, n / want), 3),
+                            "cost_eur": cost})
+            a = b
+    return {"months": out, "now": end.strftime("%Y-%m"),
+            "tariff": {k: tf[k] for k in ("area_name", "min_kw")} if tf else None}
+
+
+def day_peaks(ems, db, month: str, top: int = 10) -> dict:
+    """Höchste Viertelstunde je Tag und die höchsten des Monats mit Verbrauch und Speicherleistung (+ = Laden) dazu."""
+    tz = ZoneInfo(ems.cfg.site.timezone)
+    a = datetime(int(month[:4]), int(month[5:7]), 1, tzinfo=tz)
+    end = a.replace(year=a.year + a.month // 12, month=a.month % 12 + 1)
+    days, d = [], a
+    while d < end:
+        nd = d + timedelta(days=1)                             # Ortszeit: auch bei Zeitumstellung 0 bis 24 Uhr
+        n, kw, ts = _max(db, d, nd)
+        days.append({"day": d.strftime("%Y-%m-%d"), "kw": None if kw is None else round(kw, 3), "ts": ts})
+        d = nd
+
+    def mean_kw(key: str, ts: int) -> float | None:
+        v = db.one("SELECT AVG(avg) AS w FROM series WHERE key=? AND ts>=? AND ts<?", (key, ts, ts + 900))["w"]
+        return None if v is None else round(v / 1000, 3)
+    rows = []
+    for r in db.query("SELECT ts, avg FROM series WHERE key=? AND ts>=? AND ts<? AND avg>0 ORDER BY avg DESC, ts LIMIT ?",
+                      (Q15_IMPORT, int(a.timestamp()), int(end.timestamp()), top)):
+        h = db.one("SELECT avg FROM series WHERE key=? AND ts=?", (Q15_HOME, r["ts"]))
+        rows.append({"ts": r["ts"], "kw": round(r["avg"], 3),
+                     "home_kw": round(h["avg"], 3) if h and h["avg"] is not None else mean_kw("site:home", r["ts"]),
+                     "battery_kw": mean_kw("site:battery", r["ts"])})
+    return {"month": month, "days": days, "top": rows}
+
+
 def report(ems, db) -> dict:
     cfg, ctl = ems.cfg, ems.ctrl
     tz = cfg.site.timezone
@@ -132,11 +197,7 @@ def report(ems, db) -> dict:
     cap = sum(d.cfg.battery.capacity_wh or 0 for d in batt) / 1000 or None
     max_kw = sum(d.max_discharge for d in batt) / 1000 or None
     rows = quarters(db, tz, today)
-    fees = future_fees(cfg)
-    nf = ems.gridfees.new_from(fees) if fees.area else None
-    tf = ems.gridfees.tariff(max(nf, today), fees) if nf else None
-    if tf and tf["system"] != "new":
-        tf = None
+    tf = future_tariff(ems, today)
     sim = simulate(rows, tz, cfg.peak.limit_w / 1000, cfg.peak, cap, max_kw)
     return {"compare": compare(rows, tz, cfg.peak, cap, max_kw, tf, ems.gridfees.power_cost) if rows else [],
             "months": [{"month": k, **v} for k, v in sorted(sim.items(), reverse=True)],

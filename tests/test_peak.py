@@ -9,6 +9,7 @@ from ems.config import Config, DeviceConfig, PeakConfig
 from ems.control.controller import Controller
 from ems.device import Device
 from ems.drivers.base import Driver
+from tests.test_app import client, ems, login_admin  # noqa: F401
 
 
 class Drv(Driver):
@@ -172,3 +173,71 @@ def test_saving_uses_future_tariff_even_if_not_active_yet():
     fees = peakplan.future_fees(cfg)
     nf = svc.new_from(fees)
     assert nf and nf > date(2027, 1, 1) and svc.tariff(nf, fees)["system"] == "new"
+
+
+# ---------------------------------------------------------------------- Übersicht der Netzspitzen
+TZ = ZoneInfo("Europe/Vienna")
+
+
+def at(*a):
+    return int(datetime(*a, tzinfo=TZ).timestamp())
+
+
+def put(db, key, rows):
+    db.executemany("INSERT OR REPLACE INTO series(key,ts,avg,min,max) VALUES(?,?,?,?,?)", [(key, t, v, v, v) for t, v in rows])
+
+
+@pytest.fixture
+def overview(tmp_path):
+    from types import SimpleNamespace
+    from ems.db import Database
+    from ems.gridfees import GridFeeService
+    db = Database(str(tmp_path / "x.db"))
+    cfg = Config.model_validate({"grid_fees": {"enabled": True, "area": "graz"}, "devices": []})
+    yield db, SimpleNamespace(cfg=cfg, gridfees=GridFeeService(db, lambda: cfg.grid_fees, lambda: "Europe/Vienna"))
+    db.close()
+
+
+def test_month_peaks(overview):
+    db, ems = overview
+    assert peakplan.month_peaks(ems, db)["months"] == []
+    a, b, now = at(2026, 10, 1), at(2026, 11, 1), at(2026, 12, 2)
+    put(db, "site:import_q15", [(t, 0.5) for t in range(a, b, 900)])                # voller Monat mit Zeitumstellung
+    put(db, "site:import_q15", [(at(2026, 10, 31, 23, 45), 4.2)])                   # letzte Viertelstunde gehört noch dazu
+    put(db, "site:import_q15", [(b, 1.0), (at(2026, 11, 20, 18), 6.0)])             # lückenhaft
+    put(db, "site:import_q15", [(t, 0.3) for t in range(at(2026, 12, 1), now, 900)])   # laufender Monat bis jetzt vollständig
+    r = peakplan.month_peaks(ems, db, now)
+    assert [(m["month"], m["kw"], m["ts"]) for m in r["months"][:2]] == [
+        ("2026-10", 4.2, at(2026, 10, 31, 23, 45)), ("2026-11", 6.0, at(2026, 11, 20, 18))]
+    assert [m["share"] for m in r["months"]] == [1.0, 0.001, 1.0] and r["now"] == "2026-12"
+    tf = peakplan.future_tariff(ems, datetime(2026, 12, 2).date())
+    want = lambda kw: round(ems.gridfees.power_cost(tf, kw)[0] / 100 * 1.2, 2)      # noqa: E731
+    assert [m["cost_eur"] for m in r["months"]] == [want(4.2), want(6.0), want(2.0)]   # verrechnet wird mindestens die Mindestleistung
+    ems.cfg.grid_fees.area = None
+    r = peakplan.month_peaks(ems, db, now)
+    assert r["tariff"] is None and r["months"][0]["cost_eur"] is None
+
+
+def test_day_peaks_show_the_cause(overview):
+    db, ems = overview
+    t = at(2026, 10, 25, 20)                                    # Tag der Zeitumstellung (25 Stunden)
+    put(db, "site:import_q15", [(t, 9.0), (t + 900, 5.0), (at(2026, 10, 25, 23, 45), 2.0), (at(2026, 10, 26), 3.0),
+                                (at(2026, 10, 27), 0.0), (at(2026, 11, 1), 12.0)])
+    put(db, "site:home_q15", [(t, 1.5)])
+    put(db, "site:home", [(t + 900 + 300 * i, 4000 + 1000 * i) for i in range(3)])
+    put(db, "site:battery", [(t + 300 * i, 7500) for i in range(3)])
+    r = peakplan.day_peaks(ems, db, "2026-10")
+    assert len(r["days"]) == 31 and r["days"][0] == {"day": "2026-10-01", "kw": None, "ts": None}
+    assert [(d["day"], d["kw"]) for d in r["days"][24:27]] == [("2026-10-25", 9.0), ("2026-10-26", 3.0), ("2026-10-27", 0.0)]
+    assert r["top"][:2] == [{"ts": t, "kw": 9.0, "home_kw": 1.5, "battery_kw": 7.5},
+                            {"ts": t + 900, "kw": 5.0, "home_kw": 5.0, "battery_kw": None}]
+    assert [x["kw"] for x in r["top"]] == [9.0, 5.0, 3.0, 2.0]
+    assert len(peakplan.day_peaks(ems, db, "2026-12")["days"]) == 31
+
+
+async def test_history_route(client):  # noqa: F811
+    await login_admin(client)
+    assert (await client.get("/api/peak/history")).json()["months"] == []
+    assert len((await client.get("/api/peak/history?month=2026-02")).json()["days"]) == 28
+    for bad in ("2026-13", "2026", "0000-01", "2026-01-01"):
+        assert (await client.get(f"/api/peak/history?month={bad}")).status_code == 422

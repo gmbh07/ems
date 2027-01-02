@@ -1877,17 +1877,18 @@ function useStored(key, init) {
 // Farbe je Zeitraum folgt dem Jahr (bzw. der Position bei freien Zeiträumen), ab der 9. Reihe gestrichelt statt neuer Farbe
 const periodStyle = (i) => ({ color: cssVar(`--s${(i % 8) + 1}`), dash: i >= 8 });
 const fmtVal = (v, t, cur = "€") => v == null ? "–" : t === "kwh" ? (Math.abs(v) < 10 && v !== 0 ? `${nf1.format(v)} kWh` : `${nf0.format(v)} kWh`) : t === "pct" ? `${nf0.format(v)} %`
-  : t === "ct" ? `${nf2.format(v)} ct/kWh` : Math.abs(v) < 100 ? `${nf2.format(v)} ${cur}` : `${nf0.format(v)} ${cur}`;
+  : t === "ct" ? `${nf2.format(v)} ct/kWh` : t === "kw" ? `${nf2.format(v)} kW` : Math.abs(v) < 100 ? `${nf2.format(v)} ${cur}` : `${nf0.format(v)} ${cur}`;
 
 // Gruppierte Säulen oder Linien je Kategorie (Monat/Tag/Jahr), eine Reihe je Zeitraum, Werte ab 0
-function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, label = "Diagramm" }) {
+// mark: { value, label } zeichnet eine Grenzlinie, onPick(i) macht die Kategorien anklickbar
+function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, label = "Diagramm", mark, onPick }) {
   const ref = useRef();
   const width = useWidth(ref);
   const [hover, setHover] = useState(null);
   const all = series.flatMap(s => s.values).filter(v => v != null);
   if (!cats.length || !all.length) return html`<div ref=${ref} class="muted" style="padding:30px 0;text-align:center">Keine Daten in diesem Zeitraum.</div>`;
   const niceStep = (v) => { const e = Math.pow(10, Math.floor(Math.log10(v))), f = v / e; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * e; };
-  const mx = Math.max(...all, unit === "pct" ? 1 : 0.001);
+  const mx = Math.max(...all, mark ? mark.value : 0, unit === "pct" ? 1 : 0.001);
   const step = unit === "pct" ? (mx > 50 ? 25 : niceStep(mx / 4)) : niceStep(mx / 4);
   const top = unit === "pct" && mx > 50 ? 100 : Math.max(step, Math.ceil(mx / step - 1e-9) * step);
   const L = 62, R = 8, T = 8, B = 22, ph = height - T - B, pw = width - L - R;
@@ -1895,7 +1896,7 @@ function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, labe
   const band = pw / cats.length, n = series.length;
   const grp = Math.min(band * 0.8, n * 28), gap = n > 1 ? 2 : 0, bw = Math.max(1, (grp - gap * (n - 1)) / n);
   const ticks = []; for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
-  const tick = (v) => `${(step < 1 ? nf1 : nf0).format(v)} ${{ pct: "%", eur: "€", ct: "ct" }[unit] || "kWh"}`;
+  const tick = (v) => `${(step < 0.1 ? nf2 : step < 1 ? nf1 : nf0).format(v)} ${{ pct: "%", eur: "€", ct: "ct", kw: "kW" }[unit] || "kWh"}`;
   const every = Math.ceil(cats.length / Math.max(1, Math.floor(pw / 38)));
   const bar = (x, v, c) => { const yy = y(v), h = T + ph - yy; if (h < 0.5) return null; const r = Math.min(4, bw / 2, h);
     return html`<path d=${`M${x},${T + ph} v-${h - r} q0,-${r} ${r},-${r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z`} fill=${c} />`; };
@@ -1907,7 +1908,9 @@ function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, labe
     return html`<g>${segs.map(p => p.length > 1 ? html`<polyline points=${p.join(" ")} fill="none" stroke=${s.color} stroke-width="2" stroke-linejoin="round" stroke-dasharray=${s.dash ? "6 4" : ""} />` : null)}
       ${(cats.length <= 40 || segs.some(p => p.length === 1)) && s.values.map((v, i) => v == null ? null : html`<circle cx=${cx(i)} cy=${y(v)} r=${hover === i ? 5 : 4} fill=${s.color} stroke=${cssVar("--surface")} stroke-width="2" />`)}</g>`;
   });
-  const tipX = hover == null ? 0 : Math.max(0, Math.min(width - 240, cx(hover) + 12));
+  // Hinweis auf die Seite mit mehr Platz, mindestens 280 px breit im Bild
+  const tipAt = (x) => Math.max(0, Math.min(width - 280, x + 12));
+  const tipX = hover == null ? "" : cx(hover) > width / 2 ? `right:${tipAt(width - cx(hover))}px` : `left:${tipAt(cx(hover))}px`;
   return html`<div class="chart" ref=${ref} onMouseLeave=${() => setHover(null)}>
     ${n > 1 && html`<div class="legend">${series.map(s => html`<span><i class=${`key${type === "line" ? " line" : ""}`} style=${`background:${s.color}${s.dash ? ";opacity:.6" : ""}`}></i>${s.label}</span>`)}</div>`}
     <svg width=${width} height=${height} role="img" aria-label=${label}>
@@ -1918,10 +1921,12 @@ function CmpChart({ cats, series, type = "bar", unit = "kwh", height = 240, labe
         ${type === "bar" && series.map((s, j) => s.values[i] == null ? null : bar(L + band * i + (band - grp) / 2 + j * (bw + gap), s.values[i], s.color))}
         ${i % every === 0 && html`<text x=${cx(i)} y=${height - 6} text-anchor="middle">${c}</text>`}</g>`)}
       ${lines}
-      ${cats.map((c, i) => html`<rect x=${L + band * i} y=${T} width=${band} height=${ph} fill="transparent" tabindex="0" aria-label=${`${c}: ${series.map(s => `${s.label} ${fmtVal(s.values[i], unit)}`).join(", ")}`}
+      ${mark && html`<line x1=${L} x2=${width - R} y1=${y(mark.value)} y2=${y(mark.value)} stroke=${cssVar("--text")} stroke-width="1.5" stroke-dasharray="6 4" />
+        <text x=${width - R} y=${y(mark.value) - 5} text-anchor="end" style=${`fill:${cssVar("--text")};paint-order:stroke;stroke:${cssVar("--surface")};stroke-width:3px`}>${mark.label}</text>`}
+      ${cats.map((c, i) => html`<rect x=${L + band * i} y=${T} width=${band} height=${ph} fill="transparent" tabindex="0" style=${onPick ? "cursor:pointer" : ""} onClick=${() => { if (onPick) { setHover(null); onPick(i); } }} onKeyDown=${e => { if (onPick && e.key === "Enter") { setHover(null); onPick(i); } }} aria-label=${`${c}: ${series.map(s => `${s.label} ${fmtVal(s.values[i], unit)}`).join(", ")}`}
         onMouseEnter=${() => setHover(i)} onFocus=${() => setHover(i)} onBlur=${() => setHover(null)} />`)}
     </svg>
-    ${hover != null && html`<div class="tip" style=${`left:${tipX}px;top:10px`}>
+    ${hover != null && html`<div class="tip" style=${`${tipX};top:10px`}>
       ${n === 1 && html`<div class="t">${series[0].sub?.[hover] || cats[hover]}</div>`}
       ${n > 1 && html`<div class="t">${cats[hover]}</div>`}
       ${series.map(s => html`<div class="r"><i class="key line" style=${`background:${s.color}`}></i>${n > 1 ? (s.sub?.[hover] || s.label) : s.label}<b>${fmtVal(s.values[hover], unit)}</b></div>`)}
@@ -3644,6 +3649,69 @@ function ControlBattery() {
 }
 // Vorlage „Netzspitze 2027“: Grenze im Viertelstundenmittel, Speicherreserve und langsames Nachladen aus dem Netz
 const PEAK_STATE = { normal: "Eigenverbrauch", hold: "Reserve wird gehalten", recharge: "lädt nach" };
+// Übersicht der gemessenen Netzspitzen: Jahre, Monate eines Jahres oder Tage eines Monats
+const qDay = (ts, year) => new Date(ts * 1000).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", ...(year ? { year: "numeric" } : {}) });
+const qTime = (ts) => { const t = (x) => new Date(x * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); return `${t(ts)}–${t(ts + 900)}`; };
+function PeakHistory({ limitW }) {
+  const [view, setView] = useStored("ems-peak-view", "month");
+  const [year, setYear] = useState(null);
+  const [month, setMonth] = useState(null);
+  const [h, , err] = usePoll(() => api("/api/peak/history"), 300000);
+  const all = h?.months || [], years = [...new Set(all.map(m => m.month.slice(0, 4)))];
+  const yr = year || years[years.length - 1], mo = month || all[all.length - 1]?.month;
+  const [d, , dErr] = usePoll(() => view === "day" && mo ? api(`/api/peak/history?month=${mo}`) : Promise.resolve(null), 300000, [view, mo]);
+  const best = (l) => l.reduce((a, m) => m.kw != null && (!a || m.kw > a.kw) ? m : a, null);
+  const mean = (l) => l.length ? l.reduce((a, m) => a + m.kw, 0) / l.length : null;
+  const of = (y) => all.filter(m => m.month.startsWith(y)), cost = (l) => l.reduce((a, m) => a + (m.cost_eur || 0), 0);
+  const openYear = (y) => { setYear(y); setView("month"); }, openMonth = (m) => { setMonth(m); setYear(m.slice(0, 4)); setView("day"); };
+  const mark = limitW ? { value: limitW / 1000, label: `Grenze ${nf1.format(limitW / 1000)} kW` } : null;
+  const at = (p) => p ? `${qDay(p.ts, true)}, ${qTime(p.ts)}` : "";
+  const when = (ts) => html`<span class="nowrap">${qDay(ts)}</span> <span class="nowrap">${qTime(ts)}</span>`;
+  const part = (m) => m.share < 0.95 && html` <span class="muted" title=${`Nur ${nf0.format(m.share * 100)} % der Viertelstunden vorhanden – die echte Spitze kann höher sein`}>*</span>`;
+  const gaps = (l) => l.some(m => m.share < 0.95) && html`<p class="muted small">* Nicht alle Viertelstunden des Monats sind vorhanden, die echte Spitze kann höher sein.</p>`;
+  const tile = (label, p, sub) => html`<div class="tile"><div class="label">${label}</div><div class="value">${gfKw(p)}</div><div class="sub">${sub}</div></div>`;
+  const tar = h?.tariff, costHead = tar && html`<th class="r" title=${`So viel würde der Leistungspreis für diese Spitze nach den neuen Netzentgelten kosten (${tar.area_name}, brutto, mindestens ${nf0.format(tar.min_kw)} kW)`}>Leistungspreis neu</th>`;
+  const red = color("grid_import"), grey = `color-mix(in srgb, ${cssVar("--text-2")} 60%, ${cssVar("--surface")})`;
+
+  const byYear = () => { const l = years.map(y => ({ y, ms: of(y), top: best(of(y)) })); return html`<div style="margin-top:12px"><${CmpChart} cats=${l.map(x => x.y)} unit="kw" mark=${mark} label="Höchste Netzspitze je Jahr" onPick=${i => openYear(l[i].y)}
+      series=${[{ label: "höchste Spitze", color: red, values: l.map(x => x.top?.kw), sub: l.map(x => at(x.top)) }]} /></div>
+    <div class="scroll"><table><thead><tr><th>Jahr</th><th class="r">Höchste Spitze</th><th>Wann</th><th class="r" title="Mittel der höchsten Viertelstunde je Monat">Ø je Monat</th><th class="r">Monate</th>${costHead}</tr></thead><tbody>
+      ${[...l].reverse().map(x => html`<tr><td><a href="#" class="tap" title="Monate anzeigen" onClick=${e => { e.preventDefault(); openYear(x.y); }}>${x.y}</a></td><td class="r nowrap">${gfKw(x.top?.kw)}</td><td>${x.top && when(x.top.ts)}</td><td class="r nowrap">${gfKw(mean(x.ms))}</td><td class="r">${x.ms.length}</td>${tar && html`<td class="r nowrap">${money(cost(x.ms))}</td>`}</tr>`)}
+    </tbody></table></div>`; };
+
+  const byMonth = () => { const prev = String(yr - 1), cur = of(yr), old = of(prev), top = best(cur);
+    const get = (l, i) => l.find(m => +m.month.slice(5) === i + 1), rows = MONTHS_SHORT.map((n, i) => ({ i, m: get(cur, i), o: get(old, i) })).filter(r => r.m || r.o);
+    return html`<div class="tiles" style="margin:10px 0">${tile(`Höchste Spitze ${yr}`, top?.kw, at(top))}${tile("Ø je Monat", mean(cur), old.length ? `${prev}: ${gfKw(mean(old))}` : "Mittel der Monatsspitzen")}
+        ${tar && html`<div class="tile"><div class="label">Leistungspreis neu</div><div class="value">${money(cost(cur))}</div><div class="sub">${cur.length} ${cur.length === 1 ? "Monat" : "Monate"}, brutto</div></div>`}</div>
+      <${CmpChart} cats=${MONTHS_SHORT} unit="kw" mark=${mark} label=${`Netzspitzen je Monat ${yr}`} onPick=${i => { const m = get(cur, i) || get(old, i); if (m) openMonth(m.month); }}
+        series=${[...(old.length ? [{ label: prev, color: grey, values: MONTHS_SHORT.map((_, i) => get(old, i)?.kw), sub: MONTHS_SHORT.map((_, i) => get(old, i) && at(get(old, i))) }] : []),
+                  { label: yr, color: red, values: MONTHS_SHORT.map((_, i) => get(cur, i)?.kw), sub: MONTHS_SHORT.map((_, i) => get(cur, i) && at(get(cur, i))) }]} />
+      <div class="scroll"><table><thead><tr><th>Monat</th><th class="r">Spitze</th><th>Wann</th>${old.length > 0 && html`<th class="r">${prev}</th>`}${costHead}</tr></thead><tbody>
+        ${rows.map(({ i, m, o }) => html`<tr><td class="nowrap"><a href="#" class="tap" title="Tage anzeigen" onClick=${e => { e.preventDefault(); openMonth((m || o).month); }}>${MONTHS_SHORT[i]}</a>${m?.month === h.now ? html` <span class="muted small">läuft</span>` : ""}</td>
+          <td class="r nowrap">${gfKw(m?.kw)}${m && part(m)}</td><td>${m && when(m.ts)}</td>${old.length > 0 && html`<td class="r nowrap">${gfKw(o?.kw)}${o && part(o)}</td>`}${tar && html`<td class="r">${m ? money(m.cost_eur) : "–"}</td>`}</tr>`)}
+      </tbody></table></div>${gaps([...cur, ...old])}`; };
+
+  const byDay = () => { if (dErr) return html`<p class="muted">${dErr}</p>`; if (d?.month !== mo) return html`<p class="muted">Lade …</p>`;
+    const top = best(d.days), next = top && best(d.days.filter(x => x !== top)), info = all.find(m => m.month === mo);
+    const hasHome = d.top.some(x => x.home_kw != null), hasBat = d.top.some(x => x.battery_kw != null);
+    const bat = (v) => v == null ? "–" : Math.abs(v) < 0.05 ? "aus" : html`${v > 0 ? "lädt" : "entlädt"} <span class="nowrap">${gfKw(Math.abs(v))}</span>`;
+    return html`<div class="tiles" style="margin:10px 0">${tile("Höchste Spitze", top?.kw, at(top))}${next && tile("Nächsthöchster Tag", next.kw, at(next))}</div>
+      <${CmpChart} cats=${d.days.map(x => String(+x.day.slice(8)))} unit="kw" mark=${mark} label=${`Netzspitzen je Tag ${monthName(`${mo}-01`)}`}
+        series=${[{ label: "höchste Viertelstunde", color: red, values: d.days.map(x => x.kw), sub: d.days.map(x => x.ts ? at(x) : "") }]} />
+      ${d.top.length > 0 && html`<h3 style="margin:14px 0 6px">Die höchsten Viertelstunden</h3>
+      <div class="scroll"><table><thead><tr><th>Wann</th><th class="r">Netzbezug</th>${hasHome && html`<th class="r">Verbrauch</th>`}${hasBat && html`<th class="r">Speicher</th>`}</tr></thead><tbody>
+        ${d.top.map(x => html`<tr><td>${when(x.ts)}</td><td class="r nowrap"><strong>${gfKw(x.kw)}</strong></td>${hasHome && html`<td class="r nowrap">${gfKw(x.home_kw)}</td>`}${hasBat && html`<td class="r">${bat(x.battery_kw)}</td>`}</tr>`)}
+      </tbody></table></div>${hasBat && html`<p class="muted small">„Lädt“ der Speicher während einer Spitze, kam sie vom Laden aus dem Netz und nicht vom Verbrauch im Haus.</p>`}`}${info && gaps([info])}`; };
+
+  const idx = years.indexOf(yr), mIdx = all.findIndex(m => m.month === mo);
+  return html`<div class="card"><div class="row" style="justify-content:space-between;gap:8px 16px;flex-wrap:wrap"><h2 style="margin:0">Netzspitzen im Überblick</h2>
+      <div class="seg" role="group" aria-label="Ansicht">${[["year", "Jahre"], ["month", "Monate"], ["day", "Tage"]].map(([k, n]) => html`<button class=${view === k ? "on" : ""} aria-pressed=${view === k} onClick=${() => setView(k)}>${n}</button>`)}</div></div>
+    ${!h ? html`<p class="muted">${err || "Lade …"}</p>` : !all.length ? html`<p class="muted">Noch keine Viertelstundenwerte aufgezeichnet. Ältere Werte lassen sich unter <a href="#/energy-import">Energie → Datenimport</a> aus dem Smart-Meter-Export des Netzbetreibers übernehmen.</p>` : html`
+      ${view === "month" && html`<div style="margin-top:10px"><${Stepper} what="Jahr" label=${yr} prevOff=${idx <= 0} nextOff=${idx >= years.length - 1} onPrev=${() => setYear(years[idx - 1])} onNext=${() => setYear(years[idx + 1])} /></div>`}
+      ${view === "day" && html`<div style="margin-top:10px"><${Stepper} what="Monat" label=${monthName(`${mo}-01`)} prevOff=${mIdx <= 0} nextOff=${mIdx >= all.length - 1} onPrev=${() => setMonth(all[mIdx - 1].month)} onNext=${() => setMonth(all[mIdx + 1].month)} /></div>`}
+      ${view === "year" ? byYear() : view === "day" ? byDay() : byMonth()}
+      <p class="muted small">Höchster Netzbezug als Mittelwert einer Viertelstunde, so wie er mit den neuen Netzentgelten verrechnet wird. Zeiträume ohne Viertelstundenwerte fehlen, denn aus Stunden- oder Tageswerten lässt sich keine Spitze ablesen.${tar ? ` „Leistungspreis neu“: was diese Spitze im Netzbereich ${tar.area_name} nach den neuen Tarifwerten kosten würde, brutto und auch für Monate, in denen noch eine Pauschale galt.` : ""}</p>`}</div>`;
+}
 function ControlPeak() {
   const [s, reload] = useSettings();
   const [st] = usePoll(() => api("/api/status"), 3000);
@@ -3667,6 +3735,7 @@ function ControlPeak() {
         <div class="tile"><div class="label">Reserve für Spitzen</div><div class="value">${r.reserve_kwh == null ? "–" : `${nf1.format(r.reserve_kwh)} kWh`}</div><div class="sub">${r.reserve_kwh == null ? "Speicherkapazität beim Gerät eintragen" : `${p.reserve_soc} bis ${p.floor_soc} %`}</div></div>
       </div>
       ${r.checks.length > 0 && html`<ul class="small" style="list-style:none;padding:0;margin:12px 0 0">${r.checks.map(c => html`<li style="padding:4px 0"><i class=${`dot ${icon[c.state]}`}></i> ${c.state === "err" ? html`<strong>${c.text}</strong>` : c.text}${c.href ? html` <a href=${`#/${c.href}`}>öffnen</a>` : ""}</li>`)}</ul>`}</div>
+    <${PeakHistory} limitW=${p.enabled ? p.limit_w : s.site.max_import_w} />
     <${SettingsCard} section="peak" data=${s.peak} onSaved=${saved} />
     <div class="card"><h2>Welche Grenze passt?</h2>
       ${!r.compare.length ? html`<p class="muted">Noch keine Viertelstundenwerte aufgezeichnet.</p>` : html`

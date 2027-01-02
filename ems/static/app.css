@@ -113,6 +113,8 @@ button:hover { background: var(--surface-2); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 button.danger { color: var(--critical-text); border-color: var(--critical); }
 button.ghost { border-color: transparent; }
+a.tap { display: inline-block; padding: 7px 8px; margin: -7px -8px; }   /* Verweis in einer Tabellenzelle: ganze Zeilenhöhe antippbar */
+.nowrap { white-space: nowrap; }
 button:disabled { opacity: .5; cursor: default; }
 .seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; border-right: 1px solid var(--axis); padding: 6px 12px; }

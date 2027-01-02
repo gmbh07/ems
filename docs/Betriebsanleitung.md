@@ -461,6 +461,22 @@ Reserve im Speicher. Sie wirkt in der Speicher-Betriebsart „Eigenverbrauch opt
 
 *Beispiel:* Grenze 2.000 W, Verbrauch 900 W → Nachladen mit höchstens 1.100 W.
 
+**Netzspitzen im Überblick** (auf derselben Seite) zeigt die gemessenen Spitzen, also den höchsten Netzbezug als Mittelwert einer
+Viertelstunde:
+
+| Ansicht | Zeigt |
+|---|---|
+| Jahre | höchste Spitze je Jahr und Mittel der Monatsspitzen |
+| Monate | höchste Spitze je Monat mit Zeitpunkt, daneben das Vorjahr |
+| Tage | höchste Spitze je Tag und die zehn höchsten Viertelstunden des Monats |
+
+- Ein Klick auf ein Jahr oder einen Monat öffnet die genauere Ansicht. Die gestrichelte Linie ist deine Bezugsgrenze.
+- Bei den zehn höchsten Viertelstunden stehen Verbrauch und Speicher dabei. Steht dort „lädt“, kam die Spitze vom Laden aus dem Netz.
+- „Leistungspreis neu“ ist der Betrag, den diese Spitze nach den neuen Netzentgelten kosten würde. Dafür muss der Netzbereich unter
+  *Wirtschaftlichkeit → Netzentgelte* gewählt sein.
+- Ältere Spitzen kommen aus dem Smart-Meter-Export des Netzbetreibers (*Energie → Datenimport*). Aus Stunden- oder Tageswerten lässt
+  sich keine Spitze ablesen, diese Zeiträume fehlen daher. Ein * kennzeichnet Monate mit Lücken.
+
 ### 5.6 Wallboxen und Verbraucher
 
 **Regelung → Wallboxen** und **Regelung → Verbraucher** zeigen alle Geräte mit Betriebsart, Leistung und Regelzustand. Die Felder

@@ -102,7 +102,7 @@ _TABLE = [
     ("GET", "/api/logic/catalog", "control-logic devices"),
     ("GET", "/api/logic/sources", "control-logic control-gridop"),
     ("POST", "/api/logic/{bid}/param", "control-logic"),
-    ("GET", "/api/peak", "control-peak"),
+    ("GET", "/api/peak /api/peak/history", "control-peak"),
     ("GET", "/api/forecast", "overview control-forecast"),
     ("GET", "/api/forecast/accuracy /api/forecast/day /api/forecast/log-range", "control-forecast"),
     ("POST", "/api/forecast/geocode /api/forecast/refresh /api/forecast/recalculate", "control-forecast"),
